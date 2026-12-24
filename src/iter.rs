@@ -21,6 +21,7 @@ impl In {
                 })
             }
             V::D(ref d) if d.tid == OPTION || d.tid == RESULT => It::Own(if (d.tid == OPTION) == (d.var.get() == 1) { d.f.borrow().iter().cloned().collect() } else { VecDeque::new() }),
+            V::Ext(_) => { let h = self.host.clone(); match h.method(self, &v, "into_iter", &mut vec![], None) { Some(r) => { let r = r?; if let V::Ext(_) = &r { It::Dyn(r) } else { return self.to_it(r, mutp); } } None => It::Dyn(v) } }
             V::D(ref d) => { let n = self.p.types[d.tid as usize].key.clone(); if self.p.method(&n, "next").is_none() { if let Some(f) = self.p.method(&n, "into_iter") { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } } It::Dyn(v) }
             _ => return un("iterating this value"),
         })
@@ -58,6 +59,7 @@ impl In {
             It::RepeatWith(f) => Some(self.call_v(f, vec![])?),
             It::Dyn(v) => match v {
                 V::It(rc) => { let rc = rc.clone(); let mut inner = std::mem::replace(&mut *rc.borrow_mut(), It::Own(VecDeque::new())); let r = self.next(&mut inner); *rc.borrow_mut() = inner; r? }
+                V::Ext(_) => { let v = v.clone(); let h = self.host.clone(); match h.method(self, &v, "next", &mut vec![], None) { Some(r) => match r? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None }, None => return un(format!("iterating {}", self.type_name(&v))) } }
                 v => { let v = v.clone(); match self.user(&v, "next", vec![v.clone()])? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None } }
             },
         })

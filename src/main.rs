@@ -35,9 +35,59 @@ fn go(i: &mut In, goal: &Goal) -> bool {
     fails == 0
 }
 
+/// Runs the app, and rebuilds and restarts it when an edit needs new compiled code.
+fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
+    let flag = out.join("rebuild");
+    let (mut bin, mut rest) = (None, vec![]);
+    let mut it = args.iter();
+    while let Some(a) = it.next() { match a.as_str() { "--bin" => bin = it.next().cloned(), "--" => rest.extend(it.by_ref().cloned()), _ => rest.push(a.clone()) } }
+    loop {
+        let _ = std::fs::remove_file(&flag);
+        let r = std::process::Command::new("cargo").current_dir(out.join("app")).args(["build", "--message-format=json-render-diagnostics", "--quiet"]).env("CARGO_TARGET_DIR", out.join("target")).stderr(std::process::Stdio::inherit()).output();
+        let Ok(r) = r else { return 1 };
+        if !r.status.success() { return 1; }
+        let exes: Vec<(String, String)> = String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| { let j: serde_json::Value = serde_json::from_str(l).ok()?; Some((j["target"]["name"].as_str()?.into(), j["executable"].as_str()?.into())) }).collect();
+        let Some(exe) = exes.iter().find(|e| bin.as_ref().map_or(true, |b| *b == e.0)) else { eprintln!("[rustlive] no such binary"); return 1 };
+        // In the app's own folder, so that it finds its files.
+        let mut app = match std::process::Command::new(&exe.1).current_dir(dir).args(&rest).env("LIVE_REBUILD", &flag).spawn() { Ok(a) => a, Err(e) => { eprintln!("[rustlive] {}: {e}", exe.1); return 1; } };
+        eprintln!("[rustlive] running {}", exe.0);
+        loop {
+            if let Ok(Some(s)) = app.try_wait() { return s.code().unwrap_or(1); }
+            if flag.exists() { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let t = Instant::now();
+        let _ = app.kill();
+        let _ = app.wait();
+        while let Err(e) = rustlive::gen::generate(dir, false) {
+            eprintln!("[rustlive] waiting for a fix: {e}");
+            let look = || { let mut l = vec![]; files(&dir.join("src"), &mut l); l.iter().map(|f| stamp(f)).collect::<Vec<_>>() };
+            let old = look();
+            while look() == old { std::thread::sleep(Duration::from_millis(100)); }
+        }
+        eprintln!("[rustlive] regenerated in {:.1} s, rebuilding", t.elapsed().as_secs_f64());
+    }
+}
+
+/// `rustlive hybrid <crate dir> [cargo command...]`: generate, then run cargo on the result.
+fn hybrid(a: &[String]) -> i32 {
+    let Some(dir) = a.first() else { eprintln!("usage: rustlive hybrid <crate dir> [run|build|test ...]"); return 2; };
+    let dir = PathBuf::from(dir);
+    let t = Instant::now();
+    match rustlive::gen::generate(&dir, std::env::var_os("LIVE_LOG").is_some()) {
+        Ok(s) => eprintln!("[rustlive] {} of {} functions can be edited live. Generated {} calls, {} constants, {} types; {} rejected by rustc. {:.1} s", s.entry, s.fns, s.calls, s.consts, s.types, s.dropped, t.elapsed().as_secs_f64()),
+        Err(e) => { eprintln!("[rustlive] {e}"); return 1; }
+    }
+    if a.len() < 2 { return 0; }
+    let out = dir.canonicalize().unwrap().join("target/rustlive");
+    if a[1] == "run" { return supervise(&dir, &out, &a[2..]); }
+    std::process::Command::new("cargo").current_dir(out.join("app")).args(&a[1..]).env("CARGO_TARGET_DIR", out.join("target")).status().map_or(1, |s| s.code().unwrap_or(1))
+}
+
 fn real() -> i32 {
     let _ = t0();
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().map(|s| s.as_str()) == Some("hybrid") { return hybrid(&a[1..]); }
     let mut goal = Goal::Main;
     if let Some(k) = a.iter().position(|x| x == "--call") { goal = Goal::Call(a[k + 1].clone()); a.drain(k..k + 2); }
     if a.len() < 2 || !matches!(a[0].as_str(), "run" | "test" | "watch" | "watch-test") { eprintln!("usage: rustlive run|test|watch|watch-test <file or src dir>... [--call EXPR]"); return 2; }

@@ -17,7 +17,9 @@ pub struct Ty {
     pub copy: bool,
     pub default_var: usize,
     pub traits: Vec<String>,
-    src: Option<Item>,
+    pub src: Option<Item>,
+    pub module: String,
+    pub file: Rc<std::path::PathBuf>,
 }
 pub struct FnE {
     pub key: String,
@@ -26,8 +28,14 @@ pub struct FnE {
     pub self_ty: Option<String>,
     pub module: String,
     pub is_test: bool,
-    /// Not interpreted: calls go to the compiled version.
-    pub native: bool,
+    /// Where it comes from: `impl Trait for Type`.
+    pub imp: Option<Rc<(Type, Option<Path>, Generics)>>,
+    pub file: Rc<std::path::PathBuf>,
+    /// The compiled version, used until this function is edited.
+    pub native: std::cell::Cell<Option<crate::eval::Native>>,
+    pub live: std::cell::Cell<bool>,
+    /// As it was when the compiled version was built.
+    pub built: Option<(Signature, Rc<Block>)>,
     pub code: RefCell<Option<Rc<Code>>>,
 }
 pub struct Global { pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
@@ -41,12 +49,22 @@ pub struct Prog {
     pub fsimple: HashMap<String, Vec<u32>>,
     pub tsimple: HashMap<String, Vec<u32>>,
     pub tryfroms: HashMap<String, Vec<(String, u32)>>,
-    pub native: Vec<(String, String)>,
+    /// Paths compiled code provides, e.g. `HttpResponse::Ok`.
+    pub provided: std::collections::HashSet<String>,
+    pub file: Rc<std::path::PathBuf>,
+    imp: Option<Rc<(Type, Option<Path>, Generics)>>,
+    /// Types whose definition changed since the build.
+    pub stale: Vec<String>,
     pub dirs: HashMap<String, std::path::PathBuf>,
     pub froms: HashMap<String, Vec<(String, u32)>>,
     pub globals: Vec<Global>,
     pub gnames: HashMap<String, u32>,
     pub aliases: HashMap<String, Type>,
+    /// `use` declarations: module, then local name to full path.
+    pub uses: HashMap<String, HashMap<String, String>>,
+    pub alias_items: HashMap<String, ItemType>,
+    /// Modules that only exist in test builds.
+    pub test_mods: std::collections::HashSet<String>,
     pub changed: Vec<String>,
     pub relower: bool,
 }
@@ -84,11 +102,23 @@ fn derives(attrs: &[Attribute], what: &str) -> bool {
 }
 fn has_attr(attrs: &[Attribute], what: &str) -> bool { attrs.iter().any(|a| a.path().is_ident(what)) }
 
+fn imports(t: &UseTree, at: String, out: &mut HashMap<String, String>) {
+    let join = |i: &Ident| if at.is_empty() { i.to_string() } else { format!("{at}::{i}") };
+    match t {
+        UseTree::Path(p) => imports(&p.tree, join(&p.ident), out),
+        UseTree::Name(n) if n.ident == "self" => { if let Some(l) = at.rsplit("::").next() { out.insert(l.into(), at.clone()); } }
+        UseTree::Name(n) => { out.insert(n.ident.to_string(), join(&n.ident)); }
+        UseTree::Rename(r) => { out.insert(r.rename.to_string(), join(&r.ident)); }
+        UseTree::Group(g) => g.items.iter().for_each(|t| imports(t, at.clone(), out)),
+        UseTree::Glob(_) => {}
+    }
+}
 /// What `#[derive(thiserror::Error)]` would generate: `Display`, and `From` for `#[from]`.
 fn thiserror(e: &ItemEnum) -> Vec<Item> {
     let me = &e.ident;
     let mut arms: Vec<Arm> = vec![];
     let mut out: Vec<Item> = vec![];
+    let mut causes: Vec<Arm> = vec![];
     for v in &e.variants {
         let vn = &v.ident;
         let names: Vec<Ident> = v.fields.iter().enumerate().map(|(i, f)| f.ident.clone().unwrap_or_else(|| quote::format_ident!("_{}", i))).collect();
@@ -96,11 +126,14 @@ fn thiserror(e: &ItemEnum) -> Vec<Item> {
         let Some(a) = v.attrs.iter().find(|a| a.path().is_ident("error")) else { continue };
         let fmt = match a.parse_args::<LitStr>() { Ok(l) => { let mut s = l.value(); for i in 0..names.len() { s = s.replace(&format!("{{{i}"), &format!("{{_{i}")); } s } Err(_) => format!("{{{}}}", names[0]) };
         arms.push(parse_quote!(#pat => write!(f, #fmt),));
+        let cause = v.fields.iter().position(|f| f.ident.as_ref().map_or(false, |i| i == "source") || f.attrs.iter().any(|a| a.path().is_ident("from") || a.path().is_ident("source")));
+        if a.parse_args::<LitStr>().is_err() { let n = &names[0]; causes.push(parse_quote!(#pat => #n.source(),)); } else if let Some(i) = cause { let n = &names[i]; causes.push(parse_quote!(#pat => Some(#n),)); }
         if let Some(f) = v.fields.iter().find(|f| f.attrs.iter().any(|a| a.path().is_ident("from"))) {
             let t = &f.ty;
             out.push(parse_quote!(impl From<#t> for #me { fn from(e: #t) -> Self { #me::#vn(e) } }));
         }
     }
+    out.push(parse_quote!(impl StdError for #me { fn source(&self) -> Option<&dyn StdError> { match self { #(#causes)* _ => None } } }));
     out.push(parse_quote!(impl Display for #me { fn fmt(&self, f: &mut Formatter) -> Result { match self { #(#arms)* } } }));
     out
 }
@@ -116,12 +149,11 @@ impl Prog {
             ("Ordering", vec![v("Less", 0), v("Equal", 0), v("Greater", 0)], true),
             ("Entry", vec![v("Entry", 2)], false),
             ("Error", vec![v("Error", 3)], false),
-            ("Uuid", vec![v("Uuid", 1)], false),
-            ("DateTime", vec![v("DateTime", 1)], false),
+
         ] {
             p.tnames.insert(n.into(), p.types.len() as u32);
             p.tsimple.insert(n.into(), vec![p.types.len() as u32]);
-            p.types.push(Ty { name: n.into(), key: n.into(), variants: vs, is_enum: true, copy, default_var: 0, traits: vec![], src: None });
+            p.types.push(Ty { name: n.into(), key: n.into(), variants: vs, is_enum: true, copy, default_var: 0, traits: vec![], src: None, module: String::new(), file: Rc::default() });
         }
         p
     }
@@ -133,9 +165,7 @@ impl Prog {
             Item::Fn(f) => {
                 let test = has_attr(&f.attrs, "test");
                 let n = f.sig.ident.to_string();
-                let native = self.native.iter().any(|x| x.1 == n && module.split("::").any(|m| m == x.0));
-                let id = self.func(module, format!("{module}::{n}"), Some(n), f.sig, *f.block, None, test);
-                self.fns[id as usize].native = native;
+                self.func(module, format!("{module}::{n}"), Some(n), f.sig, *f.block, None, test);
             }
             Item::Struct(ref s) => {
                 let var = self.variant(s.ident.to_string(), &s.fields);
@@ -158,6 +188,7 @@ impl Prog {
                 if let Some(t) = &trn {
                     if !self.types[id as usize].traits.contains(t) { self.types[id as usize].traits.push(t.clone()); }
                 }
+                self.imp = Some(Rc::new(((*im.self_ty).clone(), im.trait_.as_ref().map(|t| t.1.clone()), im.generics.clone())));
                 for it in im.items {
                     match it {
                         ImplItem::Fn(f) => {
@@ -184,6 +215,7 @@ impl Prog {
                         _ => {}
                     }
                 }
+                self.imp = None;
             }
             Item::Trait(t) => for it in t.items {
                 if let TraitItem::Fn(TraitItemFn { sig, default: Some(b), .. }) = it {
@@ -192,8 +224,9 @@ impl Prog {
             },
             Item::Const(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
             Item::Static(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
-            Item::Type(t) => { self.aliases.insert(t.ident.to_string(), *t.ty); }
-            Item::Mod(m) => if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); for i in items { self.item(&n, i); } },
+            Item::Type(t) => { self.alias_items.insert(t.ident.to_string(), t.clone()); self.aliases.insert(t.ident.to_string(), *t.ty); }
+            Item::Use(u) => { let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
+            Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); for i in items { self.item(&n, i); } } }
             _ => {}
         }
     }
@@ -206,13 +239,14 @@ impl Prog {
             tuple: !matches!(f, Fields::Named(_)),
         }
     }
+    pub fn is_test(&self, module: &str) -> bool { module.split("::").any(|m| m == "tests") || self.test_mods.iter().any(|t| module == t || module.strip_prefix(t.as_str()).map_or(false, |r| r.starts_with("::"))) }
     pub fn type_id(&mut self, module: &str, name: &str) -> u32 {
         let key = if module.is_empty() { name.to_string() } else { format!("{module}::{name}") };
         if let Some(i) = self.tnames.get(&key) { return *i; }
         let id = self.types.len() as u32;
         self.tnames.insert(key.clone(), id);
         self.tsimple.entry(name.into()).or_default().push(id);
-        self.types.push(Ty { name: name.into(), key, variants: vec![], is_enum: false, copy: false, default_var: 0, traits: vec![], src: None });
+        self.types.push(Ty { name: name.into(), key, variants: vec![], is_enum: false, copy: false, default_var: 0, traits: vec![], src: None, module: String::new(), file: Rc::default() });
         id
     }
     /// A type as seen from `module`: its own first, then the only one with that name.
@@ -237,16 +271,18 @@ impl Prog {
     fn ty(&mut self, module: &str, name: String, variants: Vec<Variant>, is_enum: bool, copy: bool, default_var: usize, src: Item) {
         let id = self.type_id(module, &name) as usize;
         if self.types[id].src.as_ref() == Some(&src) { return; }
-        if self.types[id].src.is_some() { self.changed.push(format!("type {name}")); }
+        if self.types[id].src.is_some() { self.changed.push(format!("type {name}")); self.stale.push(name.clone()); }
         self.relower = true;
         let traits = std::mem::take(&mut self.types[id].traits);
         let key = self.types[id].key.clone();
-        self.types[id] = Ty { name, key, variants, is_enum, copy, default_var, traits, src: Some(src) };
+        self.types[id] = Ty { name, key, variants, is_enum, copy, default_var, traits, src: Some(src), module: module.into(), file: self.file.clone() };
     }
     fn func(&mut self, module: &str, key: String, short: Option<String>, sig: Signature, body: Block, self_ty: Option<String>, is_test: bool) -> u32 {
+        let imp = self.imp.take();
         for s in &body.stmts {
             if let Stmt::Item(i @ (Item::Fn(_) | Item::Const(_) | Item::Struct(_) | Item::Enum(_))) = s { self.item(module, i.clone()); }
         }
+        self.imp = imp;
         if let Some(&id) = self.fnames.get(&key) {
             let f = &mut self.fns[id as usize];
             // Structural comparison: moving a function down a line is not a change.
@@ -264,7 +300,7 @@ impl Prog {
         self.changed.push(key.clone());
         self.fnames.insert(key.clone(), id);
         if let Some(s) = short { self.fsimple.entry(s).or_default().push(id); }
-        self.fns.push(FnE { key, sig, body: Rc::new(body), self_ty, module: module.into(), is_test, native: false, code: RefCell::new(None) });
+        self.fns.push(FnE { key, sig, body: Rc::new(body), self_ty, module: module.into(), is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
         id
     }
     fn global(&mut self, module: &str, name: String, expr: Expr, ty: Type, self_ty: Option<String>) {

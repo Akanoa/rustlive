@@ -123,6 +123,8 @@ pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
     (n, l.n as usize)
 }
 
+/// `SELECT x as "x!: MyType"`
+fn typed_columns(l: &Punctuated<Expr, Token![,]>) -> bool { l.iter().any(|e| if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e { s.value().split('"').skip(1).step_by(2).any(|n| n.contains(':')) } else { false }) }
 struct MatchesArgs(Expr, Pat, Option<Expr>);
 impl Parse for MatchesArgs {
     fn parse(i: ParseStream) -> Result<Self> {
@@ -196,6 +198,14 @@ impl<'p> Lw<'p> {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
         if let Some(a) = self.p.aliases.get(seg) { return ty_name(a); }
         self.p.resolve_ty(self.module, seg).map_or(seg.into(), |i| self.p.types[i as usize].key.clone())
+    }
+    /// A type's full path, following the module's imports.
+    fn full(&self, t: &Type) -> String {
+        let Type::Path(p) = t else { return ty_name(t) };
+        let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let k = self.ty_of(s.last().unwrap());
+        if k != *s.last().unwrap() && self.p.tnames.contains_key(&k) && (s.len() == 1 || !self.p.uses.get(self.module).map_or(false, |u| u.contains_key(&s[0]))) { return k; }
+        match self.p.uses.get(self.module).and_then(|u| u.get(&s[0])) { Some(f) => std::iter::once(f.clone()).chain(s[1..].iter().cloned()).collect::<Vec<_>>().join("::"), None => s.join("::") }
     }
     fn ctor(&self, p: &Path) -> Option<(u32, u32)> {
         let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -407,7 +417,7 @@ impl<'p> Lw<'p> {
             Expr::Closure(c) => self.closure(c),
             Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
             Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
-            Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let r = self.ret.as_ref().map(|r| self.p.aliases.get(&ty_name(r)).unwrap_or(r)); N::Try(e, r.and_then(|r| generic(r, 1)).map(ty_name).map(|t| self.ty_of(&t))) }
+            Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let r = self.ret.as_ref().map(|r| self.p.aliases.get(&ty_name(r)).unwrap_or(r)); N::Try(e, r.and_then(|r| generic(r, 1)).map(|t| self.full(t))) }
             Expr::Await(a) => N::Await(bx(self.e(&a.base, h))),
             Expr::Macro(m) => self.mac(&m.mac, h),
             _ => N::Unsupported("this kind of expression".into()),
@@ -520,11 +530,11 @@ impl<'p> Lw<'p> {
             }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
             if self.func_id(&s).is_none() {
-                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(s.join("::")), vec![], None); }
+                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(s[s.len().saturating_sub(2)..].join("::")), vec![], None); }
                 return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: self.static_call(&t, &last, vec![N::Local(0)], None), nslots: 1, shared: false, ncap: 0 }), vec![]); }
         }
         if let Some(f) = self.func_id(&s) { return N::Const(V::FnP(f)); }
-        N::Host(Rc::from(s.join("::")), vec![], None)
+        N::Host(Rc::from(s[s.len().saturating_sub(2)..].join("::")), vec![], None)
     }
     fn func_id(&self, s: &[String]) -> Option<u32> {
         if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_of(&s[s.len() - 2]), s.last().unwrap()) { return Some(f); } }
@@ -542,7 +552,6 @@ impl<'p> Lw<'p> {
             let p = self.p;
             let tys: Vec<Option<Type>> = p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect();
             let a = self.args(&c.args, &tys);
-            if p.fns[f as usize].native { return N::Host(Rc::from(p.fns[f as usize].key.as_str()), a, None); }
             return N::Call(f, a);
         }
         if s.len() < 2 { let a = self.args(&c.args, &[]); return N::Host(Rc::from(s[0].as_str()), a, h.cloned().map(Rc::new)); }
@@ -553,6 +562,8 @@ impl<'p> Lw<'p> {
         self.static_call(&t, s.last().unwrap(), a, hint.as_ref())
     }
     fn static_call(&mut self, t: &str, f: &str, mut a: Vec<N>, h: Option<&Type>) -> N {
+        let path = format!("{t}::{f}");
+        if self.p.provided.contains(&path) { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
         match (t, f) {
             ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),
@@ -570,7 +581,7 @@ impl<'p> Lw<'p> {
             ("iter", "repeat_with") => b("repeat_with", a),
             ("iter", "repeat" | "once" | "empty" | "from_fn" | "successors") => N::Unsupported(format!("std::iter::{f}")),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
-            (_, "default") => N::Default(Rc::new(parse_str(t).unwrap())),
+            (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
             (t, "from") if T::parse(t).is_some() || t == "f64" => N::Cast(bx(a.remove(0)), Rc::from(t)),
             (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
             _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
@@ -587,7 +598,7 @@ impl<'p> Lw<'p> {
         let r = if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
         let a = self.args(&m.args, &ptys);
-        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.aliases.get(&n) { return Rc::new(a.clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > TIME { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
+        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.aliases.get(&n) { return Rc::new(a.clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))
     }
 
@@ -626,8 +637,20 @@ impl<'p> Lw<'p> {
                 let e = N::Host(Rc::from("anyhow!"), vec![m], None);
                 if name == "bail" { N::Return(Some(bx(N::Data(RESULT, 1, vec![e])))) } else { e }
             }
+            "query_as" => {
+                let Ok(l) = list() else { return bad(&name) };
+                if typed_columns(&l) { return N::Unsupported(format!("a column with its own type in {name}!")); }
+                let mut l: Vec<Expr> = l.into_iter().collect();
+                let Some(Expr::Path(t)) = l.first().cloned() else { return bad(&name) };
+                let key = self.ty_of(&t.path.segments.last().unwrap().ident.to_string());
+                l.remove(0);
+                let mut a = vec![N::Const(sstr(&key))];
+                a.extend(l.iter().map(|e| self.e(e, None)));
+                N::Host(Rc::from("sqlx::query_as!"), a, None)
+            }
             "query" | "query_scalar" => {
                 let Ok(l) = list() else { return bad(&name) };
+                if typed_columns(&l) { return N::Unsupported(format!("a column with its own type in {name}!")); }
                 let a = self.args(&l, &[]);
                 N::Host(Rc::from(format!("sqlx::{name}!")), a, None)
             }

@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
@@ -70,11 +71,77 @@ pub enum V {
     PMap(Rc<(Rc<MapV>, V)>),
 }
 
-pub struct Ext { pub kind: &'static str, pub v: RefCell<Option<Box<dyn std::any::Any>>> }
+/// What we know about a compiled type `T` at run time. Built by `vt!`, which asks
+/// the compiler which traits `T` implements.
+pub struct Vt {
+    pub id: TypeId,
+    pub name: &'static str,
+    pub drop: unsafe fn(*mut ()),
+    pub clone: Option<unsafe fn(*const ()) -> *mut ()>,
+    pub display: Option<unsafe fn(*const (), &mut String)>,
+    pub debug: Option<unsafe fn(*const (), &mut String)>,
+    pub eq: Option<unsafe fn(*const (), *const ()) -> bool>,
+    pub cmp: Option<unsafe fn(*const (), *const ()) -> Ordering>,
+    /// `T` is one of the app's own types: a copy the interpreter can look into.
+    pub open: Option<unsafe fn(*const ()) -> V>,
+    /// For errors: what caused it.
+    pub source: Option<unsafe fn(*const ()) -> V>,
+    /// `T: Deref`, with what it points to.
+    pub deref: Option<(unsafe fn(*const ()) -> *const (), &'static Vt)>,
+}
+/// A value that belongs to compiled code. The interpreter only passes it around.
+pub struct Ext { pub vt: &'static Vt, ptr: Cell<*mut ()>, own: Cell<bool>, seen: RefCell<Option<V>> }
+impl Drop for Ext { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { (self.vt.drop)(self.ptr.get()) } } } }
 impl Ext {
-    pub fn new<X: 'static>(kind: &'static str, x: X) -> V { V::Ext(Rc::new(Ext { kind, v: RefCell::new(Some(Box::new(x))) })) }
-    pub fn take<X: 'static>(&self) -> Option<X> { let b = self.v.borrow_mut().take()?; match b.downcast::<X>() { Ok(x) => Some(*x), Err(b) => { *self.v.borrow_mut() = Some(b); None } } }
-    pub fn with<X: 'static, Y>(&self, f: impl FnOnce(&mut X) -> Y) -> Option<Y> { self.v.borrow_mut().as_mut()?.downcast_mut::<X>().map(f) }
+    pub fn own<X: 'static>(x: X, vt: &'static Vt) -> V { V::Ext(Rc::new(Ext { vt, ptr: Cell::new(Box::into_raw(Box::new(x)) as *mut ()), own: Cell::new(true), seen: RefCell::default() })) }
+    /// Borrowed from a caller that outlives the interpreted call.
+    pub fn borrow(p: *const (), vt: &'static Vt) -> V { V::Ext(Rc::new(Ext { vt, ptr: Cell::new(p as *mut ()), own: Cell::new(false), seen: RefCell::default() })) }
+    pub fn is<X: 'static>(&self) -> bool { self.vt.id == TypeId::of::<X>() && !self.ptr.get().is_null() }
+    /// By value: clones if the type can, otherwise moves it out.
+    pub fn take<X: 'static>(&self) -> Option<X> {
+        if !self.is::<X>() { return None; }
+        if let Some(c) = self.vt.clone { return Some(unsafe { *Box::from_raw(c(self.ptr.get()) as *mut X) }); }
+        if !self.own.get() { return None; }
+        Some(unsafe { *Box::from_raw(self.ptr.replace(std::ptr::null_mut()) as *mut X) })
+    }
+    /// Pointer to `X`, following `Deref` like the compiler would.
+    pub fn find<X: 'static>(&self) -> Option<*mut X> {
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
+        if p.is_null() { return None; }
+        loop {
+            if vt.id == TypeId::of::<X>() { return Some(p as *mut X); }
+            let (f, next) = vt.deref?;
+            p = unsafe { f(p) }; vt = next;
+        }
+    }
+    /// The first of the app's own types behind this one, e.g. `T` in `web::Form<T>`.
+    pub fn open(&self) -> Option<V> {
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
+        if p.is_null() { return None; }
+        if let Some(v) = &*self.seen.borrow() { return Some(v.clone()); }
+        loop {
+            // Looked into once: we only ever get shared references to these.
+            if let Some(f) = vt.open { let v = unsafe { f(p) }; if !self.own.get() { *self.seen.borrow_mut() = Some(v.clone()); } return Some(v); }
+            let (f, next) = vt.deref?;
+            p = unsafe { f(p) }; vt = next;
+        }
+    }
+    pub fn dup(&self) -> Option<V> { let c = self.vt.clone?; if self.ptr.get().is_null() { return None; } Some(V::Ext(Rc::new(Ext { vt: self.vt, ptr: Cell::new(unsafe { c(self.ptr.get()) }), own: Cell::new(true), seen: RefCell::default() }))) }
+    pub fn show(&self, debug: bool, out: &mut String) -> bool {
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
+        if p.is_null() { return false; }
+        loop {
+            if let Some(f) = if debug { vt.debug } else { vt.display } { unsafe { f(p, out) }; return true; }
+            let Some((f, next)) = vt.deref else { return false };
+            p = unsafe { f(p) }; vt = next;
+        }
+    }
+    pub fn source(&self) -> Option<V> { let p = self.ptr.get(); if p.is_null() { return None; } self.vt.source.map(|f| unsafe { f(p) }) }
+    pub fn cmp(&self, o: &Ext) -> Option<Ordering> {
+        if self.vt.id != o.vt.id || self.ptr.get().is_null() || o.ptr.get().is_null() { return None; }
+        if let Some(f) = self.vt.cmp { return Some(unsafe { f(self.ptr.get(), o.ptr.get()) }); }
+        self.vt.eq.map(|f| if unsafe { f(self.ptr.get(), o.ptr.get()) } { Ordering::Equal } else { Ordering::Less })
+    }
 }
 pub struct Arr { pub v: RefCell<Vec<V>>, pub copy: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
@@ -87,8 +154,7 @@ pub const RESULT: u32 = 2;
 pub const ORDERING: u32 = 3;
 pub const ENTRY: u32 = 4;
 pub const ERROR: u32 = 5; // message, kind, cause
-pub const UUID: u32 = 6;
-pub const TIME: u32 = 7;
+
 
 pub enum It {
     Range(i64, i64, T),
@@ -145,8 +211,11 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
             }
             x.len().cmp(&y.len())
         }
+        (V::Ext(x), V::Ext(y)) => x.cmp(y).unwrap_or(Ordering::Less),
+        (V::Unit, V::Unit) => Ordering::Equal,
         (V::Range(x), V::Range(y)) => cmp_v(&x.0, &y.0).then_with(|| cmp_v(&x.1, &y.1)),
-        _ => Ordering::Equal,
+        // Different kinds of values are never equal.
+        _ => Ordering::Less,
     }
 }
 fn cmp_s(a: &[V], b: &[V]) -> Ordering {
@@ -180,6 +249,7 @@ impl V {
             V::D(d) => data(d.tid, d.var.get(), d.f.borrow().iter().map(V::deep).collect()),
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| (K(k.0.deep()), v.deep())).collect(), m.set),
             V::It(i) => it(i.borrow().dup()),
+            V::Ext(x) => x.dup().unwrap_or_else(|| self.clone()),
             v => v.clone(),
         }
     }
@@ -213,5 +283,7 @@ impl It {
     }
 }
 
+/// A borrowed `dyn Error`, with its causes.
+pub fn dyn_error(e: &(dyn std::error::Error + 'static)) -> V { error(e.to_string(), "Error", e.source().map_or(V::Unit, dyn_error)) }
 /// Errors coming from compiled code (sqlx, anyhow, parse errors...).
 pub fn error(msg: impl AsRef<str>, kind: &str, cause: V) -> V { data(ERROR, 0, vec![sstr(msg.as_ref()), sstr(kind), cause]) }

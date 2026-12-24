@@ -20,6 +20,7 @@ impl fmt::Debug for Dbg<'_> {
                 if var.tuple { let mut b = f.debug_tuple(&var.name); for v in fs.iter() { b.field(&Dbg(v, p)); } b.finish() } else { let mut b = f.debug_struct(&var.name); for (n, v) in var.fields.iter().zip(fs.iter()) { b.field(n, &Dbg(v, p)); } b.finish() }
             }
             V::Range(r) => { if !matches!(r.0, V::Unit) { Dbg(&r.0, p).fmt(f)?; } f.write_str(if r.2 { "..=" } else { ".." })?; if !matches!(r.1, V::Unit) { Dbg(&r.1, p).fmt(f)?; } Ok(()) }
+            V::Ext(x) => { let mut s = String::new(); if x.show(true, &mut s) { f.write_str(&s) } else { write!(f, "<{}>", x.vt.name) } }
             _ => f.write_str("<value>"),
         }
     }
@@ -29,7 +30,8 @@ impl In {
         match v {
             V::Str(s) => out.push_str(s), V::S(s) => out.push_str(&s.borrow()), V::Char(c) => out.push(*c),
             V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::F(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
-            V::D(d) if matches!(d.tid, ERROR | UUID | TIME) => { let x = d.f.borrow()[0].clone(); return self.show(&x, out); }
+            V::Ext(x) => { if !x.show(false, out) { return un(format!("Display for {}", x.vt.name)); } }
+            V::D(d) if d.tid == ERROR => { let x = d.f.borrow()[0].clone(); return self.show(&x, out); }
             V::It(i) => { let mut c = i.borrow().dup(); while let Some(x) = self.next(&mut c)? { self.show(&x, out)?; } }
             V::D(d) => {
                 let n = self.p.types[d.tid as usize].key.clone();

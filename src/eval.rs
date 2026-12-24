@@ -25,11 +25,20 @@ pub enum Ctl { Break(u32, Option<V>), Continue(u32), Return(V), Panic(String), U
 pub type E = Box<Ctl>;
 pub type R<X = V> = std::result::Result<X, E>;
 
-pub type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = V>>>;
+/// Resolves to `None` when an argument did not have the type the wrapper expects.
+pub type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = Option<V>>>>;
+/// A compiled function behind a wrapper that converts arguments and result.
+pub type Native = fn(Vec<V>) -> Option<V>;
 /// Compiled code the interpreted program can reach. `None` means "I don't know that one".
 pub trait Host {
     fn call(&self, _i: &mut In, _path: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
     fn method(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
+    /// Has a wrapper for a method of this name.
+    fn knows(&self, _name: &str) -> bool { false }
+    /// The conversion `?` does, from the error at hand to type `t`.
+    fn convert(&self, _t: &str, _e: &V) -> Option<V> { None }
+    /// Names the compiled function about to run, for error messages.
+    fn note(&self, _s: &str) {}
     fn wait(&self, _f: Fut) -> R { un("awaiting compiled code here") }
 }
 pub struct NoHost;
@@ -77,6 +86,13 @@ impl In {
     pub fn call(&mut self, id: u32, args: Vec<V>) -> R { let nb = self.stack.len(); self.stack.extend(args); self.enter(id, nb) }
     /// Arguments are already on the stack from `nb` up.
     fn enter(&mut self, id: u32, nb: usize) -> R {
+        let f = &self.p.fns[id as usize];
+        if !f.live.get() { if let Some(n) = f.native.get() {
+            let a = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| if v.is_ptr() { self.d(v) } else { v }).collect();
+            let a: Vec<V> = a;
+            self.host.note(&self.p.fns[id as usize].key);
+            return match n(a) { Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`", self.p.fns[id as usize].key)) };
+        } }
         let c = self.code(id);
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
@@ -212,6 +228,8 @@ impl In {
     }
 
     fn bind(&mut self, p: &P, v: V) -> R<bool> {
+        // Matching looks inside; compiled code lent us the original.
+        let v = match (&v, p) { (_, P::Wild | P::Bind(_, _, None) | P::Or(_)) => v, (V::Ext(x), _) => x.open().unwrap_or(v), _ => v };
         Ok(match p {
             P::Wild => true,
             P::Bind(s, _, sub) => { if let Some(q) = sub { if !self.bind(q, v.clone())? { return Ok(false); } } let i = self.base + *s as usize; self.stack[i] = v; true }
@@ -380,16 +398,18 @@ impl In {
                 V::Unit
             }
             N::Field(b, f) => {
-                let b = self.evd(b)?;
+                let mut b = self.evd(b)?;
+                if let V::Ext(x) = &b { let Some(v) = x.open() else { return un(format!("field `{}` of {}", f.name, x.vt.name)) }; b = v; }
                 if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
                 // `web::Form(x)` and friends are represented by `x` itself.
                 if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
+                if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if let Some(v) = x.open() { b = v; } } } } }
                 if let V::Range(r) = &b { return Ok(if &*f.name == "start" { r.0.clone() } else { r.1.clone() }); }
                 let (d, i) = self.field(&b, f)?;
                 let v = d.f.borrow()[i as usize].clone(); v
             }
             N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
-            N::Deref(e) => { let v = self.ev(e)?; let v = self.d(v); if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; if d.tid > TIME && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
+            N::Deref(e) => { let v = self.ev(e)?; let v = self.d(v); if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; if d.tid > ERROR && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
             N::RefMut(p) => return self.ref_mut(p),
             N::Method(r, m, name, a, h, cache) => {
                 let r = self.ev(r)?;
@@ -507,7 +527,7 @@ impl In {
             }
             N::Await(e) => {
                 let v = self.ev(e)?;
-                if let V::Ext(x) = &v { if let Some(f) = x.take::<Fut>() { let h = self.host.clone(); return h.wait(f); } }
+                if let V::Ext(x) = &v { let h = self.host.clone(); if x.is::<Fut>() { return h.wait(x.take().unwrap()); } if h.knows("await") { if let Some(r) = h.method(self, &v, "await", &mut vec![], None) { if let V::Ext(f) = &r? { if let Some(f) = f.take::<Fut>() { return h.wait(f); } } } } }
                 v
             }
             N::Host(p, a, h) => {
@@ -560,10 +580,21 @@ impl In {
     }
     fn eq(&mut self, a: &V, b: &V) -> R<bool> {
         if let (V::F(x), V::F(y)) = (a, b) { return Ok(x == y); }
+        self.comparable(a, b)?;
         if let (V::D(d), V::D(_)) = (a, b) { if let Some(f) = self.p.method(&self.p.types[d.tid as usize].key, "eq") { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } }
         Ok(cmp_v(a, b) == Ordering::Equal)
     }
+    /// Two compiled values of different types, or a compiled one and one of ours:
+    /// Rust may well have an `==` for them, but we do not know it. Never say "different".
+    fn comparable(&self, a: &V, b: &V) -> R<()> {
+        match (a, b) {
+            (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) => Ok(()),
+            (V::Ext(_), _) | (_, V::Ext(_)) => un(format!("comparing {} with {}", self.type_name(a), self.type_name(b))),
+            _ => Ok(()),
+        }
+    }
     pub fn cmp(&mut self, a: &V, b: &V) -> R<Ordering> {
+        self.comparable(a, b)?;
         if let (V::D(d), V::D(_)) = (a, b) {
             if d.tid > ERROR { for m in ["cmp", "partial_cmp"] { if let Some(f) = self.p.method(&self.p.types[d.tid as usize].key, m) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } }
         }
@@ -577,11 +608,13 @@ impl In {
     pub fn conv(&mut self, t: &str, v: V) -> R {
         if let Some(l) = self.p.froms.get(t) { let n = self.type_name(&v); if let Some(f) = l.iter().find(|x| x.0 == n || (x.0 == "str" && n == "String")).map(|x| x.1) { return self.call(f, vec![v]); } }
         if t == "String" { if let Some(s) = str_of(&v) { return Ok(string(&*s)); } }
-        if t == "Error" && !matches!(&v, V::Ext(_)) && !matches!(&v, V::D(d) if d.tid == ERROR) { let mut s = String::new(); self.show(&v, &mut s)?; return Ok(error(s, "Error", v)); }
+        let host = self.host.clone();
+        if let Some(r) = host.convert(t, &v) { return Ok(r); }
+        if t == "anyhow::Error" && !matches!(&v, V::Ext(_)) && !matches!(&v, V::D(d) if d.tid == ERROR) { let mut s = String::new(); self.show(&v, &mut s)?; return Ok(error(s, "Error", v)); }
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);

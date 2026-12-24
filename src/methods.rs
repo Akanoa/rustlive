@@ -13,27 +13,50 @@ impl In {
                 return self.enter(f, nb);
             }
         }
+        if let V::D(d) = &r0 { if let Some(f) = self.deref_fn(d.tid) { if name.as_ref() != "clone" {
+            let t = self.call(f, vec![r0.clone()])?;
+            if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, h, &Cell::new((u32::MAX, 0))); }
+        } } }
         // `Vec` fast paths, no argument vector.
         if let V::A(v) = &r0 {
             match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; v.v.borrow_mut().push(x); return Ok(V::Unit); } _ => {} }
         }
         let mut a = self.args(an)?;
+        if let (V::It(i), "next_back") = (&r0, &**name) { let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut l = self.drain(&mut c)?; let x = l.pop(); *i.borrow_mut() = It::Own(l.into()); return Ok(opt(x)); }
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
         if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
             let t = self.type_name(&r0);
             if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, r); return self.call(f, a); }
         }
-        if let V::Ext(_) = &r0 { let h2 = self.host.clone(); return h2.method(self, &r0, name, &mut a, h).unwrap_or_else(|| un(format!("method `{name}` on compiled value"))); }
+        if &**name == "fmt" { if let Some(V::S(b)) = a.first() { let mut s = String::new(); self.show(&r0, &mut s)?; b.borrow_mut().push_str(&s); return Ok(ok(V::Unit)); } }
+        if &**name == "source" { match &r0 { V::D(d) if d.tid == ERROR => { let c = d.f.borrow()[2].clone(); return Ok(if let V::Unit = c { none() } else { some(c) }); } V::Ext(x) => if let Some(v) = x.source() { return Ok(v); }, _ => {} } }
         if &**name == "try_into" {
-            let from = self.type_name(&r0);
+            let mut from = self.type_name(&r0);
+            if from == "str" && !self.p.tryfroms.contains_key("str") { from = "String".into(); }
             let want = h.map(|h| quote::quote!(#h).to_string().replace(' ', ""));
-            if let Some(l) = self.p.tryfroms.get(&from) { if let Some(f) = l.iter().find(|x| Some(&x.0) == want.as_ref()).or(l.first()).map(|x| x.1) { return self.call(f, vec![r0]); } }
+            // The app's own conversion, if it is the one asked for or the only one there is.
+            if let Some(l) = self.p.tryfroms.get(&from) { if let Some(f) = l.iter().find(|x| Some(&x.0) == want.as_ref()).or(l.first().filter(|_| l.len() == 1 && want.is_none())).map(|x| x.1) { return self.call(f, vec![r0]); } }
+        }
+        // Wrappers around compiled code come before our own versions.
+        let host = self.host.clone();
+        if host.knows(name) { if let Some(v) = host.method(self, &r0, name, &mut a, h) { return v; } }
+        if let V::Ext(x) = &r0 {
+            if let Some(o) = x.open() {
+                let t = self.type_name(&o);
+                if let Some(f) = self.p.method(&t, name) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
+            }
+            match m {
+                M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
+                M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
+                M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
+                _ => { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
+            }
         }
         match m {
             M::clone | M::to_owned if !matches!(r0, V::Str(_)) => return Ok(r0.deep()),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
+            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
             M::cmp | M::partial_cmp | M::total_cmp => { let b = self.d(a.remove(0)); let o = ord(self.cmp(&r0, &b)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
@@ -73,11 +96,11 @@ impl In {
             _ => None,
         };
         if let Some(v) = res { return Ok(v); }
-        let host = self.host.clone();
-        if let Some(r) = host.method(self, &r0, name, &mut a, h) { return r; }
-        if matches!(r0, V::Range(_) | V::D(_)) { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
+        if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
+    /// The app's own `impl Deref` for a type, if it has one.
+    fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
     fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }
 
     fn int(&mut self, x: i64, t: T, m: M, a: &[V]) -> R<Option<V>> {
