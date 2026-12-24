@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use syn::{TypePath};
+use syn::{Lifetime, TypePath, TypeReference};
 use syn::{Fields, FnArg, GenericParam, Item, ReturnType, Signature, Type, Visibility};
 
 pub struct Summary { pub fns: usize, pub entry: usize, pub types: usize, pub calls: usize, pub consts: usize, pub dropped: usize }
@@ -224,6 +224,8 @@ fn to_v(t: &Type, e: &str) -> String {
         ("Vec" | "VecDeque", [x]) => format!("arr({e}.into_iter().map(|x| {}).collect())", to_v(x, "x")),
         ("HashMap" | "BTreeMap", [k, v]) => format!("rt::map_v({e}.into_iter().map(|(k, x)| ({}, {})), false)", to_v(k, "k"), to_v(v, "x")),
         ("HashSet" | "BTreeSet", [k]) => format!("rt::map_v({e}.into_iter().map(|k| ({}, V::Unit)), true)", to_v(k, "k")),
+        ("Range", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, false) }}", to_v(x, "r.start"), to_v(x, "r.end")),
+        ("RangeInclusive", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, true) }}", ref_v(x, "r.start()"), ref_v(x, "r.end()")),
         ("Box", [x]) if boxed(t) => to_v(x, &format!("(*{e})")),
         _ if prim(t) => format!("rt::Conv::to_v({e})"),
         _ => format!("::rustlive::own!({e})"),
@@ -250,6 +252,8 @@ fn ref_v(t: &Type, e: &str) -> String {
         ("Vec" | "VecDeque", [x]) => format!("arr({e}.iter().map(|x| {}).collect())", ref_v(x, "x")),
         ("HashMap" | "BTreeMap", [k, v]) => format!("rt::map_v({e}.iter().map(|(k, x)| ({}, {})), false)", ref_v(k, "k"), ref_v(v, "x")),
         ("HashSet" | "BTreeSet", [k]) => format!("rt::map_v({e}.iter().map(|k| ({}, V::Unit)), true)", ref_v(k, "k")),
+        ("Range", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, false) }}", ref_v(x, "(&r.start)"), ref_v(x, "(&r.end)")),
+        ("RangeInclusive", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, true) }}", ref_v(x, "r.start()"), ref_v(x, "r.end()")),
         ("Box", [x]) if boxed(t) => ref_v(x, &format!("(&**{e})")),
         _ if prim(t) => format!("rt::Conv::ref_v({e})"),
         _ => format!("::rustlive::shared!({e})"),
@@ -274,6 +278,7 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
     if shape(t) { return format!("rt::lend_as({e}, {}, {})", shape_vt(t), if matches!(t, Type::Reference(_)) { "true" } else { sh }); }
     if boxed(t) { return see(&args(t)[0], &format!("(&**{e})"), sh); }
     if prim(t) { return format!("rt::Conv::ref_v({e})"); }
+    if matches!((ty_name(t).as_str(), args(t).as_slice()), ("Range" | "RangeInclusive", [x]) if prim(x)) { return ref_v(t, e); }
     format!("::rustlive::lend!({e}, {sh})")
 }
 fn from_or_none(t: &Type) -> String { from_v(t, "v").map_or("|v| { let _ = v; None }".into(), |f| format!("|v| {f}")) }
@@ -331,6 +336,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Result", [x, y]) => format!("rt::res_from({v}, |v| {}, |v| {})", from_v(x, "v")?, from_v(y, "v")?),
         ("Vec", [x]) => format!("rt::vec_from({v}, |v| {})", from_v(x, "v")?),
         ("Chars", _) => format!("rt::chars_from({v})"),
+        ("Cow", [x]) if txt(x) == "str" => format!("rt::or_whole({v}, |v| rt::str_arg(&v).map(|s| ::std::borrow::Cow::Owned(s.to_string())))"),
         ("VecDeque", [x]) => format!("rt::or_whole({v}, |v| rt::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::or_whole({v}, |v| rt::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
         ("HashSet" | "BTreeSet", [k]) => format!("rt::or_whole({v}, |v| rt::pairs(v, |v| {}, |_| Some(())).map(|l| l.into_iter().map(|x| x.0).collect()))", from_v(k, "v")?),
@@ -362,6 +368,7 @@ fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> {
         ("Result", [x, y]) => format!("rt::res_ok({v}, |v| {}, |v| {})", fits(x, "v", by_ref)?, fits(y, "v", by_ref)?),
         ("Vec" | "VecDeque", [x]) => format!("rt::vec_ok({v}, |v| {})", fits(x, "v", by_ref)?),
         ("HashMap" | "BTreeMap", [_, _]) | ("HashSet" | "BTreeSet", [_]) => format!("rt::map_ok({v})"),
+        ("Range" | "RangeInclusive", [x]) if prim(x) => format!("rt::range_ok({v}, {}, |v| {})", ty_name(t) == "RangeInclusive", fits(x, "v", by_ref)?),
         ("Box", [x]) if boxed(t) => fits(x, v, by_ref)?,
         ("Error", _) if txt(t).replace(' ', "").ends_with("anyhow::Error") => format!("(::rustlive::fits!({}; {v}, {by_ref}) || matches!({v}, V::D(d) if d.tid == ERROR))", fixed(t)),
         _ if prim(t) => format!("rt::plain_ok::<{}>({v})", fixed(t)),
@@ -419,6 +426,8 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
     // The type they give depends on who receives it. Knowing only some of them would be guessing.
     if matches!(name, "into" | "try_into" | "as_ref" | "as_mut" | "borrow" | "parse") { return false; }
     if matches!(name, "from" | "try_from") { let none = HashSet::new(); return self::plain(&c.ret, &none) && c.params.iter().all(|p| self::plain(p, &none)); }
+    // An iterator of `std` that sits in one of the app's structs.
+    if method && matches!(name, "next" | "next_back" | "as_str" | "nth" | "peek" | "len") && c.params.first().map_or(false, |p| { let t = p.trim_start_matches('&'); let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t }.trim_start_matches("mut "); p.starts_with('&') && ["std::str::", "std::iter::", "std::vec::IntoIter", "std::slice::Iter"].iter().any(|s| t.starts_with(s)) }) { return false; }
     if matches!(name, "to_string" | "clone" | "eq" | "ne" | "fmt" | "to_owned") { return true; }
     if !method && c.params.iter().chain([&c.ret]).all(|p| plain(p)) { return !matches!(c.path.split("::").nth(1), Some("env" | "fs" | "thread" | "time" | "io" | "net")); }
     // Our own `Option`, `Vec`... do not care what is inside.
@@ -519,7 +528,12 @@ impl Gen {
         for k in &self.consts {
             let Some(src) = lines.get(k.file.as_str()) else { continue };
             let Some((id, _)) = ident_at(src, k.line, k.col) else { continue };
-            if id.rsplit("::").next() != Some(last_seg(&k.path)) || self.is_app(&k.path) { continue; }
+            // An enum of ours is known to the interpreter, unless a derive macro made it.
+            let made = k.path.rsplit_once("::").map_or(false, |x| ["", "lib::", "main::"].iter().all(|r| { let n = format!("{r}{}", x.0); !self.p.mods.contains(&n) && self.p.tnames.get(&n).map_or(true, |i| self.p.types[*i as usize].src.is_none()) }));
+            let ours = self.is_app(&k.path) && !made;
+            // `Self::Red` means something else in every `impl`.
+            let id = match id.strip_prefix("Self::") { Some(n) => { let file = top.join(&k.file); let Some(i) = self.p.fns.iter().find(|f| *f.file == file && f.sig.fn_token.span.start().line <= k.line && k.line <= f.body.brace_token.span.close().end().line).and_then(|f| f.imp.as_ref()) else { continue }; format!("{}::{n}", ty_name(&i.0)) } _ => id };
+            if id.rsplit("::").next() != Some(last_seg(&k.path)) || ours { continue; }
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let (Some(t), Some(p)) = (clean(&k.ty, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()), clean(&k.path, &n, true)) else { continue };
             let l = Line { id: format!("const {}", two(&id)), code: format!("r.consts.insert({:?}, || {});", two(&id), to_v(&t, &p)), alt: None };
@@ -604,7 +618,7 @@ impl Gen {
             let _ = write!(from, "{cfg}{i} => {}, ", made.map_or("None".into(), |fs| format!("Some({v} {{ {fs} }})")));
         }
         let copy = by_ref(from.clone());
-        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn view(&self) -> V {{ match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields({key:?}, v) else {{ return rt::renew(self, v, Self::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, Self::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
+        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn view(&self) -> V {{ match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields({key:?}, v) else {{ return rt::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
     }
 
     /// `#[derive(Default)]` is compiled code.
@@ -786,6 +800,12 @@ impl Gen {
     fn ret(s: &Signature) -> Type { match &s.output { ReturnType::Default => syn::parse_quote!(()), ReturnType::Type(_, t) => (**t).clone() } }
     /// Lets interpreted code call this compiled function.
     fn native(&self, f: &FnE) -> Option<Line> {
+        let mut l = self.native_as(f, false)?;
+        l.alt = self.native_as(f, true).filter(|a| a.code != l.code).map(|a| Box::new(Line { id: format!("{} +all", a.id), ..a }));
+        Some(l)
+    }
+    /// `all`: the result may borrow from any argument, not only from those that Rust's rules suggest.
+    fn native_as(&self, f: &FnE, all: bool) -> Option<Line> {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
             let me = txt(&f.imp.as_ref()?.0);
             return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, |a| {{ let mut a = a.into_iter(); let x = ::rustlive::arg!({me}; a.next()?, false)?; if let V::S(b) = a.next()? {{ b.borrow_mut().push_str(&format!(\"{}\", &*x)); }} Some(ok(V::Unit)) }}));", f.key, if how == "Debug" { "{:?}" } else { "{}" }), alt: None });
@@ -793,9 +813,13 @@ impl Gen {
         let (mut pre, mut e) = (String::new(), vec![]);
         let ret = Self::this(f, &self.unalias(&Self::ret(&f.sig)));
         let tie = ret_borrows(&ret) || self.borrows(f, &ret);
-        for (i, (_, t)) in self.params(f)?.iter().enumerate() {
+        let ps = self.params(f)?;
+        let free = |t: &Type| matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(true, |l| l.ident == "_"));
+        // Without names, the result's lifetime is that of `self`, or of the only reference there is.
+        let from = if !self.elides(f, &ret) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
+        for (i, (_, t)) in ps.iter().enumerate() {
             // With a lifetime that has a name it may end up in another argument.
-            let long = if matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(false, |l| l.ident != "_")) { For::Ever } else if tie { For::Result } else { For::Call };
+            let long = if matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(false, |l| l.ident != "_")) { For::Ever } else if tie && (all || from == Some(i)) { For::Result } else { For::Call };
             let (s, x) = arg(&Self::this(f, t), i, "a.next()?", long)?; pre += &s; e.push(x);
         }
         let name = &f.sig.ident;
@@ -842,6 +866,33 @@ impl Gen {
         let x = txt(t);
         x.contains(['\'', '&']) || x.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| self.p.resolve_ty(&f.module, w).map_or(false, |i| match &self.p.types[i as usize].src { Some(Item::Struct(s)) => !s.generics.params.is_empty(), Some(Item::Enum(e)) => !e.generics.params.is_empty(), _ => false }))
     }
+    /// Has a lifetime that is not written out, so that Rust's elision rules apply.
+    fn elides(&self, f: &FnE, t: &Type) -> bool {
+        struct E<'a>(&'a Gen, &'a FnE, bool);
+        impl<'a> syn::visit::Visit<'a> for E<'_> {
+            fn visit_type_reference(&mut self, r: &'a TypeReference) { if r.lifetime.is_none() { self.2 = true; } syn::visit::visit_type_reference(self, r); }
+            fn visit_lifetime(&mut self, l: &'a Lifetime) { if l.ident == "_" { self.2 = true; } }
+            fn visit_type_path(&mut self, t: &'a TypePath) { let l = t.path.segments.last().unwrap(); if l.arguments.is_empty() && self.0.borrows(self.1, &Type::Path(t.clone())) { self.2 = true; } syn::visit::visit_type_path(self, t); }
+        }
+        let mut e = E(self, f, false);
+        syn::visit::Visit::visit_type(&mut e, t);
+        e.2
+    }
+    /// Values of types that are not ours, in patterns: `ErrorKind::NotFound =>`.
+    /// Compiled code compares them without ever making one.
+    fn pattern_values(&self, f: &FnE) -> Vec<Line> {
+        struct Pats(Vec<syn::Path>);
+        impl<'a> syn::visit::Visit<'a> for Pats { fn visit_pat(&mut self, p: &'a syn::Pat) { if let syn::Pat::Path(p) = p { if p.qself.is_none() && p.path.segments.len() > 1 { self.0.push(p.path.clone()); } } syn::visit::visit_pat(self, p); } }
+        let mut l = Pats(vec![]);
+        syn::visit::Visit::visit_block(&mut l, &f.body);
+        l.0.iter().filter_map(|p| {
+            let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+            let of = &s[s.len() - 2];
+            if of == "Self" || self.p.resolve_ty(&f.scope, of).map_or(false, |i| self.p.types[i as usize].src.is_some() || i < 6) || self.p.aliases.contains_key(of) || self.p.gnames.contains_key(s.last().unwrap()) { return None; }
+            let id = format!("{of}::{}", s.last().unwrap());
+            Some(Line { id: format!("value {} {id}", f.module), code: format!("r.consts.insert({id:?}, || ::rustlive::own!({}));", txt(p)), alt: None })
+        }).collect()
+    }
     /// Why a function cannot be edited live, in words.
     fn why(&self, f: &FnE, bad: &HashSet<String>) -> String {
         let s = &f.sig;
@@ -887,9 +938,10 @@ impl Gen {
         for f in &self.p.fns {
             if self.p.is_test(&f.module) || f.body.brace_token.span.open().byte_range().end == 0 { continue; }
             sum.fns += 1;
+            if self.p.mods.contains(&f.module) { for l in self.pattern_values(f) { let t = &mut tail.entry(f.module.clone()).or_default().1; if ok(&l) && !t.contains(&mark(&l)) { t.push_str(&mark(&l)); } } }
             if self.verbose && (!self.plain(f) || self.entry(f).filter(ok).is_none()) { self.report.borrow_mut().insert(f.key.clone(), self.why(f, bad)); }
             if !self.plain(f) { continue; }
-            if let Some(l) = self.native(f).filter(ok).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
+            if let Some(l) = self.native(f).and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
             if let Some(l) = self.entry(f).filter(ok) { sum.entry += 1; let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((f.body.brace_token.span.open().byte_range().end, format!("\n{}", mark(&l)))); }
         }
         for (file, l) in &self.wide { edits.entry(file.clone()).or_default().extend(l.iter().cloned()); }
@@ -1013,7 +1065,7 @@ pub fn generate(krate: &Path, verbose: bool) -> Res<Summary> {
             blame(m, &app, &mut ids);
             let text = m["rendered"].as_str().unwrap_or("");
             if ids.is_empty() { if first.is_empty() && !text.contains("aborting due to") { first = text.into(); } continue; }
-            if verbose { for i in &ids { if !bad.contains(i) { eprintln!("dropped {i}\n  {}", text.lines().take(2).map(|l| l.chars().take(160).collect::<String>()).collect::<Vec<_>>().join(" ")); } } }
+            if verbose { for i in &ids { if !bad.contains(i) { eprintln!("dropped {i}\n  {}", text.lines().take(if std::env::var("LIVE_LOG").map_or(false, |v| v == "2") { 40 } else { 2 }).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join(" ")); } } }
             // Other ways to write the call only help against these.
             if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().map(|i| format!("!{i}"))); }
             bad.extend(ids);

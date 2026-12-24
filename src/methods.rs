@@ -30,9 +30,12 @@ impl In {
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
         if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
             let t = self.type_name(&r0);
+            // Our methods on a type that is not ours, or that a macro made.
+            if let V::Ext(_) | V::Range(_) = &me { if let Some(f) = self.p.tsimple.get(&t).and_then(|l| l.iter().filter(|i| self.p.types[**i as usize].src.is_none()).find_map(|i| self.p.method(&self.p.types[*i as usize].key, name))) { a.insert(0, me); return self.call(f, a); } }
             if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, r); return self.call(f, a); }
         }
-        if &**name == "fmt" { if let Some(V::S(b)) = a.first() { let mut s = String::new(); self.show(&r0, &mut s)?; b.borrow_mut().push_str(&s); return Ok(ok(V::Unit)); } }
+        if &**name == "fmt" && a.len() == 1 { if let V::Ext(_) = &a[0] { let mut s = String::new(); self.show(&me, &mut s)?; let h = self.host.clone(); if let Some(r) = h.method(self, &a[0], "write!", &mut vec![string(s)], None) { return r; } } }
+        if &**name == "fmt" && a.len() == 1 { if let Some(V::S(b)) = a.first() { let mut s = String::new(); self.show(&r0, &mut s)?; b.borrow_mut().push_str(&s); return Ok(ok(V::Unit)); } }
         if &**name == "source" { match &r0 { V::D(d) if d.tid == ERROR => { let c = d.f.borrow()[2].clone(); return Ok(if let V::Unit = c { none() } else { some(c) }); } _ => {} } if let V::Ext(x) = &me { if let Some(v) = x.source() { return Ok(v); } } }
         if &**name == "try_into" {
             let mut from = self.type_name(&r0);
@@ -60,7 +63,7 @@ impl In {
                 M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
                 M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
                 M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
-                _ => { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
+                _ => { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
             }
         }
         match m {
@@ -103,11 +106,12 @@ impl In {
                 _ => { let i = i.clone(); drop(r); let v = r0; let own = self.to_it({ let x = v; x }, false)?; drop(i); return self.finish_iter(own, m, &mut a, h, name); }
             },
             V::Range(rg) if m == M::contains => { let x = self.d(a.remove(0)); let lo = matches!(rg.0, V::Unit) || self.cmp(&rg.0, &x)?.is_le(); let hi = matches!(rg.1, V::Unit) || { let o = self.cmp(&x, &rg.1)?; o.is_lt() || rg.2 && o.is_eq() }; Some(V::Bool(lo && hi)) }
+            V::Range(rg) if matches!(&**name, "start" | "end") => Some(if &**name == "start" { rg.0.clone() } else { rg.1.clone() }),
             V::Range(rg) if m == M::len => { let (V::Int(a, _), V::Int(b, _)) = (&rg.0, &rg.1) else { return un("len") }; Some(us((b - a + rg.2 as i64).max(0) as usize)) }
             _ => None,
         };
         if let Some(v) = res { return Ok(v); }
-        if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
+        if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The app's own `impl Deref` for a type, if it has one.

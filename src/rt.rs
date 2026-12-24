@@ -104,6 +104,8 @@ pub fn vec_from<X: 'static>(v: V, f: impl Fn(V) -> Option<X>) -> Option<Vec<X>> 
 /// For the containers above and maps: the value itself, or something we can build it from.
 pub fn or_whole<X: 'static>(v: V, f: impl FnOnce(V) -> Option<X>) -> Option<X> { if is_whole::<X>(&v) { return whole(&v); } f(v) }
 pub fn pairs<A, B>(v: V, f: impl Fn(V) -> Option<A>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(A, B)>> { let V::M(m) = &look(v) else { return None }; let l: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); l.into_iter().map(|(k, v)| Some((f(k)?, g(v)?))).collect() }
+pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }
+pub fn range_ok(v: &V, inclusive: bool, f: impl Fn(&V) -> bool) -> bool { matches!(v, V::Range(r) if r.2 == inclusive && f(&r.0) && f(&r.1)) }
 pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
 /// Arguments for the interpreter: lent by the function that was called, whatever we were doing.
 pub fn args(f: impl FnOnce() -> Vec<V>) -> Vec<V> { lending(None, f) }
@@ -164,11 +166,14 @@ fn miss<X, Y>(v: &V) -> Option<Y> {
     None
 }
 pub fn missed() -> String { MISS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
+/// Moved into compiled code. Rust makes sure that nobody looks at that place again.
+fn gone(v: &V) -> bool { matches!(v, V::Ext(x) if x.addr().is_null()) }
 fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }
 /// `*p = n`. The old value is dropped only if nothing can still point into it.
 fn set<X>(p: &mut X, n: X, gone: bool, keep: bool) { if gone { unsafe { std::ptr::write(p, n) } } else { let old = std::mem::replace(p, n); if keep { std::mem::forget(old) } } }
 /// A field, or an element: `v` is what the interpreter now has in it.
 pub fn put<X>(p: &mut X, v: &V, see: impl Fn(&X) -> V, from: impl Fn(V) -> Option<X>) -> Option<bool> {
+    if gone(v) { return Some(false); }
     if vacant(p) { let n = from(v.clone())?; set(p, n, true, false); return Some(true); }
     let now = see(p);
     if let (V::Ext(a), V::Ext(b)) = (&now, v) { if a.at(b.addr(), b.vt.id) { return b.flush().map(|_| false); } }
@@ -194,6 +199,7 @@ pub fn put_res<X: 'static, Y: 'static>(p: &mut Result<X, Y>, v: &V, see: impl Fn
 pub fn put_vec<X: 'static>(p: &mut Vec<X>, v: &V, see: impl Fn(&X) -> V, from: impl Fn(V) -> Option<X>) -> Option<bool> {
     let V::A(a) = &look(v.clone()) else { return None };
     let new = a.v.borrow().clone();
+    if new.iter().any(gone) { return Some(false); }
     if vacant(p) { let n = new.into_iter().map(from).collect::<Option<Vec<X>>>()?; set(p, n, true, false); return Some(true); }
     let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<X>());
     // Which element of the old list is this?
@@ -221,21 +227,23 @@ pub fn put_vec<X: 'static>(p: &mut Vec<X>, v: &V, see: impl Fn(&X) -> V, from: i
     Some(true)
 }
 pub fn put_deque<X: 'static>(p: &mut std::collections::VecDeque<X>, v: &V, see: impl Fn(&X) -> V, from: impl Fn(V) -> Option<X>) -> Option<bool> {
-    let gone = vacant(p);
-    if let (false, V::A(a)) = (gone, &look(v.clone())) {
+    let lost = vacant(p);
+    if let (false, V::A(a)) = (lost, &look(v.clone())) {
         let new = a.v.borrow().clone();
+        if new.iter().any(gone) { return Some(false); }
         if new.len() == p.len() && p.iter().zip(&new).all(|(x, v)| match (see(x), v) { (V::Ext(a), V::Ext(b)) => a.at(b.addr(), b.vt.id), (V::Ext(_), _) => false, _ => true }) {
             let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= put(x, v, &see, &from)?; } return Some(c);
         }
     }
     let n = vec_from(v.clone(), from)?;
-    set(p, n.into(), gone, true);
+    set(p, n.into(), lost, true);
     Some(true)
 }
 /// Maps and sets are looked at through a copy of their keys.
 pub fn put_map<M: Default, A, B>(p: &mut M, v: &V, set_: bool, len: fn(&M) -> usize, get: impl Fn(&mut M, &A) -> Option<*mut B>, add: impl Fn(&mut M, A, B), key: impl Fn(V) -> Option<A>, see: impl Fn(&B) -> V, from: impl Fn(V) -> Option<B>) -> Option<bool> {
     let V::M(m) = &look(v.clone()) else { return None };
     let new: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
+    if new.iter().any(|x| gone(&x.1)) { return Some(false); }
     let gone = vacant(p);
     let (mut old, mut fresh, mut changed) = (0, vec![], gone);
     for (k, v) in new {
@@ -346,13 +354,13 @@ pub mod probe {
         pub fn shared(&self, x: &X, a: Option<Plain<X>>, vt: impl Fn() -> &'static Vt) -> V { if let Some(a) = a { return (a.by)(x); } let b = Ext::lend(x as *const X as *const (), vt(), true); if let V::Ext(e) = &b { if let Some(c) = e.dup() { return c; } } b }
         pub fn lend(&self, x: &X, a: Option<Plain<X>>, vt: impl Fn() -> &'static Vt, shared: bool) -> V { match a { Some(a) => (a.by)(x), None => Ext::lend(x as *const X as *const (), vt(), shared) } }
         pub fn take(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>) -> Option<X> {
-            if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { return x.take::<X>(); } }
+            if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { return x.take::<X>(); } if a.is_none() { if let Some(x) = x.copy_out::<X>() { return Some(x); } } }
             if let Some(a) = a { return (a.from)(look(v.clone())).or_else(|| miss::<X, X>(&v)); }
             let Some(b) = b else { return miss::<X, X>(&v) };
             (b.build)(v.clone()).or_else(|| miss::<X, X>(&v))
         }
         pub fn copied(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>) -> Option<X> {
-            if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { x.vt.clone?; return x.take::<X>(); } }
+            if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { x.vt.clone?; return x.take::<X>(); } if a.is_none() { if let Some(x) = x.copy_out::<X>() { return Some(x); } } }
             if let Some(a) = a { return (a.from)(look(v)); }
             (b?.copy)(v)
         }
@@ -459,7 +467,7 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 /// The edited functions as of some generation, so that threads which never reach
 /// one of them do not have to load the program.
 static HOT: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> = std::sync::RwLock::new((0, std::collections::BTreeSet::new()));
-struct Live { gen: u64, list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, broken: BTreeMap<PathBuf, String> }
+struct Live { gen: u64, list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
     static REG: RefCell<Option<Rc<Reg>>> = const { RefCell::new(None) };
@@ -489,9 +497,18 @@ fn start() -> Live {
     let s = SETUP.get().unwrap();
     let (base, reg) = (PathBuf::from(s.base), reg());
     let mut p = Prog::new();
-    for f in list(&base) { if let Ok(Some(t)) = parse(&f) { p.scan(&module(&base, &f), &t); } }
     p.provided = reg.statics.keys().chain(reg.consts.keys()).map(|s| s.to_string()).collect();
-    for f in list(&base) { let m = module(&base, &f); p.dirs.insert(m.clone(), Path::new(s.src).join(f.strip_prefix(&base).unwrap()).parent().unwrap().into()); if let Ok(Some(t)) = parse(&f) { p.load(&m, t); } }
+    let mut text = HashMap::new();
+    let mut l = vec![];
+    for f in list(&base) {
+        let rel = f.strip_prefix(&base).unwrap();
+        let m = module(&base, &f);
+        p.dirs.insert(m.clone(), Path::new(s.src).join(rel).parent().unwrap().into());
+        let t = std::fs::read_to_string(&f).unwrap_or_default();
+        if let Ok(x) = syn::parse_file(&t) { p.scan(&m, &x); l.push((m, x)); }
+        text.insert(Path::new(s.src).join(rel), t);
+    }
+    for (m, x) in l { p.load(&m, x); }
     p.finish(); p.stale.clear();
     for (k, f) in &reg.fns { if let Some(i) = p.fnames.get(*k) { p.fns[*i as usize].native.set(Some(*f)); } }
     for f in &mut p.fns { f.built = Some((f.sig.clone(), f.body.clone())); }
@@ -507,7 +524,7 @@ fn start() -> Live {
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{k}"); } std::process::exit(0); }
     let root = PathBuf::from(s.src);
-    Live { gen: 0, list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), broken: BTreeMap::new() }
+    Live { gen: 0, list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -519,6 +536,11 @@ fn sync(l: &mut Live) {
     for f in &l.list {
         let Some(s) = stamp(f) else { continue };
         if l.seen.insert(f.clone(), s) == Some(s) { continue; }
+        // Only touched, or back to what we have.
+        let new = std::fs::read_to_string(f).unwrap_or_default();
+        if new.is_empty() { l.seen.remove(f); continue; }
+        if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
+        l.text.insert(f.clone(), new);
         match parse(f) { Ok(Some(t)) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Ok(None) => { l.seen.remove(f); } Err(e) => { say(format!("syntax error, keeping the previous version: {e}")); l.broken.insert(f.clone(), e); } }
     }
     let reg = reg();
@@ -693,12 +715,15 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Call(f, _) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_in(p, *f as usize, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             N::Host(path, ..) => { let q = last_two(path); if !g.statics.contains_key(q) && !g.consts.contains_key(q) && q != "anyhow!" { bad = Some(format!("uses `{path}`, which no compiled code calls yet")); } }
             N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`, which no compiled code calls yet")); },
-            N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => pat(q, &mut bad),
-            N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad) },
+            N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad); known(q, g, &mut bad) }
+            N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad); known(&a.0, g, &mut bad) },
             _ => {}
         }
     });
     bad.map_or(Ok(()), Err)
+}
+fn known(q: &P, g: &Reg, bad: &mut Option<String>) {
+    match q { P::Eq(p) => if !g.consts.contains_key(last_two(p)) { *bad = Some(format!("uses `{p}` in a pattern, which no compiled code calls yet")) }, P::Bind(_, _, Some(q)) => known(q, g, bad), P::Data(_, _, l) => l.iter().for_each(|q| known(&q.1, g, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| known(q, g, bad)), _ => {} }
 }
 fn pat(q: &P, bad: &mut Option<String>) {
     match q { P::Bad => *bad = Some("uses a pattern that is not supported".into()), P::Bind(_, _, Some(q)) => pat(q, bad), P::Data(_, _, l) => l.iter().for_each(|q| pat(&q.1, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| pat(q, bad)), _ => {} }

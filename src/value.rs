@@ -207,6 +207,14 @@ impl Ext {
             p = unsafe { f(p) }; vt = next;
         }
     }
+    /// `*name` where a `Token` is needed and `Name` derefs to one. Only copies come out of a `Deref`.
+    pub fn copy_out<X: 'static>(&self) -> Option<X> {
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
+        if p.is_null() { return None; }
+        self.sync();
+        while let Some((f, next)) = &vt.deref { p = unsafe { f(p) }; vt = next; if vt.id == TypeId::of::<X>() { return if vt.copy { Some(unsafe { std::ptr::read(p as *const X) }) } else { None }; } }
+        None
+    }
     /// Where along the `Deref`s it can be looked into, e.g. `T` in `web::Form<T>`.
     fn level(&self) -> Option<(*const (), &'static Vt)> {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
@@ -219,6 +227,13 @@ impl Ext {
         let v = self.within(|| vt.open.as_ref().unwrap()(p));
         *self.seen.borrow_mut() = Some(v.clone());
         Some(v)
+    }
+    /// What a guard or smart pointer of another crate points to.
+    pub fn inner(&self) -> Option<V> {
+        let p = self.ptr.get();
+        if p.is_null() || self.opens() || !self.vt.key.is_empty() { return None; }
+        let (f, next) = self.vt.deref.as_ref()?;
+        Some(self.within(|| Self::lend(unsafe { f(p) }, next, false)))
     }
     pub fn prim(&self) -> Option<V> { let f = self.vt.prim.as_ref()?; let p = self.ptr.get(); if p.is_null() { None } else { Some(f(p)) } }
     /// `*self = v`
@@ -322,6 +337,7 @@ pub fn same(new: &V, old: &V) -> bool {
         (V::Unit, V::Unit) => true,
         (V::Int(a, _), V::Int(b, _)) => a == b, (V::Bool(a), V::Bool(b)) => a == b, (V::Char(a), V::Char(b)) => a == b, (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(),
         (V::Str(_) | V::S(_), V::Str(_) | V::S(_)) => str_of(new) == str_of(old),
+        (V::Range(a), V::Range(b)) => a.2 == b.2 && same(&a.0, &b.0) && same(&a.1, &b.1),
         _ => false,
     }
 }

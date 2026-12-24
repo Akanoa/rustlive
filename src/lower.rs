@@ -22,6 +22,7 @@ pub enum P {
     Data(u32, u32, Vec<(u32, P)>),
     Seq(Vec<P>, Option<usize>, Option<u32>, bool), // items, position of `..`, slot for `rest @ ..`, tuple?
     Or(Vec<P>),
+    Eq(Rc<str>), // a value only compiled code knows, like `ErrorKind::NotFound`
     Bad, // not supported: reported when reached, never silently skipped
 }
 
@@ -208,7 +209,7 @@ impl<'p> Lw<'p> {
     fn vague(&self, p: &Path) -> bool { p.segments.len() == 1 && self.find_variant(&p.segments[0].ident.to_string()).is_err() }
     fn ty_of(&self, seg: &str) -> String {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
-        if let Some(a) = self.p.aliases.get(seg) { return ty_name(a); }
+        if let Some(a) = self.p.aliases.get(seg) { let n = ty_name(a); return if n == seg { n } else { self.p.resolve_ty(self.module, &n).map_or(n, |i| self.p.types[i as usize].key.clone()) }; }
         self.p.resolve_ty(self.module, seg).map_or(seg.into(), |i| self.p.types[i as usize].key.clone())
     }
     /// A type's full path, following the module's imports.
@@ -250,6 +251,7 @@ impl<'p> Lw<'p> {
     pub fn pat(&mut self, p: &Pat) -> P {
         match p {
             Pat::Ident(i) if i.subpat.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.vague(&i.ident.clone().into()) => P::Bad,
+            Pat::Ident(i) if i.subpat.is_none() && self.p.provided.contains(&i.ident.to_string()) && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => P::Eq(Rc::from(i.ident.to_string())),
             Pat::TupleStruct(t) if self.vague(&t.path) => P::Bad, Pat::Struct(t) if self.vague(&t.path) => P::Bad, Pat::Path(t) if self.vague(&t.path) => P::Bad,
             Pat::Wild(_) | Pat::Rest(_) => P::Wild,
             Pat::Ident(i) => {
@@ -274,7 +276,7 @@ impl<'p> Lw<'p> {
                 self.scopes.last_mut().unwrap().extend(s);
                 P::Or(v)
             }
-            Pat::Path(q) => match self.ctor(&q.path) { Some((t, v)) => P::Data(t, v, vec![]), None => self.const_pat(&Expr::Path(q.clone())) },
+            Pat::Path(q) => match self.ctor(&q.path) { Some((t, v)) => P::Data(t, v, vec![]), None => match self.path(&q.path) { N::Host(p, ..) => P::Eq(p), _ => self.const_pat(&Expr::Path(q.clone())) } },
             Pat::TupleStruct(t) => match self.ctor(&t.path) {
                 Some((ty, v)) => {
                     let total = self.p.types[ty as usize].variants[v as usize].fields.len();
@@ -525,7 +527,8 @@ impl<'p> Lw<'p> {
     }
 
     fn path(&mut self, p: &Path) -> N {
-        let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        let mut s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        if let ("Self", Some(m)) = (s[0].as_str(), &self.me) { s[0] = m.rsplit([':', '.']).next().unwrap().into(); }
         let last = s.last().unwrap().clone();
         if self.vague(p) { return N::Unsupported(format!("`{last}`, which several enums have")); }
         if let Some((t, v)) = self.ctor(p) {
@@ -578,8 +581,10 @@ impl<'p> Lw<'p> {
         self.static_call(&t, s.last().unwrap(), a, hint.as_ref())
     }
     fn static_call(&mut self, t: &str, f: &str, mut a: Vec<N>, h: Option<&Type>) -> N {
+        // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
+        let t = match self.p.tnames.get(t) { Some(&i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
-        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity"));
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty"));
         if self.p.provided.contains(&path) && !ours { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
         match (t, f) {
@@ -596,12 +601,16 @@ impl<'p> Lw<'p> {
             ("Default", "default") => match h { Some(h) => N::Default(Rc::new(h.clone())), None => N::Unsupported("Default::default() with no known type".into()) },
             ("hint", "black_box") => a.remove(0),
             ("iter", "repeat_with") => b("repeat_with", a),
-            ("iter", "repeat" | "once" | "empty" | "from_fn" | "successors") => N::Unsupported(format!("std::iter::{f}")),
+            ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
+            ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
+            ("iter", "repeat" | "from_fn" | "successors") => N::Unsupported(format!("std::iter::{f}")),
+            ("Display", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from("fmt"), a, None, Cell::new((u32::MAX, 0))) }
+            ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
             (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
             (t, "from") if T::parse(t).is_some() || t == "f64" => N::Cast(bx(a.remove(0)), Rc::from(t)),
             (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
-            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
+            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
             _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
         }
     }
@@ -629,6 +638,7 @@ impl<'p> Lw<'p> {
                 if let Ok(r) = m.parse_body::<RepeatArgs>() { let a = bx(self.e(&r.0, eh.as_ref())); return N::Repeat(a, bx(self.e(&r.1, None)), false); }
                 match list() { Ok(l) => N::Array(l.iter().map(|e| self.e(e, eh.as_ref())).collect(), false), _ => bad("vec") }
             }
+            "cfg" => match m.parse_body::<Meta>().ok().and_then(|m| crate::prog::cfg(&m)) { Some(b) => N::Const(V::Bool(b)), None => bad("cfg") },
             "matches" => match m.parse_body::<MatchesArgs>() {
                 Ok(MatchesArgs(e, p, g)) => {
                     self.scopes.push(vec![]);

@@ -219,6 +219,7 @@ impl In {
     /// `*target = v`
     fn write(&mut self, t: &V, v: V) -> R<()> {
         match (t, &v) {
+            (V::Ext(x), _) if !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); return self.write(&i, v); }
             (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.name)); } }
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => d.f.borrow_mut()[*i as usize] = v,
@@ -289,6 +290,7 @@ impl In {
                     _ => return un("this pattern"),
                 }
             }
+            P::Eq(p) => { let h = self.host.clone(); let c = match h.call(self, p, &mut vec![], None) { Some(c) => c?, None => return un(format!("`{p}` in a pattern")) }; let v = self.strip(v); self.eq(&c, &v)? }
             P::Bad => return un("this pattern"),
             P::Or(ps) => { for p in ps { if self.bind(p, v.clone())? { return Ok(true); } } false }
         })
@@ -430,7 +432,9 @@ impl In {
                 let v = d.f.borrow()[i as usize].clone(); v
             }
             N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
-            N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v); if let V::Ext(x) = &v { if !x.vt.key.is_empty() { let v = self.d(v.clone()); if let V::D(d) = &v { if let Some(f) = self.deref_fn(d.tid) { return self.call(f, vec![V::Ext(x.clone())]); } } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; if d.tid > ERROR && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
+            N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v);
+                // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
+                if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; if d.tid > ERROR && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
             N::RefMut(p) => return self.ref_mut(p),
             N::Method(r, m, name, a, h, cache) => {
                 let r = self.ev(r)?;
@@ -456,7 +460,7 @@ impl In {
             N::While(..) => unreachable!("handled in ev"),
             N::Loop(id, b) => loop { if let Err(e) = self.ev(b) { match *e { Ctl::Break(l, v) if l == *id => return Ok(v.unwrap_or(V::Unit)), Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } } },
             N::For(id, p, i, mutp, b) => {
-                let v = self.evd(i)?;
+                let v = self.ev(i)?; let v = self.strip(v);
                 let mut it = self.to_it(v, *mutp)?;
                 while let Some(x) = self.next(&mut it)? {
                     self.bind(p, x)?;
@@ -633,6 +637,7 @@ impl In {
         Ok([Ordering::Less, Ordering::Equal, Ordering::Greater][d.var.get() as usize])
     }
     pub fn conv(&mut self, t: &str, v: V) -> R {
+        if self.type_name(&v) == t && t != "Error" { return Ok(v); }
         if let Some(l) = self.p.froms.get(t) { let n = self.type_name(&v); if let Some(f) = l.iter().find(|x| x.0 == n || (x.0 == "str" && n == "String")).map(|x| x.1) { return self.call(f, vec![v]); } }
         if t == "String" { if let Some(s) = str_of(&v) { return Ok(string(&*s)); } }
         let host = self.host.clone();
@@ -641,7 +646,7 @@ impl In {
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.key.into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.key.into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);

@@ -134,7 +134,7 @@ fn globs(t: &UseTree, at: String, out: &mut Vec<String>) {
     }
 }
 /// Is this `cfg` false in a build for this machine? `None`: we cannot tell.
-fn cfg(m: &Meta) -> Option<bool> {
+pub fn cfg(m: &Meta) -> Option<bool> {
     let list = |l: &MetaList| l.parse_args_with(punctuated::Punctuated::<Meta, Token![,]>::parse_terminated).map(|l| l.iter().map(cfg).collect::<Vec<_>>()).unwrap_or_default();
     match m {
         Meta::Path(p) if p.is_ident("unix") => Some(cfg!(unix)),
@@ -219,7 +219,7 @@ impl Prog {
 
     /// Finds the types, and the modules that are not part of this build. Before the first `load`.
     pub fn scan(&mut self, module: &str, file: &File) {
-        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { go(p, &n, l); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } } }
+        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { go(p, &n, l); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } else if let Item::Type(t) = i { p.aliases.insert(t.ident.to_string(), (*t.ty).clone()); p.alias_items.insert(t.ident.to_string(), t.clone()); } } }
         go(self, module, &file.items);
     }
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
@@ -246,10 +246,13 @@ impl Prog {
                 if derives(&e.attrs, "thiserror::Error") { for i in thiserror(e) { self.item(module, i); } }
             }
             Item::Impl(im) => {
-                let me = ty_name(&im.self_ty);
+                // `impl UnresolvedRecipe` can be about `Recipe<UnresolvedDependency>`.
+                let me = { let n = ty_name(&im.self_ty); self.aliases.get(&n).map(ty_name).filter(|_| !self.tsimple.contains_key(&n)).unwrap_or(n) };
                 // `impl From<X> for String`: a std type is not ours to qualify.
                 let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::T::parse(&me).is_some();
-                let id = self.resolve_ty(module, &me).unwrap_or_else(|| self.type_id(if std { "" } else { module }, &me));
+                // `impl From<X> for ansi_term::Color` is not about our own `Color`.
+                let far = self.far(&im.self_ty);
+                let id = if let Some(f) = far { self.type_id(module, &f) } else { self.resolve_ty(module, &me).unwrap_or_else(|| self.type_id(if std { "" } else { module }, &me)) };
                 let me = self.types[id as usize].key.clone();
                 let tr = im.trait_.as_ref().map(|t| t.1.segments.last().unwrap().clone());
                 let trn = tr.as_ref().map(|t| t.ident.to_string());
@@ -264,8 +267,8 @@ impl Prog {
                             let n = f.sig.ident.to_string();
                             match trn.as_deref() {
                                 Some(k @ ("From" | "TryFrom")) => {
-                                    let from = tr.as_ref().map(|t| ty_name(generic(&parse_quote!(#t), 0).unwrap())).unwrap();
-                                    let from = self.resolve_ty(module, &from).map_or(from, |i| self.types[i as usize].key.clone());
+                                    let from: Type = tr.as_ref().map(|t| generic(&parse_quote!(#t), 0).unwrap().clone()).unwrap();
+                                    let from = self.far(&from).unwrap_or_else(|| { let n = ty_name(&from); self.resolve_ty(module, &n).map_or(n, |i| self.types[i as usize].key.clone()) });
                                     if k == "TryFrom" {
                                         let id = self.func(module, format!("{me}::try_from"), None, f.sig, f.block, Some(me.clone()), false);
                                         let l = self.tryfroms.entry(from).or_default();
@@ -309,6 +312,15 @@ impl Prog {
         }
     }
     pub fn is_test(&self, module: &str) -> bool { module.split("::").any(|m| m == "tests") || self.test_mods.iter().any(|t| module == t || module.strip_prefix(t.as_str()).map_or(false, |r| r.starts_with("::"))) }
+    /// `dotenvy::Error` is not about our own `Error`.
+    fn far(&self, t: &Type) -> Option<String> {
+        let t = if let Type::Reference(r) = t { &*r.elem } else { t };
+        let Type::Path(p) = t else { return None };
+        let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if s.len() < 2 || matches!(s[0].as_str(), "crate" | "self" | "super") || self.mods.iter().any(|m| m.split("::").next() == Some(&s[0])) { return None; }
+        // Only matters if we have one of that name.
+        self.tsimple.get(s.last().unwrap()).filter(|l| l.iter().any(|i| self.mods.is_empty() || !self.types[*i as usize].key.contains('.') && self.types[*i as usize].key.contains("::"))).map(|_| s.join("."))
+    }
     pub fn type_id(&mut self, module: &str, name: &str) -> u32 {
         let key = if module.is_empty() { name.to_string() } else { format!("{module}::{name}") };
         if let Some(i) = self.tnames.get(&key) { return *i; }
@@ -320,10 +332,15 @@ impl Prog {
     }
     /// A type as seen from `module`: its own first, then the only one with that name.
     pub fn resolve_ty(&self, module: &str, name: &str) -> Option<u32> {
-        let mut m = module;
-        loop {
+        for m in self.around(module) {
             if let Some(i) = self.tnames.get(&format!("{m}::{name}")) { return Some(*i); }
-            match m.rfind("::") { Some(i) => m = &m[..i], None => break }
+            // `use crate::error::Error`, maybe in the parent, for `use super::*`.
+            if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) {
+                let k = u.trim_start_matches("crate::").trim_start_matches("self::");
+                let up = m.rfind("::").map(|i| &m[..i]);
+                let l = [Some(k.to_string()), k.strip_prefix("super::").map(|k| up.map_or(k.to_string(), |u| format!("{u}::{k}"))), Some(format!("{m}::{k}")), Some(format!("lib::{k}")), Some(format!("main::{k}"))];
+                if let Some(i) = l.iter().flatten().find_map(|k| self.tnames.get(k)) { return Some(*i); }
+            }
         }
         self.tnames.get(name).or_else(|| self.tsimple.get(name).and_then(|v| v.first())).copied()
     }
