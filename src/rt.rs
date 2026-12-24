@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::OnceLock;
 
 // ---- converting values ----
@@ -514,9 +514,72 @@ static HOT: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> = std::
 struct Live { gen: u64, list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
-    static REG: RefCell<Option<Rc<Reg>>> = const { RefCell::new(None) };
+    static REG: RefCell<Option<(usize, Rc<Reg>)>> = const { RefCell::new(None) };
 }
-fn reg() -> Rc<Reg> { REG.with(|r| r.borrow_mut().get_or_insert_with(|| { let mut g = Reg::default(); (SETUP.get().unwrap().register)(&mut g); Rc::new(g) }).clone()) }
+fn reg() -> Rc<Reg> {
+    REG.with(|r| {
+        let (mut r, n) = (r.borrow_mut(), COUNT.load(Acquire));
+        if let Some((k, g)) = &*r { if *k == n { return g.clone(); } }
+        let mut g = Reg::default();
+        (SETUP.get().unwrap().register)(&mut g);
+        for f in &PATCHES.lock().unwrap()[..n] { f(&mut g); }
+        let g = Rc::new(g);
+        *r = Some((n, g.clone()));
+        g
+    })
+}
+
+// ---- compiled code that arrives while the app runs, see patch.rs ----
+
+/// Tells `rustlive` where the app is in memory.
+#[no_mangle]
+#[used]
+pub static __rustlive_anchor: u8 = 1;
+static PATCHES: std::sync::Mutex<Vec<fn(&mut Reg)>> = std::sync::Mutex::new(vec![]);
+static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Asks `rustlive hybrid <dir> run`, which is waiting for this, for the compiled
+/// code that the current source needs. `had` is how many patches the caller knows.
+fn patch(what: &str, had: usize) -> bool {
+    // What did not work, so that every thread does not try it again.
+    static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
+    let Some(dir) = std::env::var_os("LIVE_PATCH").map(PathBuf::from) else { return false };
+    let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // Another thread may have asked for the same while we waited.
+    let n = COUNT.load(Acquire);
+    if n > had { return true; }
+    let this = (GEN.load(Relaxed), what.to_string());
+    if *one == this { return false; }
+    let t = std::time::Instant::now();
+    say(format!("new to the running app, compiling it: {what}"));
+    let (ask, answer) = (dir.join("ask"), dir.join("answer"));
+    let _ = std::fs::remove_file(&answer);
+    let new = dir.join("ask.new");
+    if std::fs::write(&new, format!("{n} {}", &raw const __rustlive_anchor as usize)).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
+    let r = loop {
+        if let Ok(s) = std::fs::read_to_string(&answer) { break s; }
+        if t.elapsed().as_secs() > 120 { return false; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    match r.strip_prefix("ok ").ok_or_else(|| r.clone()).and_then(|f| load(Path::new(f))) {
+        Ok(f) => { PATCHES.lock().unwrap().push(f); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
+        Err(e) => { say(format!("not possible while running: {e}")); *one = this; false }
+    }
+}
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn load(f: &Path) -> Result<fn(&mut Reg), String> {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    extern "C" { fn dlopen(f: *const c_char, flags: c_int) -> *mut c_void; fn dlsym(h: *mut c_void, n: *const c_char) -> *mut c_void; fn dlerror() -> *const c_char; }
+    let name = CString::new(f.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    unsafe {
+        // Everything is looked up now, so that nothing can be missing later.
+        let h = dlopen(name.as_ptr(), 2);
+        let s = if h.is_null() { h } else { dlsym(h, c"rustlive_patch".as_ptr()) };
+        if s.is_null() { let e = dlerror(); return Err(if e.is_null() { "it does not load".into() } else { CStr::from_ptr(e).to_string_lossy().into_owned() }); }
+        Ok(std::mem::transmute::<*mut c_void, fn(&mut Reg)>(s))
+    }
+}
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn load(_: &Path) -> Result<fn(&mut Reg), String> { Err("only on x86-64 Linux".into()) }
 fn list(root: &Path) -> Vec<PathBuf> { let mut l = vec![]; files(root, &mut l); l }
 fn say(s: String) { eprintln!("[live] {s}"); }
 
@@ -541,11 +604,12 @@ pub fn init(s: Setup) {
         }
     });
 }
+fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).collect() }
 fn start() -> Live {
     let s = SETUP.get().unwrap();
     let (base, reg) = (PathBuf::from(s.base), reg());
     let mut p = Prog::new();
-    p.provided = reg.statics.keys().chain(reg.consts.keys()).map(|s| s.to_string()).collect();
+    p.provided = provided(&reg);
     let mut text = HashMap::new();
     let mut l = vec![];
     for f in list(&base) {
@@ -593,9 +657,16 @@ fn sync(l: &mut Live) {
         l.text.insert(f.clone(), new);
         match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say(format!("syntax error, keeping the previous version: {e}")); l.broken.insert(f.clone(), e); } }
     }
-    let reg = reg();
     let mut why = vec![];
-    for k in p.finish() {
+    let changed = p.finish();
+    // Calls that no compiled code makes yet can be added to the running app.
+    let had = COUNT.load(Acquire);
+    let g = reg();
+    let new: Vec<String> = changed.iter().filter_map(|k| p.fnames.get(k)).filter(|i| { let f = &p.fns[**i as usize]; f.built.as_ref().map_or(true, |b| b.0 == f.sig && *b.1 != *f.body) }).filter_map(|i| check(p, *i as usize, &g).err()).filter(|e| e.contains(NEW)).collect();
+    if !new.is_empty() && l.broken.is_empty() && patch(&new.join("; "), had) { for f in &p.fns { *f.code.borrow_mut() = None; } }
+    let reg = reg();
+    p.provided = provided(&reg);
+    for k in changed {
         let Some(&i) = p.fnames.get(&k) else { continue };
         let f = &p.fns[i as usize];
         // Undoing an edit brings the compiled version back.
@@ -751,6 +822,7 @@ impl Host for Auto {
 
 /// Looks at everything the function does before running any of it, so an edit
 /// that needs new compiled code asks for a rebuild instead of failing halfway.
+const NEW: &str = ", which no compiled code calls yet";
 fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> { check_in(p, id, g, &mut vec![]) }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
@@ -763,8 +835,8 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
             N::Call(f, _) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_in(p, *f as usize, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
-            N::Host(path, ..) => { let q = last_two(path); if !g.statics.contains_key(q) && !g.consts.contains_key(q) && q != "anyhow!" { bad = Some(format!("uses `{path}`, which no compiled code calls yet")); } }
-            N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`, which no compiled code calls yet")); },
+            N::Host(path, ..) => { let q = last_two(path); if !g.statics.contains_key(q) && !g.consts.contains_key(q) && q != "anyhow!" { bad = Some(format!("uses `{path}`{NEW}")); } }
+            N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`{NEW}")); },
             N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad); known(q, g, &mut bad) }
             N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad); known(&a.0, g, &mut bad) },
             _ => {}
@@ -773,7 +845,7 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     bad.map_or(Ok(()), Err)
 }
 fn known(q: &P, g: &Reg, bad: &mut Option<String>) {
-    match q { P::Eq(p) => if !g.consts.contains_key(last_two(p)) { *bad = Some(format!("uses `{p}` in a pattern, which no compiled code calls yet")) }, P::Bind(_, _, Some(q)) => known(q, g, bad), P::Data(_, _, l) => l.iter().for_each(|q| known(&q.1, g, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| known(q, g, bad)), _ => {} }
+    match q { P::Eq(p) => if !g.consts.contains_key(last_two(p)) { *bad = Some(format!("uses `{p}` in a pattern{NEW}")) }, P::Bind(_, _, Some(q)) => known(q, g, bad), P::Data(_, _, l) => l.iter().for_each(|q| known(&q.1, g, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| known(q, g, bad)), _ => {} }
 }
 fn pat(q: &P, bad: &mut Option<String>) {
     match q { P::Bad => *bad = Some("uses a pattern that is not supported".into()), P::Bind(_, _, Some(q)) => pat(q, bad), P::Data(_, _, l) => l.iter().for_each(|q| pat(&q.1, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| pat(q, bad)), _ => {} }
