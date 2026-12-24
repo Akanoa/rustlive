@@ -17,7 +17,7 @@ impl In {
                 return self.enter(f, nb);
             }
         }
-        if let V::D(d) = &r0 { if let Some(f) = self.deref_fn(d.tid) { if name.as_ref() != "clone" {
+        if let V::D(d) = &r0 { if let Some(f) = self.deref_fn(d.tid) { let own = match m { M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp => true, M::to_string => self.p.fnames.contains_key(&format!("{}::fmt@Display", self.p.types[d.tid as usize].key)) || matches!(&me, V::Ext(x) if x.vt.display.is_some()), _ => false }; if !own {
             let t = self.call(f, vec![me.clone()])?;
             if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, h, &Cell::new((u32::MAX, 0))); }
         } } }
@@ -64,9 +64,12 @@ impl In {
                 M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
                 M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
                 M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
+                _ if x.open().is_some() => {}
                 _ => { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
             }
         }
+        // `lock().unwrap().entry(..)`: the map itself.
+        let r0 = if let V::Ext(x) = &r0 { x.open().unwrap_or(r0) } else { r0 };
         match m {
             M::clone | M::to_owned if !matches!(r0, V::Str(_)) => return Ok(r0.deep()),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
@@ -96,6 +99,7 @@ impl In {
             }
             V::D(d) if d.tid == ORDERING => { let o = self.ordering(&r0)?; Some(match m { M::reverse => ord(o.reverse()), M::then => if o.is_eq() { a.remove(0) } else { r0.clone() }, M::then_with => if o.is_eq() { self.call_v(&a[0], vec![])? } else { r0.clone() }, M::is_eq => V::Bool(o.is_eq()), M::is_lt => V::Bool(o.is_lt()), M::is_gt => V::Bool(o.is_gt()), M::is_le => V::Bool(o.is_le()), M::is_ge => V::Bool(o.is_ge()), _ => { let _ = d; return un(format!("Ordering::{name}")) } }) }
             V::It(i) => match m {
+                _ if &**name == "as_str" => { if let It::Chars(s, k) = &*i.borrow() { Some(sstr(&s[*k..])) } else { None } }
                 M::next => { let mut c = It::Dyn(r0.clone()); Some(opt(self.next(&mut c)?)) }
                 M::peek | M::next_if => {
                     let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new()));

@@ -74,7 +74,7 @@ impl In {
         let n = |v: &V| if let V::Int(n, _) = v { *n as usize } else { 0 };
         let mut f = || a.remove(0);
         Ok(Some(match m {
-            M::iter | M::into_iter | M::iter_mut => it(i),
+            M::iter | M::into_iter | M::iter_mut | M::fuse => it(i),
             M::map => it(It::Map(bi(i), f())), M::filter => it(It::Filter(bi(i), f())), M::filter_map => it(It::FilterMap(bi(i), f())),
             M::flat_map => { let g = f(); it(It::FlatMap(bi(i), Some(g), None)) }
             M::flatten => it(It::FlatMap(bi(i), None, None)),

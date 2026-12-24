@@ -17,7 +17,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  len is_empty chars bytes as_bytes char_indices trim trim_start trim_end trim_matches trim_start_matches trim_end_matches split split_whitespace lines contains starts_with ends_with find rfind replace parse push push_str pop clear insert remove truncate repeat strip_prefix strip_suffix split_once rsplit_once splitn eq_ignore_ascii_case write_str
  swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
- is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter copied cloned unwrap_err expect_err map_or map_or_else zip flatten
+ is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
  filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip
  elapsed as_secs_f64 as_millis as_micros then then_some then_with is_eq is_lt is_gt is_le is_ge }
 
@@ -44,7 +44,7 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool }
+pub struct In { pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool }
 
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
@@ -73,7 +73,7 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 }
 
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -130,6 +130,7 @@ impl In {
                 self.base = old;
                 match r { Ok(v) => Ok(v), Err(e) => match *e { Ctl::Return(v) => Ok(v), e => Err(Box::new(e)) } }
             }
+            V::Ext(_) => { let h = self.host.clone(); let mut a = args; h.method(self, f, "call!", &mut a, None).unwrap_or_else(|| un("calling this value")) }
             _ => un("calling this value"),
         }
     }
@@ -289,6 +290,7 @@ impl In {
                         if let (Some(s), Some(r)) = (slot, rest) { let x = arr(a.v.borrow()[*r..n - (ps.len() - r)].to_vec()); let i = self.base + *s as usize; self.stack[i] = x; }
                         true
                     }
+                    V::Unit if *tup && ps.is_empty() => true,
                     _ => return un("this pattern"),
                 }
             }
@@ -436,7 +438,7 @@ impl In {
             N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
             N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v);
                 // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
-                if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; if d.tid > ERROR && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
+                if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; /* Only a `Copy` type can come out of a reference this way. */ if d.tid > ERROR && !t.copy && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
             N::RefMut(p) => return self.ref_mut(p),
             N::Method(r, m, name, a, h, cache) => {
                 let r = self.ev(r)?;
@@ -537,7 +539,7 @@ impl In {
                 self.fmt(specs, &a, &mut s)?;
                 match k {
                     FK::Str => string(s),
-                    FK::Print | FK::Println => { self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
+                    FK::Print | FK::Println => { if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
                     FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
@@ -676,6 +678,8 @@ impl In {
                 if let Some(f) = ty.and_then(|i| self.p.method(&self.p.types[i as usize].key, "default")) { return self.call(f, vec![]); }
                 if let Some(i) = ty { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("default::{}", self.p.types[i as usize].key.replace("::", ".")), &mut vec![], None) { return r; } }
                 let Some(id) = self.p.tnames.get(&quote::quote!(#t).to_string().replace(' ', "")).copied().or_else(|| self.p.resolve_ty("", &n)) else { return un(format!("{n}::default()")) };
+                let derived = match &self.p.types[id as usize].src { Some(syn::Item::Struct(s)) => crate::prog::derives(&s.attrs, "Default"), Some(syn::Item::Enum(s)) => crate::prog::derives(&s.attrs, "Default"), _ => false };
+                if !derived { return un(format!("{n}::default(): several, or none that we can see")); }
                 let var = self.p.types[id as usize].default_var;
                 let tys = self.p.types[id as usize].variants[var].ftypes.clone();
                 let mut f = vec![]; for t in &tys { f.push(self.default(t)?); }

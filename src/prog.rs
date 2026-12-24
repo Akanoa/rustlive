@@ -107,7 +107,7 @@ pub fn generic(t: &Type, i: usize) -> Option<&Type> {
         _ => None,
     }
 }
-fn derives(attrs: &[Attribute], what: &str) -> bool {
+pub fn derives(attrs: &[Attribute], what: &str) -> bool {
     attrs.iter().any(|a| a.path().is_ident("derive") && {
         let mut hit = false;
         let _ = a.parse_nested_meta(|m| { let n: Vec<String> = m.path.segments.iter().map(|s| s.ident.to_string()).collect(); if n.last().map_or(false, |l| l == what) || n.join("::") == what { hit = true; } Ok(()) });
@@ -337,10 +337,13 @@ impl Prog {
         self.aliases.insert(n.clone(), (*t.ty).clone());
         self.alias_items.insert(n, t.clone());
     }
+    /// How far out from `module` the type `name` is found.
+    pub fn distance(&self, module: &str, name: &str) -> Option<usize> { let l: Vec<&str> = self.around(module).collect(); (0..l.len()).find(|i| self.named_in(&l[*i..=*i], name).is_some()) }
     /// What `name` means in `module`: a type, or an alias and where it was defined.
-    fn named(&self, module: &str, name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
+    fn named(&self, module: &str, name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> { self.named_in(&self.around(module).collect::<Vec<_>>(), name) }
+    fn named_in(&self, levels: &[&str], name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
         let at = |k: &str| match (self.tnames.get(k), self.alias_keys.get(k)) { (Some(&i), None) => Some(Ok(i)), (Some(&i), Some(_)) if self.types[i as usize].src.is_some() => Some(Ok(i)), (_, Some(a)) => Some(Err(a)), _ => None };
-        for m in self.around(module) {
+        for m in levels.iter().copied() {
             if let Some(x) = at(&format!("{m}::{name}")) { return Some(x); }
             // `use crate::error::Error`, maybe in the parent, for `use super::*`.
             if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) {
@@ -370,13 +373,26 @@ impl Prog {
     }
     pub fn resolve_fn(&self, module: &str, segs: &[String]) -> Option<u32> {
         let last = segs.last()?;
-        let mut m = module;
+        // `crate::which(..)` starts at the top, whatever is called `which` here.
+        let (mut at, mut k, mut fixed) = (Some(module), 0, false);
+        while k + 1 < segs.len() { match segs[k].as_str() { "crate" => at = None, "super" => at = at.and_then(|m| m.rfind("::").map(|i| &m[..i])), "self" => {} _ => break } fixed = true; k += 1; }
+        let rest = segs[k..].join("::");
+        let see = |m: &str| -> Option<u32> {
+            if let Some(i) = self.fnames.get(&format!("{m}::{rest}")) { return Some(*i); }
+            // `use crate::which::which`, or `use tools as t; t::run()`
+            let u = self.uses.get(m)?.get(&segs[k])?;
+            let p = u.trim_start_matches("crate::").trim_start_matches("self::");
+            let p = if segs.len() > k + 1 { format!("{p}::{}", segs[k + 1..].join("::")) } else { p.to_string() };
+            [p.clone(), format!("{m}::{p}"), format!("lib::{p}"), format!("main::{p}")].iter().find_map(|p| self.fnames.get(p)).copied()
+        };
+        let mut l: Vec<&str> = match at { Some(m) if fixed => vec![m], Some(m) => self.around(m).collect(), None => vec!["lib", "main"] };
+        if at.is_none() { if let Some(i) = self.fnames.get(&rest) { return Some(*i); } }
+        if fixed && at.is_some() && at != Some(module) { l.push(at.unwrap()); }
+        if let Some(i) = l.into_iter().find_map(see) { return Some(i); }
         let prev = segs.len().checked_sub(2).map(|i| segs[i].as_str()).filter(|p| !matches!(*p, "self" | "super" | "crate"));
-        if prev.is_none() { loop {
-            if let Some(i) = self.fnames.get(&format!("{m}::{last}")) { return Some(*i); }
-            match m.rfind("::") { Some(i) => m = &m[..i], None => break }
-        } }
-        self.fsimple.get(last)?.iter().find(|i| prev.map_or(true, |p| self.fns[**i as usize].module.split("::").any(|s| s == p))).copied()
+        // Not found where Rust would look, maybe because of a macro or a glob: only if there is just one.
+        let l: Vec<u32> = self.fsimple.get(last)?.iter().filter(|i| prev.map_or(true, |p| self.fns[**i as usize].module.split("::").any(|s| s == p))).copied().collect();
+        if let [i] = l.as_slice() { Some(*i) } else { None }
     }
     fn ty(&mut self, module: &str, name: String, variants: Vec<Variant>, is_enum: bool, copy: bool, default_var: usize, src: Item) {
         let id = self.type_id(module, &name) as usize;
@@ -458,8 +474,14 @@ impl Prog {
         })
     }
     pub fn method(&self, ty: &str, name: &str) -> Option<u32> {
-        // Which one is meant depends on types we do not have. `into_iter` for `T` and `&T` do the same here.
-        if name != "into_iter" && self.multi.contains_key(&format!("{ty}::{name}")) { return None; }
+        // Several `impl`s have it. The type's own one wins over those of traits; which of
+        // the traits' is meant depends on types we do not have. `into_iter` for `T` and
+        // `&T` do the same here.
+        let base = format!("{ty}::{name}");
+        if let Some(&n) = self.multi.get(&base).filter(|_| name != "into_iter") {
+            let l: Vec<u32> = (1..=n).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).filter(|i| self.fns[*i as usize].imp.as_ref().map_or(false, |i| i.1.is_none())).collect();
+            return if let [i] = l.as_slice() { Some(*i) } else { None };
+        }
         if let Some(i) = self.fnames.get(&format!("{ty}::{name}")) { return Some(*i); }
         let t = self.tnames.get(ty)?;
         self.types[*t as usize].traits.iter().find_map(|tr| self.fnames.get(&format!("{tr}::{name}")).copied())

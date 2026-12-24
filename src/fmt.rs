@@ -35,6 +35,8 @@ impl In {
             V::It(i) => { let mut c = i.borrow().dup(); while let Some(x) = self.next(&mut c)? { self.show(&x, out)?; } }
             V::D(d) => {
                 let n = self.p.types[d.tid as usize].key.clone();
+                // One for `Alias<A>` and one for `Alias<B>`: we cannot tell which this is.
+                if self.p.multi.contains_key(&format!("{n}::fmt@Display")) { return un(format!("Display for {n}, which has several")); }
                 let Some(&f) = self.p.fnames.get(&format!("{n}::fmt@Display")) else { return un(format!("Display for {n}")) };
                 let b = Rc::new(RefCell::new(std::mem::take(out)));
                 let r = self.call(f, vec![v.clone(), V::S(b.clone())]);

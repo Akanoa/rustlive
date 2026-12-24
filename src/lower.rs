@@ -90,7 +90,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { at: Vec<(usize, usize)>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -100,7 +100,7 @@ fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let mut l = Lw { at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
-    l.at = default_calls(&f.body); l.key = &f.key;
+    l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
     for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -125,18 +125,26 @@ pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
     (n, l.n as usize)
 }
 
-/// Where `.unwrap_or_default()` is called: the types there are only known to rustc.
-pub fn default_calls(b: &Block) -> Vec<(usize, usize)> {
-    struct F(Vec<(usize, usize)>);
-    impl<'a> syn::visit::Visit<'a> for F { fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) { if m.method == "unwrap_or_default" { let s = m.method.span().start(); self.0.push((s.line, s.column)); } syn::visit::visit_expr_method_call(self, m); } }
+/// Calls whose type only rustc knows: `.unwrap_or_default()`, and `Arena::new()`
+/// or the like, without arguments. By name, with their places in the source.
+pub fn sites(b: &Block) -> Vec<(String, (usize, usize))> {
+    struct F(Vec<(String, (usize, usize))>);
+    impl<'a> syn::visit::Visit<'a> for F {
+        fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) { if m.method == "unwrap_or_default" || m.method == "or_default" { let s = m.method.span().start(); self.0.push((m.method.to_string(), (s.line, s.column))); } syn::visit::visit_expr_method_call(self, m); }
+        fn visit_expr_call(&mut self, c: &'a ExprCall) { if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); let n: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect(); if n.len() == 2 { self.0.push((format!("{}.{}", n[1], n[0]), (s.line, s.column))); } } syn::visit::visit_expr_call(self, c); }
+    }
     let mut f = F(vec![]);
     syn::visit::Visit::visit_block(&mut f, b);
     f.0.sort();
     f.0
 }
-/// Its name among the values that compiled code provides. The number of calls is
-/// part of it, so that an edit which adds or removes one is noticed.
-pub fn default_name(key: &str, at: &[(usize, usize)], this: (usize, usize)) -> Option<String> { Some(format!("default!{}/{}/{}", key.replace("::", "."), at.len(), at.iter().position(|x| *x == this)?)) }
+/// Its name among the values that compiled code provides. The number of such calls
+/// is part of it, so that an edit which adds or removes one is noticed.
+pub fn site_name(key: &str, at: &[(String, (usize, usize))], this: (usize, usize)) -> Option<String> {
+    let me = at.iter().find(|x| x.1 == this)?;
+    let l: Vec<_> = at.iter().filter(|x| x.0 == me.0).collect();
+    Some(format!("site!{}/{}/{}/{}", key.replace("::", "."), me.0, l.len(), l.iter().position(|x| x.1 == this)?))
+}
 /// `SELECT x as "x!: MyType"`
 fn typed_columns(l: &Punctuated<Expr, Token![,]>) -> bool { l.iter().any(|e| if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e { s.value().split('"').skip(1).step_by(2).any(|n| n.contains(':')) } else { false }) }
 struct MatchesArgs(Expr, Pat, Option<Expr>);
@@ -219,6 +227,16 @@ impl<'p> Lw<'p> {
         if self.p.around(self.module).any(|m| self.p.globs.get(m).map_or(false, |g| g.iter().any(theirs))) { return Ok(None); }
         match l.as_slice() { [] => Ok(None), [x] => Ok(Some(*x)), _ => Err(()) }
     }
+    /// A variant that some `use` brings in closer to here than any type of that name.
+    fn nearer_variant(&self, name: &str) -> Option<(u32, u32)> {
+        let far = self.p.distance(self.module, name)?;
+        for m in self.p.around(self.module).take(far) {
+            let of = |path: &str| { let i = self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap())?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
+            if let Some(v) = self.p.uses.get(m).and_then(|u| u.get(name)).and_then(|u| of(u.rsplit_once("::")?.0)) { return Some(v); }
+            if let Some(v) = self.p.globs.get(m).and_then(|g| g.iter().find_map(|g| of(g))) { return Some(v); }
+        }
+        None
+    }
     fn vague(&self, p: &Path) -> bool { p.segments.len() == 1 && self.find_variant(&p.segments[0].ident.to_string()).is_err() }
     fn ty_of(&self, seg: &str) -> String {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
@@ -239,6 +257,8 @@ impl<'p> Lw<'p> {
             let t = *self.p.tnames.get(&self.ty_of(&s[s.len() - 2]))?;
             return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
         }
+        // `use Error::*` in a function hides a `struct Config` of the module around it.
+        if let Some(v) = self.nearer_variant(last) { return Some(v); }
         if let Some(&t) = self.p.tnames.get(&self.ty_of(last)).filter(|_| last != "Error") { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
         self.bare_variant(last)
     }
@@ -558,6 +578,8 @@ impl<'p> Lw<'p> {
                 ("consts", "PI") => return N::Const(V::F(std::f64::consts::PI)), ("consts", "E") => return N::Const(V::F(std::f64::consts::E)),
                 _ => {}
             }
+            // Wrapping changes nothing for us.
+            if matches!((t.as_str(), last.as_str()), ("Cow", "Borrowed" | "Owned") | ("Box", "new")) { return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: N::Local(0), nslots: 1, shared: false, ncap: 0 }), vec![]); }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
             if self.func_id(&s).is_none() {
                 if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(s[s.len().saturating_sub(2)..].join("::")), vec![], None); }
@@ -572,6 +594,7 @@ impl<'p> Lw<'p> {
     }
     fn call(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
+        if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) { return N::Host(Rc::from(d), vec![], None); } }
         let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };
         if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let f = bx(N::Local(l.slot)); let a = self.args(&c.args, &[]); return N::CallV(f, a); }
         if let Some((t, v)) = self.ctor(&p.path) {
@@ -633,12 +656,13 @@ impl<'p> Lw<'p> {
         // The expected type flows through `x.parse().unwrap()` and friends.
         let pass = matches!(name.as_str(), "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "clone" | "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "pow" | "min" | "max" | "abs" | "map_err" | "ok" | "saturating_sub");
         let inner = if matches!(name.as_str(), "map_err" | "ok") && h.map_or(false, |h| matches!(ty_name(h).as_str(), "Result" | "Option")) { h.and_then(|h| generic(h, 0)) } else { h };
-        if name == "unwrap_or_default" {
+        if name == "unwrap_or_default" || name == "or_default" {
             let s = m.method.span().start();
-            if let Some(d) = default_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) {
+            if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) {
                 let r = self.raw(&m.receiver);
                 let f = N::Closure(Rc::new(CloCode { params: vec![], body: N::Host(Rc::from(d), vec![], None), nslots: 0, shared: true, ncap: 0 }), vec![]);
-                return N::Method(bx(r), crate::eval::M::unwrap_or_else, Rc::from("unwrap_or_else"), vec![f], None, Cell::new((u32::MAX, 0)));
+                let (m, n) = if name == "or_default" { (crate::eval::M::or_insert_with, "or_insert_with") } else { (crate::eval::M::unwrap_or_else, "unwrap_or_else") };
+                return N::Method(bx(r), m, Rc::from(n), vec![f], None, Cell::new((u32::MAX, 0)));
             }
         }
         let r = if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };

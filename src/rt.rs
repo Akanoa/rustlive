@@ -282,6 +282,40 @@ pub fn path_arg<X: From<String> + 'static>(v: V) -> Option<Arg<X>> {
     Some(Arg::Own(Some(X::from(s.to_string())), v, Box::new(|_| None)))
 }
 pub fn path_from<X: From<String> + 'static>(v: V) -> Option<X> { if let V::Ext(_) = &v { return whole(&v).or_else(|| miss::<X, X>(&v)); } str_of(&v).map(|s| X::from(s.to_string())) }
+/// Runs a call that needs a real `Formatter`. Interpreted code writes to a text buffer.
+pub fn formatting<R>(v: &V, g: impl FnOnce(&mut std::fmt::Formatter<'static>) -> R) -> Option<R> {
+    type F = std::fmt::Formatter<'static>;
+    match v {
+        V::Ext(x) => x.find::<F>().map(|p| g(unsafe { &mut *p })),
+        V::S(b) => {
+            struct W<G, R>(RefCell<Option<G>>, RefCell<Option<R>>);
+            impl<R, G: FnOnce(&mut F) -> R> std::fmt::Display for W<G, R> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { let g = self.0.borrow_mut().take().unwrap(); let r = g(unsafe { &mut *(f as *mut std::fmt::Formatter<'_> as *mut F) }); *self.1.borrow_mut() = Some(r); Ok(()) } }
+            let w = W(RefCell::new(Some(g)), RefCell::new(None));
+            let s = w.to_string();
+            b.borrow_mut().push_str(&s);
+            w.1.into_inner()
+        }
+        _ => None,
+    }
+}
+pub fn formatter_ok(v: &V) -> bool { matches!(v, V::S(_)) || matches!(v, V::Ext(x) if x.find::<std::fmt::Formatter<'static>>().is_some()) }
+/// A function pointer that compiled code can call.
+pub fn fn_from<X: 'static>(v: V, ty: &str) -> Option<X> {
+    let v = match v { V::FnP(i) => { let k = current().fns.get(i as usize)?.key.clone(); (reg().ptrs.iter().find(|p| p.0 == k && p.1 == ty)?.2)() } v => v };
+    whole(&v).or_else(|| miss::<X, X>(&v))
+}
+/// `&T` where `&dyn Trait` is needed.
+pub fn dyn_from<X>(name: &str, v: V, whole: impl Fn(V) -> Option<X>) -> Option<X> {
+    if !dyn_ok(name, &v) { return whole(v); }
+    let g = reg();
+    let d = g.dyns.iter().filter(|d| d.0 == name).find_map(|d| (d.1)(v.clone()))?;
+    whole(d)
+}
+pub fn dyn_ok(name: &str, v: &V) -> bool {
+    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.key, V::D(d) => return current().types.get(d.tid as usize).map_or(false, |t| t.traits.iter().any(|t| t == name)), _ => return false };
+    let p = current();
+    p.tnames.get(key).map_or(false, |i| p.types[*i as usize].traits.iter().any(|t| t == name))
+}
 /// The rest of a text the interpreter was going through.
 pub fn chars_from(v: V) -> Option<std::str::Chars<'static>> {
     if let V::Ext(x) = &v { return x.take(); }
@@ -412,6 +446,13 @@ pub fn vt_of<X: 'static>(_: &probe::P<X>, clone: Option<unsafe fn(*const ()) -> 
 /// Hand a value to the interpreter: plain values as they are, the rest by address.
 #[macro_export]
 macro_rules! own { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(&x); p.own(x, p.plain_(), || $crate::vt!(*p)) }} }
+/// The same for a guard or smart pointer, saying how to look into what it holds.
+#[macro_export]
+macro_rules! own_as { ($x:expr, $inner:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(&x);
+    static S: ::std::sync::OnceLock<$crate::value::Vt> = ::std::sync::OnceLock::new();
+    let vt = S.get_or_init(|| { let mut t = $crate::rt::vt_of(p, p.clone_(), p.display_(), p.debug_(), p.eq_(), p.cmp_(), None); t.deref = p.step().map(|f| (f, $inner)); t });
+    p.own(x, None, || vt)
+}} }
 #[macro_export]
 macro_rules! shared { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); p.shared(x, p.plain_(), || $crate::vt!(*p)) }} }
 /// A field, or an element, of something the interpreter is looking into.
@@ -434,7 +475,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => {{ use $crate::rt::probe::*; le
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -591,7 +632,7 @@ impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.set(self.0)); } }
 #[derive(Default)]
 struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<String> }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
-fn rebuild(why: &str) { say(format!("needs a rebuild: {why}")); if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
+fn rebuild(why: &str) { say(format!("needs a rebuild: {why}")); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
 fn finish(key: &str, r: R) -> V {
     match r {
         Ok(v) => v,
@@ -618,7 +659,7 @@ pub fn enter<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Option<X>)
     ran(); missed();
     let p = current();
     let id = p.fnames[key];
-    let mut i = In::new(p, Rc::new(Auto::default()));
+    let mut i = In::new(p, Rc::new(Auto::default())); i.live = true;
     let lent = a.clone();
     let r = lending(None, || i.call(id, a));
     drop(i);
@@ -633,7 +674,7 @@ pub fn enter_async<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Opti
         let p = current();
         let id = p.fnames[key];
         let mut co = Coroutine::with_stack(DefaultStack::new(16 << 20).expect("stack"), move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
-            let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() }));
+            let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
             let lent = a.clone();
             let r = i.call(id, a);
             settle(key, &lent, r.is_err());
