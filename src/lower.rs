@@ -98,7 +98,7 @@ fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
-    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.module, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
     for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -190,10 +190,22 @@ impl<'p> Lw<'p> {
         if let Some(t) = self.p.resolve_ty(self.module, name) { if !self.p.types[t as usize].is_enum && self.p.types[t as usize].variants.first().map_or(false, |v| v.fields.is_empty()) { return Some((t, 0)); } }
         self.bare_variant(name).filter(|&(t, v)| self.p.types[t as usize].variants[v as usize].fields.is_empty())
     }
-    fn bare_variant(&self, name: &str) -> Option<(u32, u32)> {
-        match name { "None" => return Some((OPTION, 0)), "Some" => return Some((OPTION, 1)), "Ok" => return Some((RESULT, 0)), "Err" => return Some((RESULT, 1)), _ => {} }
-        self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum).find_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32)))
+    fn bare_variant(&self, name: &str) -> Option<(u32, u32)> { self.find_variant(name).ok().flatten() }
+    /// `Err` if several enums have it and no `use` says which one is meant.
+    fn find_variant(&self, name: &str) -> std::result::Result<Option<(u32, u32)>, ()> {
+        match name { "None" => return Ok(Some((OPTION, 0))), "Some" => return Ok(Some((OPTION, 1))), "Ok" => return Ok(Some((RESULT, 0))), "Err" => return Ok(Some((RESULT, 1))), _ => {} }
+        let l: Vec<(u32, u32)> = self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum).filter_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32))).collect();
+        let is = |t: u32, path: &str| { let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
+        for m in self.p.around(self.module) {
+            if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
+            if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(**x)), _ => return Err(()) } }
+        }
+        // `use ansi_term::Color::*`: then `Red` is most likely one of those.
+        let theirs = |g: &String| { let h = g.split("::").next().unwrap(); g.rsplit("::").next().unwrap().starts_with(|c: char| c.is_uppercase()) && !matches!(h, "crate" | "self" | "super" | "Self") && !self.p.mods.iter().any(|m| m.split("::").next() == Some(h)) && self.p.resolve_ty(self.module, h).is_none() };
+        if self.p.around(self.module).any(|m| self.p.globs.get(m).map_or(false, |g| g.iter().any(theirs))) { return Ok(None); }
+        match l.as_slice() { [] => Ok(None), [x] => Ok(Some(*x)), _ => Err(()) }
     }
+    fn vague(&self, p: &Path) -> bool { p.segments.len() == 1 && self.find_variant(&p.segments[0].ident.to_string()).is_err() }
     fn ty_of(&self, seg: &str) -> String {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
         if let Some(a) = self.p.aliases.get(seg) { return ty_name(a); }
@@ -204,8 +216,8 @@ impl<'p> Lw<'p> {
         let Type::Path(p) = t else { return ty_name(t) };
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         let k = self.ty_of(s.last().unwrap());
-        if k != *s.last().unwrap() && self.p.tnames.contains_key(&k) && (s.len() == 1 || !self.p.uses.get(self.module).map_or(false, |u| u.contains_key(&s[0]))) { return k; }
-        match self.p.uses.get(self.module).and_then(|u| u.get(&s[0])) { Some(f) => std::iter::once(f.clone()).chain(s[1..].iter().cloned()).collect::<Vec<_>>().join("::"), None => s.join("::") }
+        if k != *s.last().unwrap() && self.p.tnames.contains_key(&k) && (s.len() == 1 || !self.p.around(self.module).any(|m| self.p.uses.get(m).map_or(false, |u| u.contains_key(&s[0])))) { return k; }
+        match self.p.around(self.module).find_map(|m| self.p.uses.get(m).and_then(|u| u.get(&s[0]))) { Some(f) => std::iter::once(f.clone()).chain(s[1..].iter().cloned()).collect::<Vec<_>>().join("::"), None => s.join("::") }
     }
     fn ctor(&self, p: &Path) -> Option<(u32, u32)> {
         let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -237,6 +249,8 @@ impl<'p> Lw<'p> {
 
     pub fn pat(&mut self, p: &Pat) -> P {
         match p {
+            Pat::Ident(i) if i.subpat.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.vague(&i.ident.clone().into()) => P::Bad,
+            Pat::TupleStruct(t) if self.vague(&t.path) => P::Bad, Pat::Struct(t) if self.vague(&t.path) => P::Bad, Pat::Path(t) if self.vague(&t.path) => P::Bad,
             Pat::Wild(_) | Pat::Rest(_) => P::Wild,
             Pat::Ident(i) => {
                 let n = i.ident.to_string();
@@ -513,6 +527,7 @@ impl<'p> Lw<'p> {
     fn path(&mut self, p: &Path) -> N {
         let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
         let last = s.last().unwrap().clone();
+        if self.vague(p) { return N::Unsupported(format!("`{last}`, which several enums have")); }
         if let Some((t, v)) = self.ctor(p) {
             return if self.p.types[t as usize].variants[v as usize].fields.is_empty() { N::Data(t, v, vec![]) } else { N::Const(V::Ctor(t, v)) };
         }
@@ -541,6 +556,7 @@ impl<'p> Lw<'p> {
         self.p.resolve_fn(self.module, s)
     }
     fn call(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
+        if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
         let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };
         if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let f = bx(N::Local(l.slot)); let a = self.args(&c.args, &[]); return N::CallV(f, a); }
         if let Some((t, v)) = self.ctor(&p.path) {
@@ -563,7 +579,8 @@ impl<'p> Lw<'p> {
     }
     fn static_call(&mut self, t: &str, f: &str, mut a: Vec<N>, h: Option<&Type>) -> N {
         let path = format!("{t}::{f}");
-        if self.p.provided.contains(&path) { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity"));
+        if self.p.provided.contains(&path) && !ours { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
         match (t, f) {
             ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),

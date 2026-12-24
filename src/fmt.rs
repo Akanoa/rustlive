@@ -51,7 +51,8 @@ impl In {
             out.push_str(&s.lit);
             let Some(i) = s.arg else { continue };
             let Some(v) = a.get(i) else { return un("format argument") };
-            let v = if v.is_ptr() { self.d(v.clone()) } else { v.clone() };
+            let v = self.strip(v.clone());
+            let v = if let V::Ext(x) = &v { if x.opens() && (s.debug && (s.alt || x.vt.debug.is_none()) || x.vt.id == std::any::TypeId::of::<String>()) { self.d(v) } else { v } } else { v };
             let (w, p) = (self.cnt(s.width, a), self.cnt(s.prec, a));
             if w.is_none() && p.is_none() && !s.debug && !s.plus && s.kind == ' ' { self.show(&v, out)?; continue; }
             let num = matches!(v, V::Int(..) | V::F(_));
@@ -68,7 +69,7 @@ impl In {
             if s.plus && num && !t.starts_with('-') { t.insert(0, '+'); }
             let n = t.chars().count();
             match w {
-                Some(w) if n < w && !matches!(v, V::D(_)) => {
+                Some(w) if n < w && !matches!(&v, V::D(_)) && !matches!(&v, V::Ext(x) if !x.vt.key.is_empty()) => {
                     let pad = w - n;
                     if s.zero && num { let k = if t.starts_with(['-', '+']) { 1 } else if t.starts_with("0x") || t.starts_with("0b") { 2 } else { 0 }; t.insert_str(k, &"0".repeat(pad)); out.push_str(&t); continue; }
                     let (l, r) = match s.align { '<' => (0, pad), '>' => (pad, 0), '^' => (pad / 2, pad - pad / 2), _ => if num { (pad, 0) } else { (0, pad) } };

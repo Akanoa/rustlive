@@ -94,12 +94,12 @@ fn run(q: &V, on: &V, how: How) -> Option<V> {
 fn make(mut a: Vec<V>, shape: Shape) -> Option<V> { let sql = rt::str_arg(&a.remove(0))?.to_string(); Some(::rustlive::own!(Query { sql, args: a, shape })) }
 
 pub fn register(r: &mut Reg) {
-    r.stat(Shim { name: "sqlx::query!", args: "", ret: "", n: ANY, loose: false, fits: |_| true, call: |a| make(a, Shape::Row) });
-    r.stat(Shim { name: "sqlx::query_scalar!", args: "", ret: "", n: ANY, loose: false, fits: |_| true, call: |a| make(a, Shape::Scalar) });
-    r.stat(Shim { name: "sqlx::query_as!", args: "", ret: "", n: ANY, loose: false, fits: |_| true, call: |mut a| { let t = rt::str_arg(&a.remove(0))?.to_string(); make(a, Shape::Of(t)) } });
+    r.stat(Shim { name: "sqlx::query!", args: "", ret: "", full: "", n: ANY, loose: false, fits: |_| true, call: |a| make(a, Shape::Row) });
+    r.stat(Shim { name: "sqlx::query_scalar!", args: "", ret: "", full: "", n: ANY, loose: false, fits: |_| true, call: |a| make(a, Shape::Scalar) });
+    r.stat(Shim { name: "sqlx::query_as!", args: "", ret: "", full: "", n: ANY, loose: false, fits: |_| true, call: |mut a| { let t = rt::str_arg(&a.remove(0))?.to_string(); make(a, Shape::Of(t)) } });
     macro_rules! m { ($n:literal, $h:expr) => {
-        r.method(Shim { name: $n, args: "", ret: "", n: 2, loose: false, fits: |a| is_query(&a[0]), call: |a| run(&a[0], &a[1], $h) });
-        r.method(Shim { name: $n, args: "", ret: "", n: 2, loose: false, fits: |a| is_query(&a[1]), call: |a| run(&a[1], &a[0], $h) });
+        r.method(Shim { name: $n, args: "", ret: "", full: "", n: 2, loose: false, fits: |a| is_query(&a[0]), call: |a| run(&a[0], &a[1], $h) });
+        r.method(Shim { name: $n, args: "", ret: "", full: "", n: 2, loose: false, fits: |a| is_query(&a[1]), call: |a| run(&a[1], &a[0], $h) });
     } }
     m!("execute", How::Execute); m!("fetch_one", How::One); m!("fetch_optional", How::Optional); m!("fetch_all", How::All);
 }

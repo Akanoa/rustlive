@@ -21,6 +21,9 @@ impl In {
                 })
             }
             V::D(ref d) if d.tid == OPTION || d.tid == RESULT => It::Own(if (d.tid == OPTION) == (d.var.get() == 1) { d.f.borrow().iter().cloned().collect() } else { VecDeque::new() }),
+            V::Ext(ref x) if x.opens() && x.vt.key.is_empty() => { let v = self.d(v); return self.to_it(v, mutp); }
+            V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.key, "next").is_some() => It::Dyn(v),
+            V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.key, "into_iter").is_some() => { let f = self.p.method(x.vt.key, "into_iter").unwrap(); let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); }
             V::Ext(_) => { let h = self.host.clone(); match h.method(self, &v, "into_iter", &mut vec![], None) { Some(r) => { let r = r?; if let V::Ext(_) = &r { It::Dyn(r) } else { return self.to_it(r, mutp); } } None => It::Dyn(v) } }
             V::D(ref d) => { let n = self.p.types[d.tid as usize].key.clone(); if self.p.method(&n, "next").is_none() { if let Some(f) = self.p.method(&n, "into_iter") { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } } It::Dyn(v) }
             _ => return un("iterating this value"),
@@ -55,12 +58,12 @@ impl In {
             It::SkipWhile(i, f, started) => loop { match self.next(i)? { Some(x) => { if *started || !self.test(f, x.clone())? { *started = true; break Some(x); } } None => break None } },
             It::StepBy(i, n, first) => { if *first { *first = false; } else { for _ in 1..*n { if self.next(i)?.is_none() { return Ok(None); } } } self.next(i)? }
             It::Peek(i, p) => match p.take() { Some(x) => x, None => self.next(i)? },
-            It::Cloned(i) => self.next(i)?.map(|x| self.d(x).deep()),
+            It::Cloned(i) => self.next(i)?.map(|x| self.strip(x).deep()),
             It::RepeatWith(f) => Some(self.call_v(f, vec![])?),
             It::Dyn(v) => match v {
                 V::It(rc) => { let rc = rc.clone(); let mut inner = std::mem::replace(&mut *rc.borrow_mut(), It::Own(VecDeque::new())); let r = self.next(&mut inner); *rc.borrow_mut() = inner; r? }
-                V::Ext(_) => { let v = v.clone(); let h = self.host.clone(); match h.method(self, &v, "next", &mut vec![], None) { Some(r) => match r? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None }, None => return un(format!("iterating {}", self.type_name(&v))) } }
-                v => { let v = v.clone(); match self.user(&v, "next", vec![v.clone()])? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None } }
+                V::Ext(x) if x.vt.key.is_empty() || self.p.method(x.vt.key, "next").is_none() => { let v = v.clone(); let h = self.host.clone(); match h.method(self, &v, "next", &mut vec![], None) { Some(r) => match r? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None }, None => return un(format!("iterating {}", self.type_name(&v))) } }
+                v => { let v = v.clone(); let r = self.user(&v, "next", vec![v.clone()])?; match self.d(r) { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None } }
             },
         })
     }
@@ -131,7 +134,11 @@ impl In {
                 let inner = self.collect(It::Own(v.into()), h.and_then(|h| generic(h, 0)))?;
                 if t == "Result" { ok(inner) } else { some(inner) }
             }
-            _ => arr(self.drain(&mut i)?),
+            _ => {
+                // The app's own `FromIterator`.
+                if let Some(f) = self.p.resolve_ty("", &t).and_then(|x| self.p.method(&self.p.types[x as usize].key, "from_iter")) { return self.call(f, vec![it(i)]); }
+                arr(self.drain(&mut i)?)
+            }
         })
     }
 }
