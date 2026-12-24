@@ -81,8 +81,9 @@ impl Obj {
         Ok(Obj { path, elf, uses })
     }
 }
-/// Which members of this library define what we look for.
-fn members(lib: &Path, want: &HashSet<Vec<u8>>, out: &mut Vec<(Vec<u8>, PathBuf, u64)>) -> Res<()> {
+fn hash(b: &[u8]) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); b.hash(&mut h); h.finish() }
+/// What the members of this library define: names, and where the member is.
+fn members(lib: &Path, k: u32, out: &mut Vec<(u64, u32, u64)>) -> Res<()> {
     let mut p = Part::open(lib, 0)?;
     let h = p.read(0, 68)?;
     let wide = match &h[8..24] { b"/               " => 4, b"/SYM64/         " => 8, _ => return Ok(()) };
@@ -90,8 +91,21 @@ fn members(lib: &Path, want: &HashSet<Vec<u8>>, out: &mut Vec<(Vec<u8>, PathBuf,
     let t = p.read(68, size)?;
     let big = |at: usize| t[at..at + wide].iter().fold(0u64, |x, b| x << 8 | *b as u64);
     let n = big(0) as usize;
-    for (i, name) in t[wide * (n + 1)..].split(|c| *c == 0).take(n).enumerate() { if want.contains(name) { out.push((name.to_vec(), lib.into(), big(wide * (i + 1)))); } }
+    for (i, name) in t[wide * (n + 1)..].split(|c| *c == 0).take(n).enumerate() { out.push((hash(name), k, big(wide * (i + 1)))); }
     Ok(())
+}
+type Index = std::sync::Arc<Vec<(u64, u32, u64)>>;
+/// The same for all libraries that this app was built from, sorted. Made once.
+pub fn index(exe: &Path, libs: &[PathBuf]) -> Index {
+    static LAST: std::sync::Mutex<Option<(Option<crate::Stamp>, Index)>> = std::sync::Mutex::new(None);
+    let (mut last, this) = (LAST.lock().unwrap_or_else(|e| e.into_inner()), crate::stamp(exe));
+    if let Some((s, l)) = &*last { if *s == this { return l.clone(); } }
+    let mut l = vec![];
+    for (k, f) in libs.iter().enumerate() { let _ = members(f, k as u32, &mut l); }
+    l.sort_unstable();
+    let l = Index::new(l);
+    *last = Some((this, l.clone()));
+    l
 }
 fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }
 
@@ -145,14 +159,15 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
                 match s.kind {
                     Kind::Missing => {}
                     Kind::Code => { let _ = writeln!(code, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@function\n\"{n}\": movabsq ${at:#x}, %r11\njmpq *%r11"); }
-                    Kind::Data | Kind::State => { let _ = writeln!(data, ".globl \"{n}\"\n.hidden \"{n}\"\n\"{n}\" = {at:#x}"); }
+                    Kind::Data | Kind::State => { let _ = writeln!(data, ".globl \"{n}\"\n.hidden \"{n}\"\n.set \"{n}\", {at:#x}"); }
                     Kind::Thread => { stand.insert(n.clone().into_bytes()); let _ = writeln!(local, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@object\n.size \"{n}\",8\n\"{n}\": .zero 8"); let _ = writeln!(real, ".quad {:#x}", elf.thread.wrapping_add(s.at)); }
                 }
             }
         }
         if want.is_empty() { break; }
+        let index = index(exe, libs);
         let mut found = vec![];
-        for l in libs { members(l, &want, &mut found)?; }
+        for n in &want { let h = hash(n); let i = index.partition_point(|x| x.0 < h); if let Some((x, k, at)) = index.get(i) { if *x == h { found.push((n.clone(), libs[*k as usize].clone(), *at)); } } }
         // What is not found may be in libc. If not, loading the patch fails.
         want.clear();
         for (n, lib, at) in found {
@@ -165,7 +180,7 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
                 let o = out.with_extension(format!("{k}.o"));
                 io(std::fs::write(&o, &b), &o)?;
                 // A definition of something the app has becomes a mention of the app's.
-                { let e = Elf::read(&mut Part::open(&o, 0)?)?; for (i, s) in e.syms.iter().enumerate() { if s.name != 0 && !s.local && s.kind != Kind::Missing && !e.name(s).starts_with(PANIC) && has(e.name(s)).is_some() { let i = e.at as usize + i * 24; b[i + 6..i + 16].fill(0); } } }
+                { let e = Elf::read(&mut Part::open(&o, 0)?)?; for (i, s) in e.syms.iter().enumerate() { if s.name != 0 && !s.local && s.kind != Kind::Missing && !e.name(s).starts_with(PANIC) && has(e.name(s)).is_some() { let i = e.at as usize + i * 24; b[i + 5..i + 16].fill(0); } } }
                 io(std::fs::write(&o, b), &o)?;
                 own(&o)?;
                 let o = Obj::read(o)?;
@@ -185,7 +200,9 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
     io(std::fs::write(&v, "{ global: rustlive_patch; local: *; };\n"), &v)?;
     let run = |c: &mut Command| -> Res<()> { let r = c.output().map_err(|e| format!("{:?}: {e}", c.get_program()))?; if r.status.success() { Ok(()) } else { Err(format!("linking: {}", String::from_utf8_lossy(&r.stderr).lines().take(5).collect::<Vec<_>>().join("\n"))) } };
     run(Command::new("cc").arg("-c").arg(&s).arg("-o").arg(&o))?;
-    run(Command::new("cc").args(["-shared", "-nostdlib", "-Wl,--gc-sections"]).arg(format!("-Wl,--version-script={}", v.display())).args(objs.iter().map(|o| &o.path)).arg(&o).arg("-o").arg(out))?;
+    // The linker that comes with Rust, where there is one.
+    let own = Command::new("rustc").args(["--print", "target-libdir"]).output().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).with_file_name("bin").join("gcc-ld")).ok().filter(|p| p.exists());
+    run(Command::new("cc").args(own.iter().flat_map(|p| [format!("-B{}", p.display()), "-fuse-ld=lld".into()])).args(["-shared", "-nostdlib", "-Wl,--gc-sections", "-Wl,--no-relax"]).arg(format!("-Wl,--version-script={}", v.display())).args(objs.iter().map(|o| &o.path)).arg(&o).arg("-o").arg(out))?;
     let e = Elf::read(&mut Part::open(out, 0)?)?;
     if (0..e.count()).any(|i| e.sec(i, 0x20, 8) > 0 && (e.title(i).starts_with(b".init_array") || e.title(i).starts_with(b".ctors"))) { return Err("it has code that runs at the start of a program".into()); }
     if let Some((n, _)) = e.iter().find(|(n, s)| matches!(s.kind, Kind::State | Kind::Thread) && !stand.contains(*n) && !n.starts_with(PANIC) && !matches!(*n, b"_DYNAMIC" | b"_GLOBAL_OFFSET_TABLE_" | b"_TLS_MODULE_BASE_") && has(n).is_some()) { return Err(format!("`{}` would exist twice", text(n))); }

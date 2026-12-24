@@ -49,7 +49,10 @@ impl In {
         if let (V::Ext(x), "is_terminal") = (&me, &**name) { use std::io::*; macro_rules! t { ($($t:ty)*) => { $(if let Some(p) = x.find::<$t>() { return Ok(V::Bool(unsafe { &*p }.is_terminal())); })* } } t!(Stdin Stdout Stderr); }
         // Wrappers around compiled code come before our own versions.
         let host = self.host.clone();
-        if host.knows(name) { if let Some(v) = host.method(self, &me, name, &mut a, h) { return v; } }
+        // One for another type does not help. These names mean nothing to us, so there
+        // is nothing below that could still work.
+        let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "source");
+        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, h) { return v; } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(r0.deep()) } else { None }).map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }

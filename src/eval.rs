@@ -35,6 +35,8 @@ pub trait Host {
     fn method(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
+    /// There is no wrapper for this. Try to get one; `true` means look again.
+    fn missing(&self, _what: &str) -> bool { false }
     /// The conversion `?` does, from the error at hand to type `t`.
     fn convert(&self, _t: &str, _e: &V) -> Option<V> { None }
     /// Names the compiled function about to run, for error messages.
@@ -594,7 +596,8 @@ impl In {
             N::Host(p, a, h) => {
                 let mut a = self.args(a)?;
                 let host = self.host.clone();
-                return match host.call(self, p, &mut a, h.as_deref()) { Some(r) => r, None => un(format!("`{p}` (not in this crate)")) };
+                for _ in 0..3 { if let Some(r) = host.call(self, p, &mut a, h.as_deref()) { return r; } if !host.missing(p) { break; } }
+                return un(format!("`{p}` (not in this crate)"));
             }
             N::Unsupported(s) => return un(s.clone()),
         })

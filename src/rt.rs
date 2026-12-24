@@ -796,6 +796,7 @@ impl Host for Auto {
     }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) }
+    fn missing(&self, what: &str) -> bool { patch(&format!("uses {what}"), REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0))) }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let (g, path) = (reg(), last_two(path));
         if a.is_empty() { if let Some(c) = g.consts.get(path) { return Some(Ok(c())); } }

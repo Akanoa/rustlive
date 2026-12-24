@@ -57,6 +57,7 @@ fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
         // In the app's own folder, so that it finds its files.
         let mut app = match std::process::Command::new(&exe.1).current_dir(dir).args(&rest).env("LIVE_REBUILD", &flag).env("LIVE_PATCH", &patches).spawn() { Ok(a) => a, Err(e) => { eprintln!("[rustlive] {}: {e}", exe.1); return 1; } };
         eprintln!("[rustlive] running {}", exe.0);
+        { let (dir, exe) = (dir.to_path_buf(), PathBuf::from(&exe.1)); std::thread::spawn(move || rustlive::gen::warm(&dir, &exe)); }
         loop {
             if let Ok(Some(s)) = app.try_wait() { return s.code().unwrap_or(1); }
             if flag.exists() { break; }
