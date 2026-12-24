@@ -44,6 +44,7 @@ impl In {
             // The app's own conversion, if it is the one asked for or the only one there is.
             if let Some(l) = self.p.tryfroms.get(&from) { if let Some(f) = l.iter().find(|x| Some(&x.0) == want.as_ref()).or(l.first().filter(|_| l.len() == 1 && want.is_none())).map(|x| x.1) { return self.call(f, vec![me]); } }
         }
+        if let (V::Ext(x), "is_terminal") = (&me, &**name) { use std::io::*; macro_rules! t { ($($t:ty)*) => { $(if let Some(p) = x.find::<$t>() { return Ok(V::Bool(unsafe { &*p }.is_terminal())); })* } } t!(Stdin Stdout Stderr); }
         // Wrappers around compiled code come before our own versions.
         let host = self.host.clone();
         if host.knows(name) { if let Some(v) = host.method(self, &me, name, &mut a, h) { return v; } }

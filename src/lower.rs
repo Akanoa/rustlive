@@ -90,7 +90,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { at: Vec<(usize, usize)>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -99,7 +99,8 @@ fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
-    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    l.at = default_calls(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
     for (i, a) in f.sig.inputs.iter().enumerate() {
@@ -119,11 +120,23 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     Code { nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
 
+/// Where `.unwrap_or_default()` is called: the types there are only known to rustc.
+pub fn default_calls(b: &Block) -> Vec<(usize, usize)> {
+    struct F(Vec<(usize, usize)>);
+    impl<'a> syn::visit::Visit<'a> for F { fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) { if m.method == "unwrap_or_default" { let s = m.method.span().start(); self.0.push((s.line, s.column)); } syn::visit::visit_expr_method_call(self, m); } }
+    let mut f = F(vec![]);
+    syn::visit::Visit::visit_block(&mut f, b);
+    f.0.sort();
+    f.0
+}
+/// Its name among the values that compiled code provides. The number of calls is
+/// part of it, so that an edit which adds or removes one is noticed.
+pub fn default_name(key: &str, at: &[(usize, usize)], this: (usize, usize)) -> Option<String> { Some(format!("default!{}/{}/{}", key.replace("::", "."), at.len(), at.iter().position(|x| *x == this)?)) }
 /// `SELECT x as "x!: MyType"`
 fn typed_columns(l: &Punctuated<Expr, Token![,]>) -> bool { l.iter().any(|e| if let Expr::Lit(ExprLit { lit: Lit::Str(s), .. }) = e { s.value().split('"').skip(1).step_by(2).any(|n| n.contains(':')) } else { false }) }
 struct MatchesArgs(Expr, Pat, Option<Expr>);
@@ -209,8 +222,7 @@ impl<'p> Lw<'p> {
     fn vague(&self, p: &Path) -> bool { p.segments.len() == 1 && self.find_variant(&p.segments[0].ident.to_string()).is_err() }
     fn ty_of(&self, seg: &str) -> String {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
-        if let Some(a) = self.p.aliases.get(seg) { let n = ty_name(a); return if n == seg { n } else { self.p.resolve_ty(self.module, &n).map_or(n, |i| self.p.types[i as usize].key.clone()) }; }
-        self.p.resolve_ty(self.module, seg).map_or(seg.into(), |i| self.p.types[i as usize].key.clone())
+        self.p.resolve_ty(self.module, seg).map(|i| self.p.types[i as usize].key.clone()).or_else(|| self.p.alias_of(self.module, seg).map(|a| ty_name(&a.1.ty))).unwrap_or(seg.into())
     }
     /// A type's full path, following the module's imports.
     fn full(&self, t: &Type) -> String {
@@ -433,7 +445,7 @@ impl<'p> Lw<'p> {
             Expr::Closure(c) => self.closure(c),
             Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
             Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
-            Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let r = self.ret.as_ref().map(|r| self.p.aliases.get(&ty_name(r)).unwrap_or(r)); N::Try(e, r.and_then(|r| generic(r, 1)).map(|t| self.full(t))) }
+            Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let r = self.ret.as_ref().map(|r| self.p.alias_of(self.module, &ty_name(r)).map_or(r, |a| &*a.1.ty)); N::Try(e, r.and_then(|r| generic(r, 1)).map(|t| self.full(t))) }
             Expr::Await(a) => N::Await(bx(self.e(&a.base, h))),
             Expr::Macro(m) => self.mac(&m.mac, h),
             _ => N::Unsupported("this kind of expression".into()),
@@ -621,10 +633,18 @@ impl<'p> Lw<'p> {
         // The expected type flows through `x.parse().unwrap()` and friends.
         let pass = matches!(name.as_str(), "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "clone" | "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "pow" | "min" | "max" | "abs" | "map_err" | "ok" | "saturating_sub");
         let inner = if matches!(name.as_str(), "map_err" | "ok") && h.map_or(false, |h| matches!(ty_name(h).as_str(), "Result" | "Option")) { h.and_then(|h| generic(h, 0)) } else { h };
+        if name == "unwrap_or_default" {
+            let s = m.method.span().start();
+            if let Some(d) = default_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) {
+                let r = self.raw(&m.receiver);
+                let f = N::Closure(Rc::new(CloCode { params: vec![], body: N::Host(Rc::from(d), vec![], None), nslots: 0, shared: true, ncap: 0 }), vec![]);
+                return N::Method(bx(r), crate::eval::M::unwrap_or_else, Rc::from("unwrap_or_else"), vec![f], None, Cell::new((u32::MAX, 0)));
+            }
+        }
         let r = if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
         let a = self.args(&m.args, &ptys);
-        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.aliases.get(&n) { return Rc::new(a.clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
+        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.alias_of(self.module, &n) { return Rc::new((*a.1.ty).clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))
     }
 

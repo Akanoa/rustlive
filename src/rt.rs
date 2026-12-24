@@ -5,7 +5,7 @@ use crate::eval::{un, Ctl, Fut, Host, In, Native, R};
 use crate::lower::{lower_fn, Pl, N, P};
 use crate::prog::{ty_name, Prog};
 use crate::value::*;
-use crate::{files, module, parse, stamp, Stamp};
+use crate::{files, module, stamp, Stamp};
 use corosensei::{stack::DefaultStack, Coroutine, CoroutineResult, Yielder};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -281,6 +281,7 @@ pub fn path_arg<X: From<String> + 'static>(v: V) -> Option<Arg<X>> {
     let s = str_of(&v)?;
     Some(Arg::Own(Some(X::from(s.to_string())), v, Box::new(|_| None)))
 }
+pub fn path_from<X: From<String> + 'static>(v: V) -> Option<X> { if let V::Ext(_) = &v { return whole(&v).or_else(|| miss::<X, X>(&v)); } str_of(&v).map(|s| X::from(s.to_string())) }
 /// The rest of a text the interpreter was going through.
 pub fn chars_from(v: V) -> Option<std::str::Chars<'static>> {
     if let V::Ext(x) = &v { return x.take(); }
@@ -505,7 +506,7 @@ fn start() -> Live {
         let m = module(&base, &f);
         p.dirs.insert(m.clone(), Path::new(s.src).join(rel).parent().unwrap().into());
         let t = std::fs::read_to_string(&f).unwrap_or_default();
-        if let Ok(x) = syn::parse_file(&t) { p.scan(&m, &x); l.push((m, x)); }
+        if let Ok(x) = syn::parse_file(crate::without_tests(&t)) { p.scan(&m, &x); l.push((m, x)); }
         text.insert(Path::new(s.src).join(rel), t);
     }
     for (m, x) in l { p.load(&m, x); }
@@ -515,7 +516,8 @@ fn start() -> Live {
     if std::env::var("LIVE").map_or(false, |v| v == "all") {
         // Test mode: interpret everything that can be, edited or not.
         let (mut yes, mut no) = (0, vec![]);
-        for i in 0..p.fns.len() { let f = &p.fns[i]; if p.is_test(&f.module) { continue; } match check(&p, i, &reg) { Ok(()) => { f.live.set(true); yes += 1; } Err(e) => no.push(format!("{}: {e}", f.key)) } }
+        let skip = std::env::var("LIVE_SKIP").unwrap_or_default();
+        for i in 0..p.fns.len() { let f = &p.fns[i]; if p.is_test(&f.module) || skip.split(',').any(|s| s == f.key) { continue; } match check(&p, i, &reg) { Ok(()) => { f.live.set(true); yes += 1; } Err(e) => no.push(format!("{}: {e}", f.key)) } }
         if std::env::var_os("LIVE_LOG").is_some() { say(format!("{yes} functions interpreted, {} stay compiled:\n  {}", no.len(), no.join("\n  "))); }
     }
     // LIVE=only:some::function pretends that this one was edited.
@@ -540,8 +542,9 @@ fn sync(l: &mut Live) {
         let new = std::fs::read_to_string(f).unwrap_or_default();
         if new.is_empty() { l.seen.remove(f); continue; }
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
+        let parsed = crate::parse_text(f, crate::without_tests(&new));
         l.text.insert(f.clone(), new);
-        match parse(f) { Ok(Some(t)) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Ok(None) => { l.seen.remove(f); } Err(e) => { say(format!("syntax error, keeping the previous version: {e}")); l.broken.insert(f.clone(), e); } }
+        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say(format!("syntax error, keeping the previous version: {e}")); l.broken.insert(f.clone(), e); } }
     }
     let reg = reg();
     let mut why = vec![];

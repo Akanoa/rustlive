@@ -75,6 +75,8 @@ pub struct Prog {
     /// Methods defined by several `impl`s of a type, say for different traits.
     pub multi: HashMap<String, u32>,
     pub alias_items: HashMap<String, ItemType>,
+    /// The same by full name: another module may use that name for something else.
+    alias_keys: HashMap<String, (String, ItemType)>,
     /// Modules that only exist in test builds.
     pub test_mods: std::collections::HashSet<String>,
     pub changed: Vec<String>,
@@ -219,7 +221,7 @@ impl Prog {
 
     /// Finds the types, and the modules that are not part of this build. Before the first `load`.
     pub fn scan(&mut self, module: &str, file: &File) {
-        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { go(p, &n, l); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } else if let Item::Type(t) = i { p.aliases.insert(t.ident.to_string(), (*t.ty).clone()); p.alias_items.insert(t.ident.to_string(), t.clone()); } } }
+        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { go(p, &n, l); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } else if let Item::Type(t) = i { p.alias(module, t); } } }
         go(self, module, &file.items);
     }
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
@@ -246,8 +248,7 @@ impl Prog {
                 if derives(&e.attrs, "thiserror::Error") { for i in thiserror(e) { self.item(module, i); } }
             }
             Item::Impl(im) => {
-                // `impl UnresolvedRecipe` can be about `Recipe<UnresolvedDependency>`.
-                let me = { let n = ty_name(&im.self_ty); self.aliases.get(&n).map(ty_name).filter(|_| !self.tsimple.contains_key(&n)).unwrap_or(n) };
+                let me = ty_name(&im.self_ty);
                 // `impl From<X> for String`: a std type is not ours to qualify.
                 let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::T::parse(&me).is_some();
                 // `impl From<X> for ansi_term::Color` is not about our own `Color`.
@@ -296,7 +297,7 @@ impl Prog {
             },
             Item::Const(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
             Item::Static(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
-            Item::Type(t) => { self.alias_items.insert(t.ident.to_string(), t.clone()); self.aliases.insert(t.ident.to_string(), *t.ty); }
+            Item::Type(t) => self.alias(module, &t),
             Item::Use(u) => { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
             Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); self.mods.insert(n.clone()); for i in items { self.item(&n, i); } } }
             _ => {}
@@ -330,18 +331,41 @@ impl Prog {
         self.types.push(Ty { name: name.into(), key, variants: vec![], is_enum: false, copy: false, default_var: 0, traits: vec![], src: None, discs: None, module: String::new(), file: Rc::default() });
         id
     }
-    /// A type as seen from `module`: its own first, then the only one with that name.
-    pub fn resolve_ty(&self, module: &str, name: &str) -> Option<u32> {
+    fn alias(&mut self, module: &str, t: &ItemType) {
+        let n = t.ident.to_string();
+        self.alias_keys.insert(format!("{module}::{n}"), (module.into(), t.clone()));
+        self.aliases.insert(n.clone(), (*t.ty).clone());
+        self.alias_items.insert(n, t.clone());
+    }
+    /// What `name` means in `module`: a type, or an alias and where it was defined.
+    fn named(&self, module: &str, name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
+        let at = |k: &str| match (self.tnames.get(k), self.alias_keys.get(k)) { (Some(&i), None) => Some(Ok(i)), (Some(&i), Some(_)) if self.types[i as usize].src.is_some() => Some(Ok(i)), (_, Some(a)) => Some(Err(a)), _ => None };
         for m in self.around(module) {
-            if let Some(i) = self.tnames.get(&format!("{m}::{name}")) { return Some(*i); }
+            if let Some(x) = at(&format!("{m}::{name}")) { return Some(x); }
             // `use crate::error::Error`, maybe in the parent, for `use super::*`.
             if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) {
                 let k = u.trim_start_matches("crate::").trim_start_matches("self::");
                 let up = m.rfind("::").map(|i| &m[..i]);
                 let l = [Some(k.to_string()), k.strip_prefix("super::").map(|k| up.map_or(k.to_string(), |u| format!("{u}::{k}"))), Some(format!("{m}::{k}")), Some(format!("lib::{k}")), Some(format!("main::{k}"))];
-                if let Some(i) = l.iter().flatten().find_map(|k| self.tnames.get(k)) { return Some(*i); }
+                if let Some(x) = l.iter().flatten().find_map(|k| at(k)) { return Some(x); }
             }
         }
+        None
+    }
+    /// The alias that `name` stands for in `module`, and the module it was written in.
+    pub fn alias_of(&self, module: &str, name: &str) -> Option<(&str, &ItemType)> {
+        match self.named(module, name) {
+            Some(Ok(_)) => None,
+            Some(Err(a)) => Some((&a.0, &a.1)),
+            None if self.tsimple.get(name).map_or(false, |l| l.iter().any(|i| self.types[*i as usize].src.is_some())) => None,
+            None => self.alias_keys.values().find(|a| a.1.ident == name).map(|a| (&*a.0, &a.1)),
+        }
+    }
+    /// A type as seen from `module`: its own first, then the only one with that name.
+    pub fn resolve_ty(&self, module: &str, name: &str) -> Option<u32> { self.resolve_deep(module, name, 0) }
+    fn resolve_deep(&self, module: &str, name: &str, depth: u32) -> Option<u32> {
+        if let Some(Ok(i)) = self.named(module, name) { return Some(i); }
+        if depth < 8 { if let Some((m, a)) = self.alias_of(module, name) { let n = ty_name(&a.ty); if n != name || m != module { return if matches!(&*a.ty, Type::Path(p) if p.path.segments.len() > 1 && !matches!(p.path.segments[0].ident.to_string().as_str(), "crate" | "self" | "super")) { self.tnames.get(&n).copied().filter(|i| *i < 6) } else { self.resolve_deep(m, &n, depth + 1) }; } } }
         self.tnames.get(name).or_else(|| self.tsimple.get(name).and_then(|v| v.first())).copied()
     }
     pub fn resolve_fn(&self, module: &str, segs: &[String]) -> Option<u32> {

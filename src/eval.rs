@@ -105,7 +105,7 @@ impl In {
         self.stack.truncate(nb);
         self.base = old;
         self.depth -= 1;
-        let mut v = match r { Ok(v) => v, Err(e) => match *e { Ctl::Return(v) => v, e => return Err(Box::new(e)) } };
+        let mut v = match r { Ok(v) => v, Err(e) => match *e { Ctl::Return(v) => v, Ctl::Unsupported(s) if !s.ends_with(')') || !s.contains("(in `") => return un(format!("{s} (in `{}`)", self.p.fns[id as usize].key)), e => return Err(Box::new(e)) } };
         if let (Some(t), V::Int(_, k @ T::Lit)) = (c.ret, &mut v) { *k = t; }
         Ok(v)
     }
@@ -162,6 +162,8 @@ impl In {
             _ => return v,
         } }
     }
+    /// What has the fields: also through a guard, as in `lock().unwrap().x = 1`.
+    fn inside(&self, v: V) -> V { let v = self.d(v); if let V::Ext(x) = &v { if let Some(o) = x.open() { return o; } } v }
     fn copy(&self, v: V) -> V {
         match &v {
             V::D(d) if self.p.types[d.tid as usize].copy => data(d.tid, d.var.get(), d.f.borrow().iter().map(|x| self.copy(x.clone())).collect()),
@@ -204,7 +206,7 @@ impl In {
     fn store(&mut self, p: &Pl, v: V) -> R<()> {
         match p {
             Pl::Local(s) => { let i = self.base + *s as usize; self.stack[i] = v; }
-            Pl::Field(b, f) => { let b = self.ev(b)?; let b = self.d(b); let (d, i) = self.field(&b, f)?; d.f.borrow_mut()[i as usize] = v; }
+            Pl::Field(b, f) => { let b = self.ev(b)?; let b = self.inside(b); let (d, i) = self.field(&b, f)?; d.f.borrow_mut()[i as usize] = v; }
             Pl::Index(b, i) => {
                 let b = self.ev(b)?; let b = self.d(b); let i = self.ev(i)?; let i = self.d(i);
                 match &b { V::A(a) => { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; a[i] = v; } _ => return un("assigning through this index") }
@@ -236,7 +238,7 @@ impl In {
     fn ref_mut(&mut self, p: &Pl) -> R {
         Ok(match p {
             Pl::Local(s) => { let i = self.base + *s as usize; let c = &self.stack[i]; if c.is_obj() || c.is_ptr() { c.clone() } else { V::PStack(i as u32) } }
-            Pl::Field(b, f) => { let b = self.ev(b)?; let b = self.d(b); let (d, i) = self.field(&b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
+            Pl::Field(b, f) => { let b = self.ev(b)?; let b = self.inside(b); let (d, i) = self.field(&b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
             Pl::Index(b, i) => {
                 let b = self.ev(b)?; let b = self.d(b); let i = self.ev(i)?; let i = self.d(i);
                 let V::A(a) = &b else { return self.index(b, i) };
@@ -605,6 +607,7 @@ impl In {
     }
     fn eq(&mut self, a: &V, b: &V) -> R<bool> {
         if let (V::F(x), V::F(y)) = (a, b) { return Ok(x == y); }
+        if let (V::Ext(x), V::S(_) | V::Str(_)) = (a, b) { if let Some(p) = x.find::<std::ffi::OsString>() { return Ok(unsafe { &*p }.as_os_str() == std::ffi::OsStr::new(&*str_of(b).unwrap())); } }
         self.comparable(a, b)?;
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some()) { (a, b) } else { (&oa, &ob) };

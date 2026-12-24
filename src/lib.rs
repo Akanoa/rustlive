@@ -22,5 +22,15 @@ pub fn stamp(f: &Path) -> Option<Stamp> { let m = std::fs::metadata(f).ok()?; So
 pub fn parse(f: &Path) -> Result<Option<syn::File>, String> {
     let src = std::fs::read_to_string(f).unwrap_or_default();
     if src.is_empty() { return Ok(None); } // caught mid-write: the next pass sees the rest
-    syn::parse_file(&src).map(Some).map_err(|e| { let s = e.span().start(); format!("{}:{}:{}: {e}", f.display(), s.line, s.column + 1) })
+    parse_text(f, &src).map(Some)
+}
+pub fn parse_text(f: &Path, src: &str) -> Result<syn::File, String> { syn::parse_file(src).map_err(|e| { let s = e.span().start(); format!("{}:{}:{}: {e}", f.display(), s.line, s.column + 1) }) }
+/// The file without the `#[cfg(test)] mod tests { ... }` at its end, which a
+/// running program has no use for and which is often half of the text.
+pub fn without_tests(src: &str) -> &str {
+    let Some(i) = src.rfind("\n#[cfg(test)]\nmod ") else { return src };
+    let rest = src[i + 1..].trim_end();
+    // Its closing brace is the last line, and the only one that starts a line.
+    let whole = rest.lines().nth(1).map_or(false, |m| m.trim_end().ends_with('{')) && rest.lines().skip(2).filter(|x| x.starts_with('}')).count() == 1 && rest.lines().last() == Some("}");
+    if whole { &src[..i + 1] } else { src }
 }
