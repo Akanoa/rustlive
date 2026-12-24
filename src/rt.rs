@@ -112,7 +112,7 @@ pub fn args(f: impl FnOnce() -> Vec<V>) -> Vec<V> { lending(None, f) }
 /// Turns a result into a value. If it borrows from the arguments, they stay alive with it.
 pub fn tied<X>(a: Option<Rc<Vec<V>>>, x: X, f: impl FnOnce(X) -> V) -> V { lending(a, || f(x)) }
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
-pub fn plain<X: Conv>(v: V) -> Option<X> { X::from_v(look(v.clone())).or_else(|| miss::<X, X>(&v)) }
+pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }
 pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { a.v.borrow().first().map_or(true, f) } else { false } }
 pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v) else { return None }; if d.tid != TUPLE { return None; } let f = d.f.borrow().clone(); f.try_into().ok() }
@@ -161,10 +161,12 @@ pub fn lend_as<X: 'static>(x: &X, vt: &'static Vt, shared: bool) -> V { Ext::len
 
 thread_local!(static MISS: RefCell<String> = const { RefCell::new(String::new()) });
 /// Remembers the innermost value that could not be converted, for the message.
-fn miss<X, Y>(v: &V) -> Option<Y> {
-    MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = format!("{:?}", crate::eval::Dbg(v, &current())); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({} from {s})", std::any::type_name::<X>()); } });
-    None
+fn miss<X, Y>(v: &V) -> Option<Y> { note_miss(v, std::any::type_name::<X>()); None }
+fn note_miss(v: &V, x: &str) {
+    MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = format!("{:?}", crate::eval::Dbg(v, &current())); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({x} from {s})"); } });
 }
+/// The table of a type is made when it is first needed.
+pub fn once(s: &'static OnceLock<Vt>, f: &dyn Fn() -> Vt) -> &'static Vt { s.get_or_init(f) }
 pub fn missed() -> String { MISS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
 /// Moved into compiled code. Rust makes sure that nobody looks at that place again.
 fn gone(v: &V) -> bool { matches!(v, V::Ext(x) if x.addr().is_null()) }
@@ -352,20 +354,24 @@ pub mod probe {
     use std::fmt::Write;
     pub struct P<X>(PhantomData<fn(X) -> X>);
     impl<X> P<X> { pub fn new() -> P<X> { P(PhantomData) } pub fn of(_: &X) -> P<X> { P(PhantomData) } }
-    macro_rules! ask { ($yes:ident $no:ident $m:ident: $ret:ty, [$($b:tt)*] $e:expr) => {
+    // Functions, not closures: each closure would come with a second function that calls it.
+    macro_rules! ask { ($yes:ident $no:ident $m:ident: $ret:ty, [$($b:tt)*] |$($a:ident: $t:ty),*| $($r:ty)?, $e:expr) => {
         pub trait $yes { fn $m(&self) -> Option<$ret>; }
-        impl<X: 'static + $($b)*> $yes for P<X> { fn $m(&self) -> Option<$ret> { Some($e) } }
+        impl<X: 'static + $($b)*> $yes for P<X> { fn $m(&self) -> Option<$ret> { unsafe fn f<X: 'static + $($b)*>($($a: $t),*) $(-> $r)? { $e } Some(f::<X>) } }
         pub trait $no { fn $m(&self) -> Option<$ret> { None } }
         impl<X> $no for &P<X> {}
     } }
-    ask!(CloneY CloneN clone_: unsafe fn(*const ()) -> *mut (), [Clone] |p| unsafe { Box::into_raw(Box::new((*(p as *const X)).clone())) as *mut () });
-    ask!(CopyY CopyN copy_: bool, [Copy] true);
-    ask!(DispY DispN display_: unsafe fn(*const (), &mut String), [std::fmt::Display] |p, s| unsafe { let _ = write!(s, "{}", &*(p as *const X)); });
-    ask!(DbgY DbgN debug_: unsafe fn(*const (), &mut String), [std::fmt::Debug] |p, s| unsafe { let _ = write!(s, "{:?}", &*(p as *const X)); });
-    ask!(EqY EqN eq_: unsafe fn(*const (), *const ()) -> bool, [PartialEq] |a, b| unsafe { *(a as *const X) == *(b as *const X) });
-    ask!(OrdY OrdN cmp_: unsafe fn(*const (), *const ()) -> std::cmp::Ordering, [Ord] |a, b| unsafe { (*(a as *const X)).cmp(&*(b as *const X)) });
-    ask!(SrcY SrcN source_: unsafe fn(*const ()) -> V, [std::error::Error] |p| unsafe { std::error::Error::source(&*(p as *const X)).map_or_else(none, |e| some(dyn_error(e))) });
-    ask!(AsErrY AsErrN as_err_: unsafe fn(*const ()) -> V, [AsRef<dyn std::error::Error>] |p| unsafe { (*(p as *const X)).as_ref().source().map_or_else(none, |e| some(dyn_error(e))) });
+    ask!(CloneY CloneN clone_: unsafe fn(*const ()) -> *mut (), [Clone] |p: *const ()| *mut (), Box::into_raw(Box::new((*(p as *const X)).clone())) as *mut ());
+    ask!(DispY DispN display_: unsafe fn(*const (), &mut String), [std::fmt::Display] |p: *const (), s: &mut String|, { let _ = s.write_fmt(format_args!("{}", &*(p as *const X))); });
+    ask!(DbgY DbgN debug_: unsafe fn(*const (), &mut String), [std::fmt::Debug] |p: *const (), s: &mut String|, { let _ = s.write_fmt(format_args!("{:?}", &*(p as *const X))); });
+    ask!(EqY EqN eq_: unsafe fn(*const (), *const ()) -> bool, [PartialEq] |a: *const (), b: *const ()| bool, *(a as *const X) == *(b as *const X));
+    ask!(OrdY OrdN cmp_: unsafe fn(*const (), *const ()) -> std::cmp::Ordering, [Ord] |a: *const (), b: *const ()| std::cmp::Ordering, (*(a as *const X)).cmp(&*(b as *const X)));
+    ask!(SrcY SrcN source_: unsafe fn(*const ()) -> V, [std::error::Error] |p: *const ()| V, match std::error::Error::source(&*(p as *const X)) { None => none(), Some(e) => some(dyn_error(e)) });
+    ask!(AsErrY AsErrN as_err_: unsafe fn(*const ()) -> V, [AsRef<dyn std::error::Error>] |p: *const ()| V, match (*(p as *const X)).as_ref().source() { None => none(), Some(e) => some(dyn_error(e)) });
+    pub trait CopyY { fn copy_(&self) -> bool; }
+    impl<X: Copy> CopyY for P<X> { fn copy_(&self) -> bool { true } }
+    pub trait CopyN { fn copy_(&self) -> bool { false } }
+    impl<X> CopyN for &P<X> {}
     pub trait DerefY { type To; fn target(&self) -> P<Self::To>; fn step(&self) -> Option<unsafe fn(*const ()) -> *const ()>; }
     impl<X: std::ops::Deref> DerefY for P<X> where X::Target: Sized { type To = X::Target; fn target(&self) -> P<X::Target> { P::new() } fn step(&self) -> Option<unsafe fn(*const ()) -> *const ()> { Some(|p| unsafe { &**(p as *const X) as *const X::Target as *const () }) } }
     pub trait DerefN { fn target(&self) -> P<()> { P::new() } fn step(&self) -> Option<unsafe fn(*const ()) -> *const ()> { None } }
@@ -386,40 +392,40 @@ pub mod probe {
     impl<X> MineN<X> for &P<X> {}
 
     impl<X: 'static> P<X> {
-        pub fn own(&self, x: X, a: Option<Plain<X>>, vt: impl Fn() -> &'static Vt) -> V { match a { Some(a) => (a.to)(x), None => Ext::own(x, vt()) } }
+        pub fn own(&self, x: X, a: Option<Plain<X>>, vt: &dyn Fn() -> &'static Vt) -> V { match a { Some(a) => (a.to)(x), None => Ext::own(x, vt()) } }
         /// A result that borrows: a copy if there can be one.
-        pub fn shared(&self, x: &X, a: Option<Plain<X>>, vt: impl Fn() -> &'static Vt) -> V { if let Some(a) = a { return (a.by)(x); } let b = Ext::lend(x as *const X as *const (), vt(), true); if let V::Ext(e) = &b { if let Some(c) = e.dup() { return c; } } b }
-        pub fn lend(&self, x: &X, a: Option<Plain<X>>, vt: impl Fn() -> &'static Vt, shared: bool) -> V { match a { Some(a) => (a.by)(x), None => Ext::lend(x as *const X as *const (), vt(), shared) } }
+        pub fn shared(&self, x: &X, a: Option<Plain<X>>, vt: &dyn Fn() -> &'static Vt) -> V { if let Some(a) = a { return (a.by)(x); } let b = Ext::lend(x as *const X as *const (), vt(), true); if let V::Ext(e) = &b { if let Some(c) = e.dup() { return c; } } b }
+        pub fn lend(&self, x: &X, a: Option<Plain<X>>, vt: &dyn Fn() -> &'static Vt, shared: bool) -> V { match a { Some(a) => (a.by)(x), None => Ext::lend(x as *const X as *const (), vt(), shared) } }
         pub fn take(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>) -> Option<X> {
             if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { return x.take::<X>(); } if a.is_none() { if let Some(x) = x.copy_out::<X>() { return Some(x); } } }
-            if let Some(a) = a { return (a.from)(look(v.clone())).or_else(|| miss::<X, X>(&v)); }
-            let Some(b) = b else { return miss::<X, X>(&v) };
-            (b.build)(v.clone()).or_else(|| miss::<X, X>(&v))
+            let x = if let Some(a) = a { (a.from)(look(v.clone())) } else if let Some(b) = b { (b.build)(v.clone()) } else { None };
+            if x.is_none() { note_miss(&v, std::any::type_name::<X>()); }
+            x
         }
         pub fn copied(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>) -> Option<X> {
             if let V::Ext(x) = &v { if x.is::<X>() && a.is_none() { x.vt.clone?; return x.take::<X>(); } if a.is_none() { if let Some(x) = x.copy_out::<X>() { return Some(x); } } }
             if let Some(a) = a { return (a.from)(look(v)); }
             (b?.copy)(v)
         }
-        pub fn arg(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>, mutable: bool, vt: impl Fn() -> &'static Vt) -> Option<Arg<X>> {
+        pub fn arg(&self, v: V, a: Option<Plain<X>>, b: Option<Mine<X>>, mutable: bool, vt: &dyn Fn() -> &'static Vt) -> Option<Arg<X>> {
             if let Some(p) = ptr_to::<X>(&v) { return Some(Arg::Ptr(p, v, mutable)); }
-            if let Some(a) = a { return (a.from)(look(v.clone())).map(|x| Arg::Own(Some(x), v, Box::new(move |x| Some((a.to)(x))))); }
+            if let Some(a) = a { let x = (a.from)(look(v.clone()))?; return Some(Arg::Own(Some(x), v, Box::new(move |x| Some((a.to)(x))))); }
             let vt = vt();
-            (b?.build)(v.clone()).map(|x| Arg::Own(Some(x), v, Box::new(move |x| if let V::Ext(x) = Ext::own(x, vt) { x.open() } else { None })))
+            let x = (b?.build)(v.clone())?;
+            Some(Arg::Own(Some(x), v, Box::new(move |x| if let V::Ext(x) = Ext::own(x, vt) { x.open() } else { None })))
         }
         pub fn fits(&self, v: &V, a: Option<Plain<X>>, b: Option<Mine<X>>, by_ref: bool) -> bool {
             if let V::Ext(x) = v { if if by_ref { x.find::<X>().is_some() } else { x.is::<X>() } { return true; } if a.is_none() { return false; } }
             if let Some(a) = a { return (a.ok)(&look(v.clone())); }
-            b.map_or(false, |b| is_type(b.key, v))
+            match b { Some(b) => is_type(b.key, v), None => false }
         }
         #[allow(clippy::too_many_arguments)]
         pub fn table(&self, a: Option<Plain<X>>, b: Option<Mine<X>>, more: Vt, deref: Option<(unsafe fn(*const ()) -> *const (), &'static Vt)>) -> Vt {
             let mut t = Vt { deref, ..more };
-            if let Some(a) = a.filter(|a| a.prim) { t.prim = Some(Box::new(move |p| (a.by)(unsafe { &*(p as *const X) }))); }
-            if let Some(a) = a.filter(|a| !a.prim) { // text
+            if let Some(a) = a { if a.prim { t.prim = Some(Box::new(move |p| (a.by)(unsafe { &*(p as *const X) }))); } else { // text
                 t.open = Some(Box::new(move |p| (a.by)(unsafe { &*(p as *const X) })));
                 t.store = Some(Box::new(move |p, v| { let x = unsafe { &mut *(p as *mut X) }; let gone = vacant(x); if !gone && same(&(a.by)(x), v) { return Some(false); } let n = (a.from)(v.clone())?; set(x, n, gone, false); Some(true) }));
-            }
+            } }
             if let Some(b) = b { t.key = b.key; t.open = Some(Box::new(move |p| (b.view)(unsafe { &*(p as *const X) }))); t.store = Some(Box::new(move |p, v| (b.store)(unsafe { &mut *(p as *mut X) }, v))); }
             t.assign = Some(Box::new(move |p, v| { match P::<X>::new().take(v, a, b) { Some(x) => { let p = unsafe { &mut *(p as *mut X) }; let gone = vacant(p); set(p, x, gone, false); true } None => false } }));
             t
@@ -431,35 +437,36 @@ macro_rules! vt { ($p:expr) => {{
     use $crate::rt::probe::*;
     static S: ::std::sync::OnceLock<$crate::value::Vt> = ::std::sync::OnceLock::new();
     let p0 = &$p; let p1 = &p0.target(); let p2 = &p1.target(); let p3 = &p2.target();
-    macro_rules! one { ($q:expr, $d:expr) => {{ let q = $q; let mut t = $crate::rt::vt_of(q, q.clone_(), q.display_(), q.debug_(), q.eq_(), q.cmp_(), q.source_().or(q.as_err_())); t.copy = q.copy_().is_some(); q.table(q.plain_(), q.mine_(), t, $d) }} }
+    macro_rules! one { ($q:expr, $d:expr) => {{ let q = $q; let mut t = $crate::rt::vt_of(q, q.clone_(), q.display_(), q.debug_(), q.eq_(), q.cmp_(), match q.source_() { None => q.as_err_(), s => s }); t.copy = q.copy_(); q.table(q.plain_(), q.mine_(), t, $d) }} }
     macro_rules! leak { ($e:expr) => { &*::std::boxed::Box::leak(::std::boxed::Box::new($e)) } }
-    S.get_or_init(|| one!(p0, p0.step().map(|f| (f, leak!(one!(p1, p1.step().map(|f| (f, leak!(one!(p2, p2.step().map(|f| (f, leak!(one!(p3, None))))))))))))))
+    macro_rules! next { ($q:expr, $e:expr) => { match $q.step() { Some(f) => Some((f, leak!($e))), None => None } } }
+    $crate::rt::once(&S, &|| one!(p0, next!(p0, one!(p1, next!(p1, one!(p2, next!(p2, one!(p3, None))))))))
 }} }
 /// The same for a type we look into without its help.
 #[macro_export]
 macro_rules! shape { ($t:ty; $open:expr, $store:expr) => {{
     use $crate::rt::probe::*;
     static S: ::std::sync::OnceLock<$crate::value::Vt> = ::std::sync::OnceLock::new();
-    S.get_or_init(|| { let q = &P::<$t>::new(); let mut t = $crate::rt::vt_of(q, q.clone_(), q.display_(), q.debug_(), q.eq_(), q.cmp_(), None); t.copy = q.copy_().is_some(); $crate::rt::shaped::<$t>(t, $open, $store) })
+    $crate::rt::once(&S, &|| { let q = &P::<$t>::new(); let mut t = $crate::rt::vt_of(q, q.clone_(), q.display_(), q.debug_(), q.eq_(), q.cmp_(), None); t.copy = q.copy_(); $crate::rt::shaped::<$t>(t, $open, $store) })
 }} }
 pub fn vt_of<X: 'static>(_: &probe::P<X>, clone: Option<unsafe fn(*const ()) -> *mut ()>, display: Option<unsafe fn(*const (), &mut String)>, debug: Option<unsafe fn(*const (), &mut String)>, eq: Option<unsafe fn(*const (), *const ()) -> bool>, cmp: Option<unsafe fn(*const (), *const ()) -> std::cmp::Ordering>, source: Option<unsafe fn(*const ()) -> V>) -> Vt {
     Vt { clone, display, debug, eq, cmp, source, ..blank::<X>() }
 }
 /// Hand a value to the interpreter: plain values as they are, the rest by address.
 #[macro_export]
-macro_rules! own { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(&x); p.own(x, p.plain_(), || $crate::vt!(*p)) }} }
+macro_rules! own { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(&x); p.own(x, p.plain_(), &|| $crate::vt!(*p)) }} }
 /// The same for a guard or smart pointer, saying how to look into what it holds.
 #[macro_export]
 macro_rules! own_as { ($x:expr, $inner:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(&x);
     static S: ::std::sync::OnceLock<$crate::value::Vt> = ::std::sync::OnceLock::new();
-    let vt = S.get_or_init(|| { let mut t = $crate::rt::vt_of(p, p.clone_(), p.display_(), p.debug_(), p.eq_(), p.cmp_(), None); t.deref = p.step().map(|f| (f, $inner)); t });
-    p.own(x, None, || vt)
+    let vt = $crate::rt::once(&S, &|| { let mut t = $crate::rt::vt_of(p, p.clone_(), p.display_(), p.debug_(), p.eq_(), p.cmp_(), None); t.deref = match p.step() { Some(f) => Some((f, $inner)), None => None }; t });
+    p.own(x, None, &|| vt)
 }} }
 #[macro_export]
-macro_rules! shared { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); p.shared(x, p.plain_(), || $crate::vt!(*p)) }} }
+macro_rules! shared { ($x:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); p.shared(x, p.plain_(), &|| $crate::vt!(*p)) }} }
 /// A field, or an element, of something the interpreter is looking into.
 #[macro_export]
-macro_rules! lend { ($x:expr, $s:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); p.lend(x, p.plain_(), || $crate::vt!(*p), $s) }} }
+macro_rules! lend { ($x:expr, $s:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); p.lend(x, p.plain_(), &|| $crate::vt!(*p), $s) }} }
 /// A `&T` or `&mut T` argument, valid while the interpreted function runs.
 #[macro_export]
 macro_rules! lent { ($x:expr, $s:expr) => {{ use $crate::rt::probe::*; let x = $x; let p = &P::of(x); $crate::value::Ext::lend(x as *const _ as *const (), $crate::vt!(*p), $s) }} }
@@ -468,7 +475,7 @@ macro_rules! take { ($t:ty; $v:expr) => {{ use $crate::rt::probe::*; let p = &P:
 #[macro_export]
 macro_rules! copied { ($t:ty; $v:expr) => {{ use $crate::rt::probe::*; let p = &P::<$t>::new(); p.copied($v, p.plain_(), p.mine_()) }} }
 #[macro_export]
-macro_rules! arg { ($t:ty; $v:expr) => { $crate::arg!($t; $v, false) }; ($t:ty; $v:expr, $m:expr) => {{ use $crate::rt::probe::*; let p = &P::<$t>::new(); p.arg($v, p.plain_(), p.mine_(), $m, || $crate::vt!(*p)) }} }
+macro_rules! arg { ($t:ty; $v:expr) => { $crate::arg!($t; $v, false) }; ($t:ty; $v:expr, $m:expr) => {{ use $crate::rt::probe::*; let p = &P::<$t>::new(); p.arg($v, p.plain_(), p.mine_(), $m, &|| $crate::vt!(*p)) }} }
 #[macro_export]
 macro_rules! fits { ($t:ty; $v:expr, $r:expr) => {{ use $crate::rt::probe::*; let p = &P::<$t>::new(); p.fits($v, p.plain_(), p.mine_(), $r) }} }
 
@@ -536,6 +543,8 @@ fn reg() -> Rc<Reg> {
 #[used]
 pub static __rustlive_anchor: u8 = 1;
 static PATCHES: std::sync::Mutex<Vec<fn(&mut Reg)>> = std::sync::Mutex::new(vec![]);
+/// The state of the source, as in `GEN`, that rustc did not compile.
+static BROKEN: AtomicU64 = AtomicU64::new(u64::MAX);
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Asks `rustlive hybrid <dir> run`, which is waiting for this, for the compiled
 /// code that the current source needs. `had` is how many patches the caller knows.
@@ -543,6 +552,8 @@ fn patch(what: &str, had: usize) -> bool {
     // What did not work, so that every thread does not try it again.
     static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
     let Some(dir) = std::env::var_os("LIVE_PATCH").map(PathBuf::from) else { return false };
+    // A new version is on its way, and will have it.
+    if dir.join("busy").exists() { return false; }
     let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have asked for the same while we waited.
     let n = COUNT.load(Acquire);
@@ -562,7 +573,11 @@ fn patch(what: &str, had: usize) -> bool {
     };
     match r.strip_prefix("ok ").ok_or_else(|| r.clone()).and_then(|f| load(Path::new(f))) {
         Ok(f) => { PATCHES.lock().unwrap().push(f); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
-        Err(e) => { say(format!("not possible while running: {e}")); *one = this; false }
+        Err(e) => {
+            if e.starts_with(crate::gen::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else { say(format!("not possible while running: {e}")); }
+            *one = this;
+            false
+        }
     }
 }
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -590,7 +605,7 @@ pub fn init(s: Setup) {
     // Edits made since the build count too, even if the app was not running. A short
     // program may be over soon, so look before anything runs. Times and sizes are
     // enough for files that nobody touched.
-    let (src, base) = (PathBuf::from(s.src), PathBuf::from(s.base));
+    let (src, base) = (PathBuf::from(s.src), base());
     let l = list(&src);
     let mut seen: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
     let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
@@ -607,7 +622,7 @@ pub fn init(s: Setup) {
 fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).collect() }
 fn start() -> Live {
     let s = SETUP.get().unwrap();
-    let (base, reg) = (PathBuf::from(s.base), reg());
+    let (base, reg) = (base(), reg());
     let mut p = Prog::new();
     p.provided = provided(&reg);
     let mut text = HashMap::new();
@@ -622,6 +637,7 @@ fn start() -> Live {
     }
     for (m, x) in l { p.load(&m, x); }
     p.finish(); p.stale.clear();
+    p.known = p.types.iter().filter_map(|t| Some((t.key.clone(), t.src.clone()?))).collect();
     for (k, f) in &reg.fns { if let Some(i) = p.fnames.get(*k) { p.fns[*i as usize].native.set(Some(*f)); } }
     for f in &mut p.fns { f.built = Some((f.sig.clone(), f.body.clone())); }
     if std::env::var("LIVE").map_or(false, |v| v == "all") {
@@ -679,6 +695,8 @@ fn sync(l: &mut Live) {
         rebuild(&why.join("; "));
     }
 }
+/// The source as it was built.
+fn base() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(SETUP.get().unwrap().base), PathBuf::from) }
 /// The program as of now.
 pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = l.get_or_insert_with(start); sync(l); l.prog.clone() } Err(_) => panic!("rustlive is still loading") }) }
 /// Asked by every compiled function on entry. Costs one atomic load until something is edited.
@@ -709,7 +727,9 @@ impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.set(self.0)); } }
 #[derive(Default)]
 struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<String> }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
-fn rebuild(why: &str) { say(format!("needs a rebuild: {why}")); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
+fn rebuild(why: &str) {
+    if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say("keeping the previous version".into()); }
+    say(format!("needs a rebuild: {why}")); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
 fn finish(key: &str, r: R) -> V {
     match r {
         Ok(v) => v,

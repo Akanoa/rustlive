@@ -59,6 +59,8 @@ pub struct Prog {
     imp: Option<Rc<(Type, Option<Path>, Generics)>>,
     /// Types whose definition changed since the build.
     pub stale: Vec<String>,
+    /// The types that compiled code knows, as they were when it was built.
+    pub known: HashMap<String, Item>,
     pub dirs: HashMap<String, std::path::PathBuf>,
     pub froms: HashMap<String, Vec<(String, u32)>>,
     pub globals: Vec<Global>,
@@ -397,7 +399,7 @@ impl Prog {
     fn ty(&mut self, module: &str, name: String, variants: Vec<Variant>, is_enum: bool, copy: bool, default_var: usize, src: Item) {
         let id = self.type_id(module, &name) as usize;
         if self.types[id].src.as_ref() == Some(&src) { return; }
-        if self.types[id].src.is_some() { self.changed.push(format!("type {name}")); self.stale.push(name.clone()); }
+        if self.types[id].src.is_some() { self.changed.push(format!("type {name}")); if self.known.get(&self.types[id].key).map_or(false, |k| *k != src) { self.stale.push(name.clone()); } }
         self.relower = true;
         let traits = std::mem::take(&mut self.types[id].traits);
         let key = self.types[id].key.clone();
