@@ -26,6 +26,11 @@ into compiled code and trusts that your code would pass the borrow checker.
    entry of each function: "edited since the build?"
 3. rustc compiles the result, and the wrappers it rejects are dropped.
 
+Interpreted code works on your values where they are in memory, not on copies. It
+can look into a type that cannot be cloned or rebuilt, and change it through
+`&mut self`. What it changed is written back before compiled code looks again.
+Locks and other values end when they would in Rust.
+
 Nothing is specific to a framework, with one exception: sqlx's `query!` macros
 build types that have no name, so `adapters/sqlx_postgres.rs` does their job at
 run time. It is copied into apps that use them with Postgres.
@@ -43,41 +48,59 @@ lines, with no code written for it:
 
 | | rustlive | cargo |
 |---|---|---|
-| Edit a handler, get the new HTTP response | 4.0 ms | 3.2 s (build + restart) |
-| Edit an SQL query, get the new HTTP response | 5.1 ms | not measured |
-| Edit that needs a call never compiled before | 17 s | not measured |
+| Edit a handler, get the new HTTP response | 4.2 ms | 3.2 s (build + restart) |
+| Edit an SQL query, get the new HTTP response | 4.8 ms | not measured |
+| Edit that needs a call never compiled before | 22 s | not measured |
+| First setup, once per project | 32 s, plus a build | |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
 | 36 HTTP requests compared with plain cargo | 36 identical | |
 
-73 of its 83 functions can be edited live.
+75 of its 83 functions can be edited live.
 
 ### just
 
-`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. All 506 unit
-tests pass with nothing edited. 185 of its 538 functions have an entry check.
-Interpreting each of those 185 alone, and running all 506 tests each time:
+`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 447 of its 542
+functions can be edited live. Most of the others are generic functions (33) and
+methods of generic types (49).
+
+| | rustlive | cargo |
+|---|---|---|
+| Start it, nothing edited | 8 ms | 5 ms |
+| Start it with an edited function | 99 ms | |
+| First setup, once per project | 2 min, plus a build | |
+| Its 506 unit tests, nothing edited | 506 pass | 506 pass |
+| Its 924 integration tests, nothing edited | 922 pass | 922 pass |
+
+The two integration tests that fail do so with plain cargo as well, on the
+machine this was measured on.
+
+With everything interpreted at once except 11 functions, the results are the
+same: 506 and 922 pass. Those 11 use something that is not supported, and say so.
+
+Interpreting each of the 447 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
-| 88 | reached by the tests, and all 506 pass |
-| 42 | not reached by any test, so not known |
-| 33 | refused before running: "needs a rebuild" |
-| 22 | stop while running, with an error that says why |
-
-So on a project like this one, expect to rebuild often.
+| 254 | reached by these tests, and all 506 pass |
+| 160 | not reached by these tests |
+| 31 | refused before running: "needs a rebuild" |
+| 2 | stop while running, with an error that says why |
 
 ## Limits
 
 - No type checking and no borrow checking. Run `cargo check` next to it.
 - These need a rebuild: new functions, changed signatures or types, new calls
-  into other crates, `main`, `&mut self` methods, generic functions called from
-  compiled code, functions that return iterators or trait objects.
+  into other crates, `main`, generic functions called from compiled code, methods
+  of generic types, functions that return iterators or trait objects.
 - Not supported in an edited function: closures handed to other threads,
   creating an `Rc` or `RefCell`, user macros, `select!`, `join!`, `&mut` slices,
-  128-bit integers, `query!` columns with a type override.
+  128-bit integers, fields of other crates' types, `query!` columns with a type
+  override.
 - Some of this only shows when the code runs. That call then panics, and the
   function goes back to its compiled version until the rebuild.
+- Where Rust would pick a method or a value by its type and rustlive cannot tell
+  which one is meant, it refuses.
 - An integer literal gets its type when it meets a typed value, so overflow on
   one that never does is checked as 64-bit, not `i32`.
 - `#[tracing::instrument]` works; `tracing::info!` and friends are ignored inside
@@ -92,7 +115,8 @@ So on a project like this one, expect to rebuild often.
 
     ./target/release/rustlive run demo/misc.rs
     ./target/release/rustlive watch-test demo/calc/src     # edit demo/calc/src/main.rs
-    ./check.sh                                             # compare output with rustc
+    ./check.sh                                             # compare output with rustc, and
+                                                           # run demo/tricky both ways
 
 ## Debugging
 
