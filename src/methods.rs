@@ -1,0 +1,291 @@
+impl In {
+    #[inline(never)]
+    fn method(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
+        // User-defined methods first: inline cache keyed on the receiver's type.
+        let r0 = if r.is_ptr() { self.d(r.clone()) } else { r.clone() };
+        if let V::D(d) = &r0 {
+            let (k, f) = cache.get();
+            let f = if k == d.tid { f } else { let f = self.p.method(&self.p.types[d.tid as usize].key, name).unwrap_or(u32::MAX); cache.set((d.tid, f)); f };
+            if f != u32::MAX {
+                let nb = self.stack.len();
+                self.stack.push(r0);
+                for x in an { let v = self.ev(x)?; self.stack.push(v); }
+                return self.enter(f, nb);
+            }
+        }
+        // `Vec` fast paths, no argument vector.
+        if let V::A(v) = &r0 {
+            match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; v.v.borrow_mut().push(x); return Ok(V::Unit); } _ => {} }
+        }
+        let mut a = self.args(an)?;
+        if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
+        if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
+            let t = self.type_name(&r0);
+            if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, r); return self.call(f, a); }
+        }
+        if let V::Ext(_) = &r0 { let h2 = self.host.clone(); return h2.method(self, &r0, name, &mut a, h).unwrap_or_else(|| un(format!("method `{name}` on compiled value"))); }
+        if &**name == "try_into" {
+            let from = self.type_name(&r0);
+            let want = h.map(|h| quote::quote!(#h).to_string().replace(' ', ""));
+            if let Some(l) = self.p.tryfroms.get(&from) { if let Some(f) = l.iter().find(|x| Some(&x.0) == want.as_ref()).or(l.first()).map(|x| x.1) { return self.call(f, vec![r0]); } }
+        }
+        match m {
+            M::clone | M::to_owned if !matches!(r0, V::Str(_)) => return Ok(r0.deep()),
+            M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
+            M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
+            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
+            M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
+            M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
+            M::cmp | M::partial_cmp | M::total_cmp => { let b = self.d(a.remove(0)); let o = ord(self.cmp(&r0, &b)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
+            _ => {}
+        }
+        let res = match &r0 {
+            V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
+            V::F(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.float(*x, m, &a)? }
+            V::Bool(b) => match m { M::then => Some(if *b { some(self.call_v(&a[0], vec![])?) } else { none() }), M::then_some => Some(if *b { some(a.remove(0)) } else { none() }), _ => None },
+            V::Char(c) => self.chr(*c, m, &a)?,
+            V::Str(_) | V::S(_) => self.string(&r0, m, &mut a, h)?,
+            V::A(v) => self.array(v, m, &mut a, h)?,
+            V::M(v) => self.mapm(v, m, &mut a)?,
+            V::D(d) if d.tid == OPTION || d.tid == RESULT => self.optm(&r0, d, m, &mut a, h)?,
+            V::D(d) if d.tid == ENTRY => {
+                let (V::M(mp), key) = (d.f.borrow()[0].clone(), d.f.borrow()[1].clone()) else { return un("entry") };
+                let has = mp.m.borrow().contains_key(&K(key.clone()));
+                if m == M::and_modify { if has { let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone(); let p = if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) }; self.call_v(&a[0], vec![p])?; } return Ok(r0.clone()); }
+                if !has { let v = match m { M::or_insert => a.remove(0), M::or_insert_with => self.call_v(&a[0], vec![])?, _ => return un(format!("entry().{name}()")) }; mp.m.borrow_mut().insert(K(key.clone()), v); }
+                let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone();
+                Some(if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) })
+            }
+            V::D(d) if d.tid == ORDERING => { let o = self.ordering(&r0)?; Some(match m { M::reverse => ord(o.reverse()), M::then => if o.is_eq() { a.remove(0) } else { r0.clone() }, M::then_with => if o.is_eq() { self.call_v(&a[0], vec![])? } else { r0.clone() }, M::is_eq => V::Bool(o.is_eq()), M::is_lt => V::Bool(o.is_lt()), M::is_gt => V::Bool(o.is_gt()), M::is_le => V::Bool(o.is_le()), M::is_ge => V::Bool(o.is_ge()), _ => { let _ = d; return un(format!("Ordering::{name}")) } }) }
+            V::It(i) => match m {
+                M::next => { let mut c = It::Dyn(r0.clone()); Some(opt(self.next(&mut c)?)) }
+                M::peek | M::next_if => {
+                    let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new()));
+                    let r = if let It::Peek(inner, p) = &mut c { if p.is_none() { *p = Some(self.next(inner)?); } p.clone().unwrap() } else { None };
+                    let r = if m == M::next_if { match r { Some(x) if self.test(&a[0], x.clone())? => { if let It::Peek(_, p) = &mut c { *p = None; } Some(x) } _ => None } } else { r };
+                    *i.borrow_mut() = c;
+                    Some(opt(r))
+                }
+                _ => { let i = i.clone(); drop(r); let v = r0; let own = self.to_it({ let x = v; x }, false)?; drop(i); return self.finish_iter(own, m, &mut a, h, name); }
+            },
+            V::Range(rg) if m == M::contains => { let x = self.d(a.remove(0)); let lo = matches!(rg.0, V::Unit) || self.cmp(&rg.0, &x)?.is_le(); let hi = matches!(rg.1, V::Unit) || { let o = self.cmp(&x, &rg.1)?; o.is_lt() || rg.2 && o.is_eq() }; Some(V::Bool(lo && hi)) }
+            V::Range(rg) if m == M::len => { let (V::Int(a, _), V::Int(b, _)) = (&rg.0, &rg.1) else { return un("len") }; Some(us((b - a + rg.2 as i64).max(0) as usize)) }
+            _ => None,
+        };
+        if let Some(v) = res { return Ok(v); }
+        let host = self.host.clone();
+        if let Some(r) = host.method(self, &r0, name, &mut a, h) { return r; }
+        if matches!(r0, V::Range(_) | V::D(_)) { let i = self.to_it(r0.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
+        un(format!("method `{}::{name}`", self.type_name(&r0)))
+    }
+    fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }
+
+    fn int(&mut self, x: i64, t: T, m: M, a: &[V]) -> R<Option<V>> {
+        let w = t.wide(x);
+        let (y, yt) = match a.first() { Some(V::Int(y, u)) => (u.wide(*y), *u), _ => (0, t) };
+        let t = if t == T::Lit { yt } else { t };
+        let mk = |v: i128| V::Int(v as i64, t);
+        let chk = |v: Option<i128>| opt(v.filter(|v| t.fits(*v)).map(|v| V::Int(v as i64, t)));
+        let sat = |v: i128| V::Int(v.clamp(t.min(), t.max()) as i64, t);
+        Ok(Some(match m {
+            M::abs => mk(w.abs()), M::signum => mk(w.signum()), M::min => mk(w.min(y)), M::max => mk(w.max(y)), M::abs_diff => V::Int((w - y).abs() as i64, t),
+            M::clamp => { let V::Int(z, u) = a[1] else { return un("clamp") }; mk(w.clamp(y, u.wide(z))) }
+            M::pow => { let mut r: i128 = 1; for _ in 0..y { r = match r.checked_mul(w) { Some(r) if t.fits(r) => r, _ => return overflow(Op::Mul) }; } mk(r) }
+            M::wrapping_add => V::Int(t.wrap(w + y), t), M::wrapping_sub => V::Int(t.wrap(w - y), t), M::wrapping_mul => V::Int(t.wrap(w.wrapping_mul(y)), t), M::wrapping_neg => V::Int(t.wrap(-w), t),
+            M::checked_add => chk(Some(w + y)), M::checked_sub => chk(Some(w - y)), M::checked_mul => chk(w.checked_mul(y)), M::checked_div => chk(w.checked_div(y)),
+            M::saturating_add => sat(w + y), M::saturating_sub => sat(w - y), M::saturating_mul => sat(w.saturating_mul(y)),
+            M::rem_euclid => if y == 0 { return overflow(Op::Rem) } else { mk(w.rem_euclid(y)) }, M::div_euclid => if y == 0 { return overflow(Op::Div) } else { mk(w.div_euclid(y)) },
+            M::count_ones => V::Int((w & t.max().max(0) | if w < 0 { 0 } else { w }).count_ones() as i64, T::U32),
+            M::leading_zeros => V::Int(((w as u128) << (128 - t.bits())).leading_zeros().min(t.bits()) as i64, T::U32), M::trailing_zeros => V::Int((w.trailing_zeros().min(t.bits())) as i64, T::U32),
+            M::is_power_of_two => V::Bool(w > 0 && w & (w - 1) == 0),
+            M::rotate_left | M::rotate_right => { let b = t.bits(); let k = if m == M::rotate_left { y as u32 % b } else { (b - y as u32 % b) % b }; let mask = if b == 64 { u64::MAX } else { (1 << b) - 1 }; let u = x as u64 & mask; let r = if k == 0 { u } else { (u << k | u >> (b - k)) & mask }; V::Int(t.wrap(r as i128), t) }
+            _ if t == T::U8 => return Ok(self.chr(x as u8 as char, m, a)?.map(|v| if let V::Char(c) = v { V::Int(c as i64, T::U8) } else { v })),
+            _ => return Ok(None),
+        }))
+    }
+    fn float(&mut self, x: f64, m: M, a: &[V]) -> R<Option<V>> {
+        let y = match a.first() { Some(V::F(y)) => *y, Some(V::Int(y, _)) => *y as f64, _ => 0.0 };
+        Ok(Some(V::F(match m {
+            M::sqrt => x.sqrt(), M::abs => x.abs(), M::floor => x.floor(), M::ceil => x.ceil(), M::round => x.round(), M::trunc => x.trunc(), M::fract => x.fract(), M::sin => x.sin(), M::cos => x.cos(), M::tan => x.tan(), M::atan2 => x.atan2(y), M::exp => x.exp(), M::ln => x.ln(), M::log10 => x.log10(), M::log2 => x.log2(),
+            M::powi => x.powi(y as i32), M::powf => x.powf(y), M::min => x.min(y), M::max => x.max(y), M::signum => x.signum(), M::to_radians => x.to_radians(), M::hypot => x.hypot(y),
+            M::clamp => { let V::F(z) = a[1] else { return un("clamp") }; x.clamp(y, z) }
+            M::mul_add => { let V::F(z) = a[1] else { return un("mul_add") }; x.mul_add(y, z) }
+            M::is_nan => return Ok(Some(V::Bool(x.is_nan()))), M::is_finite => return Ok(Some(V::Bool(x.is_finite()))),
+            M::elapsed => crate::t0().elapsed().as_secs_f64() - x, M::as_secs_f64 => x, M::as_millis => return Ok(Some(V::Int((x * 1e3) as i64, T::U64))), M::as_micros => return Ok(Some(V::Int((x * 1e6) as i64, T::U64))),
+            _ => return Ok(None),
+        })))
+    }
+    fn chr(&mut self, c: char, m: M, a: &[V]) -> R<Option<V>> {
+        let r = match a.first() { Some(V::Int(r, _)) => *r as u32, _ => 10 };
+        Ok(Some(match m {
+            M::to_digit => opt(c.to_digit(r).map(|d| V::Int(d as i64, T::U32))),
+            M::to_ascii_uppercase => V::Char(c.to_ascii_uppercase()), M::to_ascii_lowercase => V::Char(c.to_ascii_lowercase()),
+            M::to_uppercase => it(It::Own(c.to_uppercase().map(V::Char).collect())), M::to_lowercase => it(It::Own(c.to_lowercase().map(V::Char).collect())), M::len_utf8 => us(c.len_utf8()),
+            _ => V::Bool(match m {
+                M::is_digit => c.is_digit(r), M::is_ascii_digit => c.is_ascii_digit(), M::is_alphabetic => c.is_alphabetic(), M::is_ascii_alphabetic => c.is_ascii_alphabetic(), M::is_alphanumeric => c.is_alphanumeric(), M::is_ascii_alphanumeric => c.is_ascii_alphanumeric(), M::is_numeric => c.is_numeric(),
+                M::is_whitespace => c.is_whitespace(), M::is_ascii_whitespace => c.is_ascii_whitespace(), M::is_uppercase => c.is_uppercase(), M::is_lowercase => c.is_lowercase(), M::is_ascii_uppercase => c.is_ascii_uppercase(), M::is_ascii_lowercase => c.is_ascii_lowercase(), M::is_ascii_punctuation => c.is_ascii_punctuation(),
+                _ => return Ok(None),
+            }),
+        }))
+    }
+    /// Does char `c` match a pattern argument (char, closure, slice of chars)?
+    fn cpat(&mut self, p: &V, c: char) -> R<bool> { match p { V::Char(d) => Ok(c == *d), V::A(a) => Ok(a.v.borrow().iter().any(|x| matches!(x, V::Char(d) if *d == c))), V::Clo(_) | V::FnP(_) => self.test(p, V::Char(c)), _ => un("this string pattern") } }
+    /// Byte ranges where pattern `p` matches in `s`.
+    fn matches(&mut self, s: &str, p: &V) -> R<Vec<(usize, usize)>> {
+        if let Some(q) = str_of(p) { return Ok(s.match_indices(&*q).map(|(i, t)| (i, i + t.len())).collect()); }
+        let mut v = vec![]; for (i, c) in s.char_indices() { if self.cpat(p, c)? { v.push((i, i + c.len_utf8())); } } Ok(v)
+    }
+    fn string(&mut self, r: &V, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
+        if let V::S(b) = r {
+            match m {
+                M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.borrow_mut().push(c); return Ok(Some(V::Unit)); }
+                M::push_str | M::write_str => { let t = str_of(&self.d(a.remove(0))).unwrap(); b.borrow_mut().push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
+                M::pop => return Ok(Some(opt(b.borrow_mut().pop().map(V::Char)))),
+                M::clear => { b.borrow_mut().clear(); return Ok(Some(V::Unit)); }
+                M::len => return Ok(Some(us(b.borrow().len()))),
+                M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
+                M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
+                M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.borrow_mut().truncate(i as usize); return Ok(Some(V::Unit)); }
+                M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.borrow_mut().push(c), x => b.borrow_mut().push_str(&str_of(&x).unwrap()) } } return Ok(Some(V::Unit)); }
+                _ => {}
+            }
+        }
+        for v in a.iter_mut() { if v.is_ptr() { *v = self.d(v.clone()); } }
+        let s = str_of(r).unwrap();
+        let strs = |v: Vec<&str>| it(It::Own(v.into_iter().map(sstr).collect()));
+        Ok(Some(match m {
+            M::len => us(s.len()), M::is_empty => V::Bool(s.is_empty()), M::as_str => V::Str(s), M::into_iter => return Ok(None),
+            M::chars => it(It::Chars(s, 0)), M::bytes => it(It::Own(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect())), M::as_bytes => arr(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect()),
+            M::char_indices => it(It::Own(s.char_indices().map(|(i, c)| tuple(vec![us(i), V::Char(c)])).collect())),
+            M::trim => sstr(s.trim()), M::trim_start => sstr(s.trim_start()), M::trim_end => sstr(s.trim_end()),
+            M::trim_matches | M::trim_start_matches | M::trim_end_matches => {
+                let (mut i, mut j) = (0, s.len());
+                if let Some(q) = str_of(&a[0]) { if !q.is_empty() { if m != M::trim_end_matches { while s[i..j].starts_with(&*q) { i += q.len(); } } if m != M::trim_start_matches { while s[i..j].ends_with(&*q) { j -= q.len(); } } } }
+                else { if m != M::trim_end_matches { while let Some(c) = s[i..j].chars().next() { if self.cpat(&a[0], c)? { i += c.len_utf8() } else { break } } } if m != M::trim_start_matches { while let Some(c) = s[i..j].chars().next_back() { if self.cpat(&a[0], c)? { j -= c.len_utf8() } else { break } } } }
+                sstr(&s[i..j])
+            }
+            M::split => { let ms = self.matches(&s, &a[0])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
+            M::splitn => { let V::Int(n, _) = a[0] else { return un("splitn") }; let ms = self.matches(&s, &a[1])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms.into_iter().take(n as usize - 1) { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
+            M::split_whitespace => strs(s.split_whitespace().collect()), M::lines => strs(s.lines().collect()),
+            M::contains => V::Bool(!self.matches(&s, &a[0])?.is_empty()),
+            M::find => opt(self.matches(&s, &a[0])?.first().map(|x| us(x.0))), M::rfind => opt(self.matches(&s, &a[0])?.last().map(|x| us(x.0))),
+            M::starts_with => V::Bool(match str_of(&a[0]) { Some(q) => s.starts_with(&*q), None => match s.chars().next() { Some(c) => self.cpat(&a[0], c)?, None => false } }),
+            M::ends_with => V::Bool(match str_of(&a[0]) { Some(q) => s.ends_with(&*q), None => match s.chars().next_back() { Some(c) => self.cpat(&a[0], c)?, None => false } }),
+            M::strip_prefix => match str_of(&a[0]) { Some(q) => opt(s.strip_prefix(&*q).map(sstr)), None => match s.chars().next() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[c.len_utf8()..])), _ => none() } },
+            M::strip_suffix => match str_of(&a[0]) { Some(q) => opt(s.strip_suffix(&*q).map(sstr)), None => match s.chars().next_back() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[..s.len() - c.len_utf8()])), _ => none() } },
+            M::split_once => opt(self.matches(&s, &a[0])?.first().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))), M::rsplit_once => opt(self.matches(&s, &a[0])?.last().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))),
+            M::replace => { let ms = self.matches(&s, &a[0])?; let q = str_of(&a[1]).unwrap(); let mut o = String::new(); let mut p = 0; for (x, y) in ms { o += &s[p..x]; o += &q; p = y; } o += &s[p..]; string(o) }
+            M::to_uppercase => string(s.to_uppercase()), M::to_lowercase => string(s.to_lowercase()), M::to_ascii_uppercase => string(s.to_ascii_uppercase()), M::to_ascii_lowercase => string(s.to_ascii_lowercase()),
+            M::repeat => { let V::Int(n, _) = a[0] else { return un("repeat") }; string(s.repeat(n as usize)) }
+            M::eq_ignore_ascii_case => V::Bool(s.eq_ignore_ascii_case(&str_of(&a[0]).unwrap())),
+            M::get => { let V::Range(r) = &a[0] else { return un("get") }; opt(self.bounds(r, s.len()).ok().and_then(|(x, y)| s.get(x..y)).map(sstr)) }
+            M::parse => {
+                let t = h.map(|h| if ty_name(h) == "Result" { generic(h, 0).map(ty_name).unwrap_or_default() } else { ty_name(h) }).unwrap_or_default();
+                let kind = match t.as_str() { "f64" | "f32" => "ParseFloatError", "bool" => "ParseBoolError", "char" => "ParseCharError", _ => "ParseIntError" };
+                let e = |m: String| err(error(m, kind, V::Unit));
+                if let Some(t) = T::parse(&t) {
+                    if s.is_empty() { return Ok(Some(e("cannot parse integer from empty string".into()))); }
+                    match s.parse::<i128>() { Ok(x) if t.fits(x) => ok(V::Int(x as i64, t)), Ok(x) if x > 0 => e("number too large to fit in target type".into()), Ok(_) if t.signed() => e("number too small to fit in target type".into()), _ => e("invalid digit found in string".into()) }
+                } else { match t.as_str() {
+                    "f64" | "f32" => match s.parse::<f64>() { Ok(x) => ok(V::F(x)), Err(x) => e(x.to_string()) },
+                    "bool" => match s.parse::<bool>() { Ok(x) => ok(V::Bool(x)), Err(x) => e(x.to_string()) }, "char" => match s.parse::<char>() { Ok(x) => ok(V::Char(x)), Err(x) => e(x.to_string()) }, "String" => ok(string(&*s)),
+                    _ => match self.p.method(&t, "from_str") { Some(f) => self.call(f, vec![V::Str(s)])?, None => return un(format!("parse::<{t}>()")) },
+                } }
+            }
+            _ => return Ok(None),
+        }))
+    }
+    fn elem(&self, a: &Rc<Arr>, i: usize, mutp: bool) -> V { let v = a.v.borrow(); match v.get(i) { None => none(), Some(x) if mutp && !x.is_obj() && !x.is_ptr() => some(V::PIdx(a.clone(), i as u32)), Some(x) => some(x.clone()) } }
+    fn array(&mut self, v: &Rc<Arr>, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
+        let len = v.v.borrow().len();
+        let n = |x: &V| if let V::Int(n, _) = x { *n as usize } else { 0 };
+        if !matches!(m, M::push | M::push_back | M::push_front) { for x in a.iter_mut() { if x.is_ptr() { *x = self.d(x.clone()); } } }
+        Ok(Some(match m {
+            M::is_empty => V::Bool(len == 0), M::capacity => us(len),
+            M::push | M::push_back => { v.v.borrow_mut().push(a.remove(0)); V::Unit } M::push_front => { v.v.borrow_mut().insert(0, a.remove(0)); V::Unit }
+            M::pop | M::pop_back => opt(v.v.borrow_mut().pop()), M::pop_front => if len == 0 { none() } else { some(v.v.borrow_mut().remove(0)) },
+            M::insert => { let x = a.remove(1); let i = n(&a[0]); if i > len { return pn(format!("insertion index (is {i}) should be <= len (is {len})")); } v.v.borrow_mut().insert(i, x); V::Unit }
+            M::remove => { let i = n(&a[0]); if i >= len { return pn(format!("removal index (is {i}) should be < len (is {len})")); } v.v.borrow_mut().remove(i) }
+            M::swap_remove => { let i = self.idx(&a[0], len)?; v.v.borrow_mut().swap_remove(i) }
+            M::truncate => { v.v.borrow_mut().truncate(n(&a[0])); V::Unit } M::clear => { v.v.borrow_mut().clear(); V::Unit }
+            M::extend | M::extend_from_slice => { let mut i = self.to_it(a.remove(0), false)?; let xs = self.drain(&mut i)?; let xs: Vec<V> = xs.into_iter().map(|x| { let x = self.d(x); if m == M::extend_from_slice { x.deep() } else { x } }).collect(); v.v.borrow_mut().extend(xs); V::Unit }
+            M::append => { let V::A(o) = &a[0] else { return un("append") }; let mut x = std::mem::take(&mut *o.v.borrow_mut()); v.v.borrow_mut().append(&mut x); V::Unit }
+            M::first | M::front => self.elem(v, 0, false), M::last | M::back => self.elem(v, len.wrapping_sub(1), false), M::first_mut => self.elem(v, 0, true), M::last_mut => self.elem(v, len.wrapping_sub(1), true),
+            M::get => match &a[0] { V::Range(r) => match self.bounds(r, len) { Ok((x, y)) => some(arr(v.v.borrow()[x..y].to_vec())), Err(_) => none() }, i => self.elem(v, n(i), false) },
+            M::get_mut => self.elem(v, n(&a[0]), true),
+            M::contains => { let xs = v.v.borrow().clone(); for x in &xs { if self.eq(x, &a[0])? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
+            M::starts_with => { let V::A(o) = &a[0] else { return un("starts_with") }; let (x, y) = (v.v.borrow(), o.v.borrow()); V::Bool(x.len() >= y.len() && x.iter().zip(y.iter()).all(|(x, y)| cmp_v(x, y).is_eq())) }
+            M::sort | M::sort_unstable | M::sort_by | M::sort_unstable_by | M::sort_by_key | M::sort_unstable_by_key => {
+                let mut xs = std::mem::take(&mut *v.v.borrow_mut());
+                let mut e = None;
+                if matches!(m, M::sort_by_key | M::sort_unstable_by_key) {
+                    let mut ks = vec![]; for x in xs { ks.push((self.call_v(&a[0], vec![x.clone()])?, x)); }
+                    ks.sort_by(|x, y| self.cmp(&x.0, &y.0).unwrap_or(Ordering::Equal)); xs = ks.into_iter().map(|k| k.1).collect();
+                } else if a.is_empty() { xs.sort_by(|x, y| self.cmp(x, y).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
+                else { xs.sort_by(|x, y| self.call_v(&a[0], vec![x.clone(), y.clone()]).and_then(|o| self.ordering(&o)).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
+                *v.v.borrow_mut() = xs; if let Some(e) = e { return Err(e); } V::Unit
+            }
+            M::dedup => { v.v.borrow_mut().dedup_by(|x, y| cmp_v(x, y).is_eq()); V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
+            M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }
+            M::join => { let sep = str_of(&a[0]).unwrap(); let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
+            M::concat => { let xs = v.v.borrow(); if xs.iter().all(|x| str_of(x).is_some()) { string(xs.iter().filter_map(str_of).map(|s| s.to_string()).collect::<String>()) } else { arr(xs.iter().flat_map(|x| if let V::A(a) = x { a.v.borrow().clone() } else { vec![] }).collect()) } }
+            M::windows => { let k = n(&a[0]); it(It::Own(v.v.borrow().windows(k).map(|w| arr(w.to_vec())).collect())) } M::chunks => { let k = n(&a[0]); it(It::Own(v.v.borrow().chunks(k).map(|w| arr(w.to_vec())).collect())) }
+            M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }
+            M::binary_search => match v.v.borrow().binary_search_by(|x| cmp_v(x, &a[0])) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) },
+            M::drain => { let V::Range(r) = &a[0] else { return un("drain") }; let (x, y) = self.bounds(r, len)?; it(It::Own(v.v.borrow_mut().drain(x..y).collect())) }
+            M::retain => { let xs = std::mem::take(&mut *v.v.borrow_mut()); let mut o = vec![]; for x in xs { if self.test(&a[0], x.clone())? { o.push(x); } } *v.v.borrow_mut() = o; V::Unit }
+            M::resize => { let k = n(&a[0]); let x = a[1].clone(); v.v.borrow_mut().resize_with(k, || x.deep()); V::Unit } M::fill => { for x in v.v.borrow_mut().iter_mut() { *x = a[0].deep(); } V::Unit }
+            M::iter_mut => it(It::Arr(v.clone(), 0, true)), M::iter | M::into_iter => it(It::Arr(v.clone(), 0, false)),
+            _ => { let _ = h; return Ok(None) }
+        }))
+    }
+    fn mapm(&mut self, v: &Rc<MapV>, m: M, a: &mut Vec<V>) -> R<Option<V>> {
+        for x in a.iter_mut() { if x.is_ptr() { *x = self.d(x.clone()); } }
+        let ptr = |k: &V, x: &V, mutp: bool| if mutp && !x.is_obj() { V::PMap(Rc::new((v.clone(), k.clone()))) } else { x.clone() };
+        let sel = |f: &dyn Fn(&K) -> bool| map(v.m.borrow().keys().filter(|k| f(k)).map(|k| (K(k.0.clone()), V::Unit)).collect(), true);
+        Ok(Some(match m {
+            M::len => us(v.m.borrow().len()), M::is_empty => V::Bool(v.m.borrow().is_empty()), M::clear => { v.m.borrow_mut().clear(); V::Unit }
+            M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); opt(v.m.borrow_mut().insert(K(a.remove(0)), x)) },
+            M::get | M::get_mut => { let k = a.remove(0); let b = v.m.borrow(); match b.get(&K(k.clone())) { Some(x) => some(if v.set { k } else { ptr(&k, x, m == M::get_mut) }), None => none() } }
+            M::contains_key | M::contains => V::Bool(v.m.borrow().contains_key(&K(a.remove(0)))),
+            M::remove => { let r = v.m.borrow_mut().remove(&K(a.remove(0))); if v.set { V::Bool(r.is_some()) } else { opt(r) } }
+            M::keys | M::into_keys => it(It::Own(v.m.borrow().keys().map(|k| k.0.clone()).collect())), M::values | M::into_values => it(It::Own(v.m.borrow().values().cloned().collect())),
+            M::values_mut => it(It::Own(v.m.borrow().iter().map(|(k, x)| ptr(&k.0, x, true)).collect())),
+            M::entry => data(ENTRY, 0, vec![V::M(v.clone()), a.remove(0)]),
+            M::iter | M::into_iter => it(self.to_it(V::M(v.clone()), false)?), M::iter_mut => it(self.to_it(V::M(v.clone()), true)?),
+            M::extend => { let mut i = self.to_it(a.remove(0), false)?; while let Some(x) = self.next(&mut i)? { if v.set { v.m.borrow_mut().insert(K(self.d(x)), V::Unit); } else if let V::D(d) = &x { let d = d.f.borrow(); v.m.borrow_mut().insert(K(d[0].clone()), d[1].clone()); } } V::Unit }
+            M::is_subset | M::union | M::intersection | M::difference => {
+                let V::M(o) = &a[0] else { return un("set operation") }; let o = o.m.borrow();
+                match m { M::is_subset => V::Bool(v.m.borrow().keys().all(|k| o.contains_key(k))), M::intersection => { let s = sel(&|k| o.contains_key(k)); it(self.to_it(s, false)?) } M::difference => { let s = sel(&|k| !o.contains_key(k)); it(self.to_it(s, false)?) } _ => { let s = sel(&|_| true); if let V::M(s) = &s { for k in o.keys() { s.m.borrow_mut().insert(K(k.0.clone()), V::Unit); } } it(self.to_it(s, false)?) } }
+            }
+            _ => return Ok(None),
+        }))
+    }
+    fn optm(&mut self, r: &V, d: &Rc<Data>, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
+        let o = d.tid == OPTION;
+        let good = o == (d.var.get() == 1);
+        let x = d.f.borrow().first().cloned().unwrap_or(V::Unit);
+        let wrap = |v: V| if o { some(v) } else { ok(v) };
+        Ok(Some(match m {
+            M::is_some | M::is_ok => V::Bool(good), M::is_none | M::is_err => V::Bool(!good), M::is_some_and => V::Bool(good && self.test(&a[0], x)?),
+            M::unwrap => if good { x } else if o { return pn("called `Option::unwrap()` on a `None` value") } else { return pn(format!("called `Result::unwrap()` on an `Err` value: {:?}", Dbg(&x, &self.p))) },
+            M::expect => if good { x } else { let s = str_of(&a[0]).unwrap(); return pn(if o { s.to_string() } else { format!("{s}: {:?}", Dbg(&x, &self.p)) }) },
+            M::unwrap_err | M::expect_err => if !good { x } else { return pn("called `Result::unwrap_err()` on an `Ok` value") },
+            M::unwrap_or => if good { x } else { a.remove(0) }, M::unwrap_or_else => if good { x } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
+            M::unwrap_or_default => if good { x } else { match h { Some(h) => self.default(h)?, None => return un("unwrap_or_default() with no known type") } },
+            M::map => if good { wrap(self.call_v(&a[0], vec![x])?) } else { r.clone() }, M::map_err => if good { r.clone() } else { err(self.call_v(&a[0], vec![x])?) },
+            M::map_or => if good { self.call_v(&a[1], vec![x])? } else { a.remove(0) }, M::map_or_else => if good { self.call_v(&a[1], vec![x])? } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
+            M::and_then => if good { self.call_v(&a[0], vec![x])? } else { r.clone() },
+            M::or => if good { r.clone() } else { a.remove(0) }, M::or_else => if good { r.clone() } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
+            M::ok_or => if good { ok(x) } else { err(a.remove(0)) }, M::ok_or_else => if good { ok(x) } else { err(self.call_v(&a[0], vec![])?) },
+            M::ok => if good { some(x) } else { none() }, M::err => if good { none() } else { some(x) },
+            M::take if o => { let old = data(OPTION, d.var.get(), std::mem::take(&mut *d.f.borrow_mut())); d.var.set(0); old }
+            M::replace | M::insert if o => { let old = data(OPTION, d.var.get(), std::mem::take(&mut *d.f.borrow_mut())); let v = a.remove(0); d.var.set(1); *d.f.borrow_mut() = vec![v.clone()]; if m == M::insert { v } else { old } }
+            M::get_or_insert_with => { if !good { let v = self.call_v(&a[0], vec![])?; d.var.set(1); *d.f.borrow_mut() = vec![v]; } let v = d.f.borrow()[0].clone(); if v.is_obj() { v } else { V::PField(d.clone(), 0) } }
+            M::filter if o => if good && self.test(&a[0], x)? { r.clone() } else { none() },
+            M::copied | M::cloned => if good { wrap(self.d(x).deep()) } else { r.clone() },
+            M::zip if o => match &a[0] { V::D(e) if good && e.var.get() == 1 => some(tuple(vec![x, e.f.borrow()[0].clone()])), _ => none() }, M::flatten => if good { x } else { r.clone() },
+            _ => return Ok(None),
+        }))
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "rustlive"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+debug = false

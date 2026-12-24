@@ -1,0 +1,26 @@
+//! rustlive: a small Rust interpreter that swaps in only the functions that
+//! changed, and can call into compiled code through `Host`. See README.md.
+pub mod eval; pub mod lower; pub mod prog; pub mod value;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+thread_local!(static T0: Instant = Instant::now());
+pub fn t0() -> Instant { T0.with(|t| *t) }
+
+pub fn files(p: &Path, out: &mut Vec<PathBuf>) {
+    if p.is_dir() { let mut v: Vec<_> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect(); v.sort(); for q in v { files(&q, out); } } else if p.extension().map_or(false, |e| e == "rs") { out.push(p.into()); }
+}
+/// `src/routes/login/post.rs` is module `routes::login::post`.
+pub fn module(root: &Path, p: &Path) -> String {
+    let rel = p.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()).map(|r| r.to_path_buf()).unwrap_or_else(|| p.file_name().unwrap().into());
+    let mut v: Vec<String> = rel.with_extension("").iter().map(|s| s.to_string_lossy().into()).collect();
+    if v.len() > 1 && v.last().map_or(false, |l| l == "mod") { v.pop(); }
+    v.join("::")
+}
+pub type Stamp = (SystemTime, u64);
+pub fn stamp(f: &Path) -> Option<Stamp> { let m = std::fs::metadata(f).ok()?; Some((m.modified().ok()?, m.len())) }
+pub fn parse(f: &Path) -> Result<Option<syn::File>, String> {
+    let src = std::fs::read_to_string(f).unwrap_or_default();
+    if src.is_empty() { return Ok(None); } // caught mid-write: the next pass sees the rest
+    syn::parse_file(&src).map(Some).map_err(|e| { let s = e.span().start(); format!("{}:{}:{}: {e}", f.display(), s.line, s.column + 1) })
+}

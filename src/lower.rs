@@ -1,0 +1,719 @@
+//! Turns one function's syntax tree into a compact tree with resolved slots.
+//! This is the only per-function "compile" step, and it runs on first call.
+use crate::prog::*;
+use crate::value::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
+use syn::*;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Op { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge }
+
+pub struct FieldRef { pub name: Rc<str>, pub cache: Cell<(u32, u32)> }
+pub enum Pl { Local(u32), Field(Box<N>, FieldRef), Index(Box<N>, Box<N>), Deref(Box<N>), Temp(Box<N>), Wild, Tuple(Vec<Pl>) }
+
+pub enum P {
+    Wild,
+    Bind(u32, Rc<Cell<bool>>, Option<Box<P>>),
+    Lit(V),
+    Range(Option<V>, Option<V>, bool),
+    Data(u32, u32, Vec<(u32, P)>),
+    Seq(Vec<P>, Option<usize>, Option<u32>, bool), // items, position of `..`, slot for `rest @ ..`, tuple?
+    Or(Vec<P>),
+    Bad, // not supported: reported when reached, never silently skipped
+}
+
+pub struct Spec { pub arg: Option<usize>, pub lit: String, pub debug: bool, pub alt: bool, pub plus: bool, pub zero: bool, pub fill: char, pub align: char, pub width: Option<Cnt>, pub prec: Option<Cnt>, pub kind: char }
+#[derive(Clone, Copy)]
+pub enum Cnt { N(usize), Arg(usize) }
+#[derive(Clone, Copy, PartialEq)]
+pub enum FK { Str, Print, Println, Eprint, Eprintln, Panic, Write, Writeln }
+
+pub enum N {
+    Const(V),
+    NewStr(Rc<str>),
+    Local(u32),
+    Copy(Box<N>),
+    Bin(Op, Box<N>, Box<N>),
+    AndAnd(Box<N>, Box<N>),
+    OrOr(Box<N>, Box<N>),
+    Not(Box<N>),
+    Neg(Box<N>),
+    Deref(Box<N>),
+    Assign(Pl, Box<N>),
+    OpAssign(Op, Pl, Box<N>),
+    RefMut(Pl),
+    LetSlot(u32, Box<N>, Option<T>),
+    Let(P, Box<N>, Option<Box<N>>),
+    LetCond(P, Box<N>),
+    Block(Vec<N>, Option<Box<N>>),
+    If(Box<N>, Box<N>, Option<Box<N>>),
+    While(u32, Box<N>, Box<N>),
+    Loop(u32, Box<N>),
+    ForRange(u32, u32, Box<N>, Box<N>, bool, Box<N>),
+    For(u32, P, Box<N>, bool, Box<N>),
+    Match(Box<N>, Vec<(P, Option<N>, N)>),
+    Call(u32, Vec<N>),
+    CallV(Box<N>, Vec<N>),
+    Method(Box<N>, crate::eval::M, Rc<str>, Vec<N>, Option<Rc<Type>>, Cell<(u32, u32)>),
+    Builtin(&'static str, Vec<N>, Option<Rc<Type>>),
+    From(String, Box<N>),
+    Default(Rc<Type>),
+    Field(Box<N>, FieldRef),
+    Index(Box<N>, Box<N>),
+    Struct(u32, u32, Vec<(u32, N)>, Option<Box<N>>),
+    Data(u32, u32, Vec<N>),
+    Array(Vec<N>, bool),
+    Repeat(Box<N>, Box<N>, bool),
+    Closure(Rc<CloCode>, Vec<u32>),
+    Range(Option<Box<N>>, Option<Box<N>>, bool),
+    Cast(Box<N>, Rc<str>),
+    Try(Box<N>, Option<String>),
+    Return(Option<Box<N>>),
+    Break(u32, Option<Box<N>>),
+    Continue(u32),
+    Global(u32),
+    Format(FK, Option<Box<N>>, Vec<Spec>, Vec<N>),
+    Assert(Box<N>, String, Option<Box<N>>),
+    AssertEq(Box<N>, Box<N>, bool, Option<Box<N>>),
+    Await(Box<N>),
+    /// Something that is not in this crate: ask the host (compiled code).
+    Host(Rc<str>, Vec<N>, Option<Rc<Type>>),
+    Unsupported(String),
+}
+
+pub struct Code { pub nslots: usize, pub coerce: Vec<Option<T>>, pub pats: Vec<(u32, P)>, pub body: N, pub ret: Option<T> }
+pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub shared: bool, pub ncap: usize }
+
+#[derive(Clone)]
+struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
+struct Lw<'p> { p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+
+fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
+fn bx(n: N) -> Box<N> { Box::new(n) }
+fn fref(s: &str) -> FieldRef { FieldRef { name: Rc::from(s), cache: Cell::new((u32::MAX, 0)) } }
+fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
+
+pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
+    let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
+    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.module, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let (mut coerce, mut pats) = (vec![], vec![]);
+    l.n = f.sig.inputs.len() as u32;
+    for (i, a) in f.sig.inputs.iter().enumerate() {
+        let i = i as u32;
+        match a {
+            FnArg::Receiver(r) => { coerce.push(None); l.bind("self", i, r.reference.is_none()); }
+            FnArg::Typed(t) => {
+                coerce.push(int_ty(&t.ty));
+                match &*t.pat {
+                    Pat::Ident(p) if p.subpat.is_none() => { l.bind(&p.ident.to_string(), i, !is_ref(&t.ty)); }
+                    p => { let q = l.pat(p); pats.push((i, q)); }
+                }
+            }
+        }
+    }
+    let body = l.block(&f.body, ret.as_ref());
+    Code { nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
+}
+pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
+    let mut l = Lw { p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let n = l.e(&g.expr, Some(&g.ty));
+    (n, l.n as usize)
+}
+
+struct MatchesArgs(Expr, Pat, Option<Expr>);
+impl Parse for MatchesArgs {
+    fn parse(i: ParseStream) -> Result<Self> {
+        let e = i.parse()?; i.parse::<Token![,]>()?;
+        let p = Pat::parse_multi_with_leading_vert(i)?;
+        let g = if i.peek(Token![if]) { i.parse::<Token![if]>()?; Some(i.parse()?) } else { None };
+        let _ = i.parse::<Option<Token![,]>>();
+        Ok(MatchesArgs(e, p, g))
+    }
+}
+struct RepeatArgs(Expr, Expr);
+impl Parse for RepeatArgs { fn parse(i: ParseStream) -> Result<Self> { let e = i.parse()?; i.parse::<Token![;]>()?; Ok(RepeatArgs(e, i.parse()?)) } }
+
+impl<'p> Lw<'p> {
+    fn bind(&mut self, name: &str, slot: u32, owned: bool) -> Rc<Cell<bool>> {
+        let byref = Rc::new(Cell::new(false));
+        self.scopes.last_mut().unwrap().push(Loc { name: name.into(), slot, byref: byref.clone(), owned });
+        byref
+    }
+    fn slot(&mut self) -> u32 { self.n += 1; self.n - 1 }
+    fn find(&self, name: &str) -> Option<&Loc> { self.scopes.iter().rev().find_map(|s| s.iter().rev().find(|l| l.name == name)) }
+    fn block(&mut self, b: &Block, h: Option<&Type>) -> N {
+        self.scopes.push(vec![]);
+        let mut v = vec![];
+        let mut tail = None;
+        for (i, s) in b.stmts.iter().enumerate() {
+            let last = i + 1 == b.stmts.len();
+            match s {
+                Stmt::Local(l) => v.push(self.local(l)),
+                Stmt::Expr(e, None) if last => tail = Some(bx(self.e(e, h))),
+                Stmt::Expr(e, _) => v.push(self.e(e, None)),
+                Stmt::Macro(m) => { let n = self.mac(&m.mac, h); if last && m.semi_token.is_none() { tail = Some(bx(n)) } else { v.push(n) } }
+                Stmt::Item(_) => {}
+            }
+        }
+        self.scopes.pop();
+        N::Block(v, tail)
+    }
+    fn local(&mut self, l: &Local) -> N {
+        let (pat, ty) = match &l.pat { Pat::Type(t) => (&*t.pat, Some(&*t.ty)), p => (p, None) };
+        let Some(init) = &l.init else {
+            if let Pat::Ident(i) = pat { let s = self.slot(); self.bind(&i.ident.to_string(), s, true); }
+            return N::Block(vec![], None);
+        };
+        let v = self.e(&init.expr, ty);
+        if let (Pat::Ident(i), None) = (pat, &init.diverge) {
+            if i.subpat.is_none() && self.unit_variant(&i.ident.to_string()).is_none() {
+                let refish = ty.map_or(false, is_ref) || matches!(&*init.expr, Expr::Reference(_))
+                    || (i.mutability.is_none() && ty.is_none() && matches!(&*init.expr, Expr::MethodCall(_) | Expr::Call(_) | Expr::Try(_) | Expr::Match(_) | Expr::If(_)));
+                let v = if i.mutability.is_some() && !refish && matches!(&*init.expr, Expr::Path(_)) { N::Copy(bx(v)) } else { v };
+                let s = self.slot();
+                self.bind(&i.ident.to_string(), s, !refish);
+                return N::LetSlot(s, bx(v), ty.and_then(int_ty));
+            }
+        }
+        let els = init.diverge.as_ref().map(|(_, e)| bx(self.e(e, None)));
+        let p = self.pat(pat);
+        N::Let(p, bx(v), els)
+    }
+    fn unit_variant(&self, name: &str) -> Option<(u32, u32)> {
+        if name == "None" { return Some((OPTION, 0)); }
+        if !name.starts_with(|c: char| c.is_uppercase()) { return None; }
+        if let Some(t) = self.p.resolve_ty(self.module, name) { if !self.p.types[t as usize].is_enum && self.p.types[t as usize].variants.first().map_or(false, |v| v.fields.is_empty()) { return Some((t, 0)); } }
+        self.bare_variant(name).filter(|&(t, v)| self.p.types[t as usize].variants[v as usize].fields.is_empty())
+    }
+    fn bare_variant(&self, name: &str) -> Option<(u32, u32)> {
+        match name { "None" => return Some((OPTION, 0)), "Some" => return Some((OPTION, 1)), "Ok" => return Some((RESULT, 0)), "Err" => return Some((RESULT, 1)), _ => {} }
+        self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum).find_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32)))
+    }
+    fn ty_of(&self, seg: &str) -> String {
+        if seg == "Self" { return self.me.clone().unwrap_or_default(); }
+        if let Some(a) = self.p.aliases.get(seg) { return ty_name(a); }
+        self.p.resolve_ty(self.module, seg).map_or(seg.into(), |i| self.p.types[i as usize].key.clone())
+    }
+    fn ctor(&self, p: &Path) -> Option<(u32, u32)> {
+        let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        let last = s.last().unwrap();
+        if s.len() >= 2 {
+            let t = *self.p.tnames.get(&self.ty_of(&s[s.len() - 2]))?;
+            return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
+        }
+        if let Some(&t) = self.p.tnames.get(&self.ty_of(last)).filter(|_| last != "Error") { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
+        self.bare_variant(last)
+    }
+
+    fn lit(&self, l: &Lit, h: Option<&Type>) -> N {
+        N::Const(match l {
+            Lit::Int(i) => {
+                if i.suffix() == "f64" || i.suffix() == "f32" { return N::Const(V::F(i.base10_parse().unwrap())); }
+                let t = T::parse(i.suffix()).or(h.and_then(int_ty)).unwrap_or(T::Lit);
+                match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, t), _ => return N::Unsupported("128-bit integers".into()) }
+            }
+            Lit::Float(f) => V::F(f.base10_parse().unwrap()),
+            Lit::Str(s) => sstr(&s.value()),
+            Lit::Char(c) => V::Char(c.value()),
+            Lit::Bool(b) => V::Bool(b.value),
+            Lit::Byte(b) => V::Int(b.value() as i64, T::U8),
+            Lit::ByteStr(b) => arr(b.value().into_iter().map(|b| V::Int(b as i64, T::U8)).collect()),
+            _ => return N::Unsupported("literal".into()),
+        })
+    }
+
+    pub fn pat(&mut self, p: &Pat) -> P {
+        match p {
+            Pat::Wild(_) | Pat::Rest(_) => P::Wild,
+            Pat::Ident(i) => {
+                let n = i.ident.to_string();
+                if i.subpat.is_none() { if let Some((t, v)) = self.unit_variant(&n) { return P::Data(t, v, vec![]); } }
+                let sub = i.subpat.as_ref().map(|s| Box::new(self.pat(&s.1)));
+                // Alternatives of an or-pattern share the slot of the first one.
+                if let Some(l) = self.scopes.last().unwrap().iter().find(|l| l.name == n && self.in_or > 0) { return P::Bind(l.slot, l.byref.clone(), sub); }
+                let s = self.slot();
+                P::Bind(s, self.bind(&n, s, false), sub)
+            }
+            Pat::Lit(l) => match self.lit(&l.lit, None) { N::Const(v) => P::Lit(v), _ => P::Bad },
+            Pat::Reference(r) => self.pat(&r.pat),
+            Pat::Paren(r) => self.pat(&r.pat),
+            Pat::Type(r) => self.pat(&r.pat),
+            Pat::Or(o) => {
+                self.scopes.push(vec![]);
+                self.in_or += 1;
+                let v = o.cases.iter().map(|c| self.pat(c)).collect();
+                self.in_or -= 1;
+                let s = self.scopes.pop().unwrap();
+                self.scopes.last_mut().unwrap().extend(s);
+                P::Or(v)
+            }
+            Pat::Path(q) => match self.ctor(&q.path) { Some((t, v)) => P::Data(t, v, vec![]), None => self.const_pat(&Expr::Path(q.clone())) },
+            Pat::TupleStruct(t) => match self.ctor(&t.path) {
+                Some((ty, v)) => {
+                    let total = self.p.types[ty as usize].variants[v as usize].fields.len();
+                    let rest = t.elems.iter().position(|e| matches!(e, Pat::Rest(_)));
+                    let k = t.elems.len();
+                    let f = t.elems.iter().enumerate().filter(|(i, _)| Some(*i) != rest).map(|(i, e)| (if rest.map_or(false, |r| i > r) { total + i - k } else { i } as u32, self.pat(e))).collect();
+                    P::Data(ty, v, f)
+                }
+                None => P::Bad,
+            },
+            Pat::Struct(s) => match self.ctor(&s.path) {
+                Some((ty, v)) => {
+                    let names = self.p.types[ty as usize].variants[v as usize].fields.clone();
+                    P::Data(ty, v, s.fields.iter().map(|f| {
+                        let n = match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() };
+                        (names.iter().position(|x| *x == n).unwrap_or(0) as u32, self.pat(&f.pat))
+                    }).collect())
+                }
+                None => P::Bad,
+            },
+            Pat::Tuple(t) => self.seq(&t.elems, true),
+            Pat::Slice(t) => self.seq(&t.elems, false),
+            Pat::Range(r) => {
+                let mut f = |e: &Option<Box<Expr>>| e.as_ref().and_then(|e| match self.e(e, None) { N::Const(v) => Some(v), N::Neg(n) => if let N::Const(V::Int(x, t)) = *n { Some(V::Int(-x, t)) } else { None }, N::Global(_) => None, _ => None });
+                let (a, b) = (f(&r.start), f(&r.end));
+                if a.is_some() != r.start.is_some() || b.is_some() != r.end.is_some() { return P::Bad; }
+                P::Range(a, b, matches!(r.limits, RangeLimits::Closed(_)))
+            }
+            _ => P::Bad,
+        }
+    }
+    fn const_pat(&mut self, e: &Expr) -> P {
+        if let N::Const(v) = self.e(e, None) { return P::Lit(v); }
+        P::Bad
+    }
+    fn seq(&mut self, elems: &Punctuated<Pat, Token![,]>, tup: bool) -> P {
+        let (mut v, mut rest, mut slot) = (vec![], None, None);
+        for (i, e) in elems.iter().enumerate() {
+            match e {
+                Pat::Rest(_) => rest = Some(i),
+                Pat::Ident(id) if id.subpat.as_ref().map_or(false, |s| matches!(&*s.1, Pat::Rest(_))) => { rest = Some(i); let s = self.slot(); self.bind(&id.ident.to_string(), s, false); slot = Some(s); }
+                e => v.push(self.pat(e)),
+            }
+        }
+        P::Seq(v, rest, slot, tup)
+    }
+
+    fn is_place(e: &Expr) -> bool {
+        match e { Expr::Field(_) | Expr::Index(_) | Expr::Unary(ExprUnary { op: UnOp::Deref(_), .. }) => true, Expr::Path(p) => p.path.get_ident().is_some(), Expr::Paren(p) => Self::is_place(&p.expr), _ => false }
+    }
+    /// Lower without copying `Copy` aggregates: receivers, `&x`, scrutinees.
+    fn raw(&mut self, e: &Expr) -> N {
+        match e {
+            Expr::Paren(p) => self.raw(&p.expr),
+            Expr::Path(p) if p.path.get_ident().is_some() => match self.find(&p.path.get_ident().unwrap().to_string()) { Some(l) => N::Local(l.slot), None => self.path(&p.path) },
+            Expr::Field(f) => {
+                let b = bx(self.raw(&f.base));
+                N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }))
+            }
+            Expr::Index(i) => { let b = bx(self.raw(&i.expr)); N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
+            Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) => N::Deref(bx(self.raw(expr))),
+            _ => self.e(e, None),
+        }
+    }
+    fn place(&mut self, e: &Expr) -> Pl {
+        match e {
+            Expr::Paren(p) => self.place(&p.expr),
+            Expr::Infer(_) => Pl::Wild,
+            Expr::Tuple(t) => Pl::Tuple(t.elems.iter().map(|e| self.place(e)).collect()),
+            Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) => {
+                if let Expr::Path(p) = &**expr { if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { l.byref.set(true); } }
+                Pl::Deref(bx(self.raw(expr)))
+            }
+            e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n => Pl::Temp(bx(n)) },
+            e => Pl::Temp(bx(self.e(e, None))),
+        }
+    }
+    fn args(&mut self, a: &Punctuated<Expr, Token![,]>, tys: &[Option<Type>]) -> Vec<N> { a.iter().enumerate().map(|(i, e)| self.e(e, tys.get(i).and_then(|t| t.as_ref()))).collect() }
+
+    pub fn e(&mut self, x: &Expr, h: Option<&Type>) -> N {
+        match x {
+            Expr::Lit(l) => self.lit(&l.lit, h),
+            Expr::Paren(p) => self.e(&p.expr, h),
+            Expr::Group(p) => self.e(&p.expr, h),
+            Expr::Path(p) => {
+                if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let n = N::Local(l.slot); return if l.owned { N::Copy(bx(n)) } else { n }; }
+                self.path(&p.path)
+            }
+            Expr::Field(_) | Expr::Index(_) => N::Copy(bx(self.raw(x))),
+            Expr::Unary(u) => match u.op {
+                UnOp::Deref(_) => N::Copy(bx(self.raw(x))),
+                UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
+                UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), n => N::Neg(bx(n)) },
+                _ => N::Unsupported("operator".into()),
+            },
+            Expr::Reference(r) => if r.mutability.is_some() { if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } N::RefMut(self.place(&r.expr)) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
+            Expr::Binary(b) => self.binary(b, h),
+            Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
+            Expr::If(i) => {
+                self.scopes.push(vec![]);
+                let c = bx(self.e(&i.cond, None));
+                let t = bx(self.block(&i.then_branch, h));
+                self.scopes.pop();
+                N::If(c, t, i.else_branch.as_ref().map(|e| bx(self.e(&e.1, h))))
+            }
+            Expr::Let(l) => { let v = bx(self.raw(&l.expr)); N::LetCond(self.pat(&l.pat), v) }
+            Expr::Block(b) => self.block(&b.block, h),
+            Expr::Unsafe(b) => self.block(&b.block, h),
+            Expr::While(w) => {
+                let id = self.push_loop(&w.label);
+                self.scopes.push(vec![]);
+                let c = bx(self.e(&w.cond, None));
+                let b = bx(self.block(&w.body, None));
+                self.scopes.pop(); self.loops.pop();
+                N::While(id, c, b)
+            }
+            Expr::Loop(w) => { let id = self.push_loop(&w.label); let b = bx(self.block(&w.body, None)); self.loops.pop(); N::Loop(id, b) }
+            Expr::ForLoop(f) => self.for_loop(f),
+            Expr::Match(m) => {
+                let s = bx(self.raw(&m.expr));
+                let arms = m.arms.iter().map(|a| {
+                    self.scopes.push(vec![]);
+                    let p = self.pat(&a.pat);
+                    let g = a.guard.as_ref().map(|g| self.e(&g.1, None));
+                    let b = self.e(&a.body, h);
+                    self.scopes.pop();
+                    (p, g, b)
+                }).collect();
+                N::Match(s, arms)
+            }
+            Expr::Return(r) => { let t = self.ret.clone(); N::Return(r.expr.as_ref().map(|e| bx(self.e(e, t.as_ref())))) }
+            Expr::Break(b) => { let id = self.loop_id(&b.label); N::Break(id, b.expr.as_ref().map(|e| bx(self.e(e, None)))) }
+            Expr::Continue(c) => N::Continue(self.loop_id(&c.label)),
+            Expr::Call(c) => self.call(c, h),
+            Expr::MethodCall(m) => self.method(m, h),
+            Expr::Struct(s) => {
+                let Some((t, v)) = self.ctor(&s.path) else { return N::Unsupported(format!("unknown type {}", s.path.segments.last().unwrap().ident)) };
+                let p = self.p;
+                let var = &p.types[t as usize].variants[v as usize];
+                let f = s.fields.iter().filter_map(|f| {
+                    let n = match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() };
+                    let i = var.fields.iter().position(|x| *x == n)?;
+                    Some((i as u32, self.e(&f.expr, var.ftypes.get(i))))
+                }).collect();
+                N::Struct(t, v, f, s.rest.as_ref().map(|r| { let ty: Type = parse_str(&p.types[t as usize].key).unwrap(); bx(self.e(r, Some(&ty))) }))
+            }
+            Expr::Tuple(t) => {
+                if t.elems.is_empty() { return N::Const(V::Unit); }
+                let hs: Vec<Option<Type>> = if let Some(Type::Tuple(h)) = h { h.elems.iter().cloned().map(Some).collect() } else { vec![] };
+                N::Data(TUPLE, 0, self.args(&t.elems, &hs))
+            }
+            Expr::Array(a) => { let h = h.and_then(|h| generic(h, 0)).cloned(); N::Array(a.elems.iter().map(|e| self.e(e, h.as_ref())).collect(), true) }
+            Expr::Repeat(r) => { let h = h.and_then(|h| generic(h, 0)).cloned(); let a = bx(self.e(&r.expr, h.as_ref())); N::Repeat(a, bx(self.e(&r.len, None)), true) }
+            Expr::Closure(c) => self.closure(c),
+            Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
+            Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
+            Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let r = self.ret.as_ref().map(|r| self.p.aliases.get(&ty_name(r)).unwrap_or(r)); N::Try(e, r.and_then(|r| generic(r, 1)).map(ty_name).map(|t| self.ty_of(&t))) }
+            Expr::Await(a) => N::Await(bx(self.e(&a.base, h))),
+            Expr::Macro(m) => self.mac(&m.mac, h),
+            _ => N::Unsupported("this kind of expression".into()),
+        }
+    }
+    fn push_loop(&mut self, l: &Option<Label>) -> u32 { self.nl += 1; self.loops.push((l.as_ref().map(|l| l.name.ident.to_string()), self.nl)); self.nl }
+    fn loop_id(&self, l: &Option<Lifetime>) -> u32 {
+        match l { None => self.loops.last().map_or(0, |l| l.1), Some(l) => { let n = l.ident.to_string(); self.loops.iter().rev().find(|x| x.0.as_ref() == Some(&n)).map_or(0, |l| l.1) } }
+    }
+    fn binary(&mut self, b: &ExprBinary, h: Option<&Type>) -> N {
+        use BinOp::*;
+        let asg = |o| Some(o);
+        let (op, assign) = match b.op {
+            Add(_) => (Op::Add, None), Sub(_) => (Op::Sub, None), Mul(_) => (Op::Mul, None), Div(_) => (Op::Div, None), Rem(_) => (Op::Rem, None),
+            BitAnd(_) => (Op::And, None), BitOr(_) => (Op::Or, None), BitXor(_) => (Op::Xor, None), Shl(_) => (Op::Shl, None), Shr(_) => (Op::Shr, None),
+            Eq(_) => (Op::Eq, None), Ne(_) => (Op::Ne, None), Lt(_) => (Op::Lt, None), Le(_) => (Op::Le, None), Gt(_) => (Op::Gt, None), Ge(_) => (Op::Ge, None),
+            And(_) => { let l = bx(self.e(&b.left, None)); return N::AndAnd(l, bx(self.e(&b.right, None))); }
+            Or(_) => { let l = bx(self.e(&b.left, None)); return N::OrOr(l, bx(self.e(&b.right, None))); }
+            AddAssign(_) => (Op::Add, asg(())), SubAssign(_) => (Op::Sub, asg(())), MulAssign(_) => (Op::Mul, asg(())), DivAssign(_) => (Op::Div, asg(())), RemAssign(_) => (Op::Rem, asg(())),
+            BitAndAssign(_) => (Op::And, asg(())), BitOrAssign(_) => (Op::Or, asg(())), BitXorAssign(_) => (Op::Xor, asg(())), ShlAssign(_) => (Op::Shl, asg(())), ShrAssign(_) => (Op::Shr, asg(())),
+            _ => return N::Unsupported("operator".into()),
+        };
+        if assign.is_some() { let r = bx(self.e(&b.right, None)); return N::OpAssign(op, self.place(&b.left), r); }
+        let cmp = matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
+        let h = if cmp { None } else { h };
+        let l = if cmp { self.raw(&b.left) } else { self.e(&b.left, h) };
+        let r = if cmp { self.raw(&b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
+        N::Bin(op, bx(l), bx(r))
+    }
+    fn for_loop(&mut self, f: &ExprForLoop) -> N {
+        let mut it = &*f.expr;
+        while let Expr::Paren(p) = it { it = &p.expr; }
+        if let (Pat::Ident(_) | Pat::Wild(_), Expr::Range(ExprRange { start: Some(a), end: Some(b), limits, .. })) = (&*f.pat, it) {
+            let (a, b) = (bx(self.e(a, None)), bx(self.e(b, None)));
+            let id = self.push_loop(&f.label);
+            self.scopes.push(vec![]);
+            let s = self.slot();
+            if let Pat::Ident(i) = &*f.pat { self.bind(&i.ident.to_string(), s, false); }
+            let body = bx(self.block(&f.body, None));
+            self.scopes.pop(); self.loops.pop();
+            return N::ForRange(id, s, a, b, matches!(limits, RangeLimits::Closed(_)), body);
+        }
+        let mutp = matches!(it, Expr::Reference(ExprReference { mutability: Some(_), .. }));
+        let i = bx(self.raw(it));
+        let id = self.push_loop(&f.label);
+        self.scopes.push(vec![]);
+        let p = self.pat(&f.pat);
+        let body = bx(self.block(&f.body, None));
+        self.scopes.pop(); self.loops.pop();
+        N::For(id, p, i, mutp, body)
+    }
+    fn closure(&mut self, c: &ExprClosure) -> N {
+        struct Ids(Vec<String>);
+        impl<'a> visit::Visit<'a> for Ids {
+            fn visit_path(&mut self, p: &'a Path) { if let Some(i) = p.get_ident() { self.0.push(i.to_string()); } visit::visit_path(self, p); }
+            fn visit_macro(&mut self, m: &'a Macro) { ids(m.tokens.clone(), &mut self.0); }
+        }
+        fn ids(t: proc_macro2::TokenStream, out: &mut Vec<String>) {
+            for t in t { match t {
+                proc_macro2::TokenTree::Ident(i) => out.push(i.to_string()),
+                proc_macro2::TokenTree::Group(g) => ids(g.stream(), out),
+                proc_macro2::TokenTree::Literal(l) => { let s = l.to_string(); for p in s.split('{').skip(1) { let n: String = p.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect(); if !n.is_empty() { out.push(n); } } }
+                _ => {}
+            } }
+        }
+        let mut v = Ids(vec![]);
+        visit::Visit::visit_expr(&mut v, &c.body);
+        let mut caps: Vec<Loc> = vec![];
+        for n in &v.0 { if let Some(l) = self.find(n) { if !caps.iter().any(|c| c.slot == l.slot) { caps.push(l.clone()); } } }
+        let (ret, loops) = (self.ret.take(), std::mem::take(&mut self.loops));
+        self.ret = if let ReturnType::Type(_, t) = &c.output { Some((**t).clone()) } else { None };
+        let shared = !caps.is_empty() && c.capture.is_none();
+        let r = if shared {
+            self.scopes.push(vec![]);
+            let params = c.inputs.iter().map(|p| self.pat(p)).collect();
+            let body = self.e(&c.body, None);
+            self.scopes.pop();
+            N::Closure(Rc::new(CloCode { params, body, nslots: 0, shared: true, ncap: 0 }), vec![])
+        } else {
+            let (sc, n) = (std::mem::replace(&mut self.scopes, vec![vec![]]), std::mem::replace(&mut self.n, 0));
+            for l in &caps { let s = self.slot(); self.bind(&l.name, s, l.owned); }
+            self.scopes.push(vec![]);
+            let params = c.inputs.iter().map(|p| self.pat(p)).collect();
+            let body = self.e(&c.body, None);
+            let nslots = self.n as usize;
+            self.scopes = sc; self.n = n;
+            N::Closure(Rc::new(CloCode { params, body, nslots, shared: false, ncap: caps.len() }), caps.iter().map(|l| l.slot).collect())
+        };
+        self.ret = ret; self.loops = loops;
+        r
+    }
+
+    fn path(&mut self, p: &Path) -> N {
+        let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+        let last = s.last().unwrap().clone();
+        if let Some((t, v)) = self.ctor(p) {
+            return if self.p.types[t as usize].variants[v as usize].fields.is_empty() { N::Data(t, v, vec![]) } else { N::Const(V::Ctor(t, v)) };
+        }
+        if s.len() == 1 {
+            if let Some(g) = self.p.gnames.get(&last) { return N::Global(*g); }
+        } else {
+            let t = self.ty_of(&s[s.len() - 2]);
+            if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")).or(self.p.gnames.get(&last)) { return N::Global(*g); }
+            if let Some(i) = T::parse(&t) { match last.as_str() { "MAX" => return N::Const(V::Int(i.max() as i64, i)), "MIN" => return N::Const(V::Int(i.min() as i64, i)), "BITS" => return N::Const(V::Int(i.bits() as i64, T::U32)), _ => {} } }
+            match (t.as_str(), last.as_str()) {
+                ("f64", "MAX") => return N::Const(V::F(f64::MAX)), ("f64", "MIN") => return N::Const(V::F(f64::MIN)), ("f64", "INFINITY") => return N::Const(V::F(f64::INFINITY)),
+                ("f64", "NEG_INFINITY") => return N::Const(V::F(f64::NEG_INFINITY)), ("f64", "NAN") => return N::Const(V::F(f64::NAN)), ("f64", "EPSILON") => return N::Const(V::F(f64::EPSILON)),
+                ("consts", "PI") => return N::Const(V::F(std::f64::consts::PI)), ("consts", "E") => return N::Const(V::F(std::f64::consts::E)),
+                _ => {}
+            }
+            // `String::from`, `char::is_whitespace`, `u64::from` used as a value
+            if self.func_id(&s).is_none() {
+                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(s.join("::")), vec![], None); }
+                return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: self.static_call(&t, &last, vec![N::Local(0)], None), nslots: 1, shared: false, ncap: 0 }), vec![]); }
+        }
+        if let Some(f) = self.func_id(&s) { return N::Const(V::FnP(f)); }
+        N::Host(Rc::from(s.join("::")), vec![], None)
+    }
+    fn func_id(&self, s: &[String]) -> Option<u32> {
+        if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_of(&s[s.len() - 2]), s.last().unwrap()) { return Some(f); } }
+        self.p.resolve_fn(self.module, s)
+    }
+    fn call(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
+        let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };
+        if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let f = bx(N::Local(l.slot)); let a = self.args(&c.args, &[]); return N::CallV(f, a); }
+        if let Some((t, v)) = self.ctor(&p.path) {
+            let tys: Vec<Option<Type>> = if t == OPTION { vec![h.and_then(|h| generic(h, 0)).cloned()] } else if t == RESULT { vec![h.and_then(|h| generic(h, v as usize)).cloned()] } else { self.p.types[t as usize].variants[v as usize].ftypes.iter().cloned().map(Some).collect() };
+            return N::Data(t, v, self.args(&c.args, &tys));
+        }
+        let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if let Some(f) = self.func_id(&s) {
+            let p = self.p;
+            let tys: Vec<Option<Type>> = p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect();
+            let a = self.args(&c.args, &tys);
+            if p.fns[f as usize].native { return N::Host(Rc::from(p.fns[f as usize].key.as_str()), a, None); }
+            return N::Call(f, a);
+        }
+        if s.len() < 2 { let a = self.args(&c.args, &[]); return N::Host(Rc::from(s[0].as_str()), a, h.cloned().map(Rc::new)); }
+        let t = self.ty_of(&s[s.len() - 2]);
+        let hint = p.path.segments[s.len() - 2].arguments.is_empty().then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
+        let elem = hint.as_ref().filter(|_| t == "Box").and_then(|h| generic(h, 0)).cloned();
+        let a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
+        self.static_call(&t, s.last().unwrap(), a, hint.as_ref())
+    }
+    fn static_call(&mut self, t: &str, f: &str, mut a: Vec<N>, h: Option<&Type>) -> N {
+        let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
+        match (t, f) {
+            ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),
+            ("String", "from") => N::Method(bx(a.remove(0)), crate::eval::M::to_string, Rc::from("to_string"), vec![], None, Cell::new((u32::MAX, 0))),
+            ("Vec" | "VecDeque" | "BinaryHeap", "new" | "with_capacity") => N::Array(vec![], false),
+            ("HashMap" | "BTreeMap", "new" | "with_capacity") => b("map_new", vec![]),
+            ("HashSet" | "BTreeSet", "new" | "with_capacity") => b("set_new", vec![]),
+            ("Box" | "Some" | "Cow", "new" | "pin" | "from") => a.remove(0),
+            ("mem", "take") => b("take", a), ("mem", "swap") => b("swap", a), ("mem", "replace") => b("replace", a),
+            ("cmp", "max") => b("max", a), ("cmp", "min") => b("min", a),
+            ("Instant", "now") => b("now", a), ("process", "exit") => b("exit", a),
+            ("char", "from_digit") => b("from_digit", a), ("char", "from_u32") => b("from_u32", a), ("char", "from") => N::Cast(bx(a.remove(0)), Rc::from("char")),
+            ("Default", "default") => match h { Some(h) => N::Default(Rc::new(h.clone())), None => N::Unsupported("Default::default() with no known type".into()) },
+            ("hint", "black_box") => a.remove(0),
+            ("iter", "repeat_with") => b("repeat_with", a),
+            ("iter", "repeat" | "once" | "empty" | "from_fn" | "successors") => N::Unsupported(format!("std::iter::{f}")),
+            ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
+            (_, "default") => N::Default(Rc::new(parse_str(t).unwrap())),
+            (t, "from") if T::parse(t).is_some() || t == "f64" => N::Cast(bx(a.remove(0)), Rc::from(t)),
+            (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
+            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
+            _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
+        }
+    }
+    fn method(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N {
+        let name = m.method.to_string();
+        let tf: Option<Type> = m.turbofish.as_ref().and_then(|t| t.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }));
+        let k = crate::eval::M::of(&name);
+        // The expected type flows through `x.parse().unwrap()` and friends.
+        let pass = matches!(name.as_str(), "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "clone" | "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "pow" | "min" | "max" | "abs" | "map_err" | "ok" | "saturating_sub");
+        let inner = if matches!(name.as_str(), "map_err" | "ok") && h.map_or(false, |h| matches!(ty_name(h).as_str(), "Result" | "Option")) { h.and_then(|h| generic(h, 0)) } else { h };
+        let r = if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
+        let a = self.args(&m.args, &ptys);
+        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.aliases.get(&n) { return Rc::new(a.clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > TIME { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
+        N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))
+    }
+
+    fn mac(&mut self, m: &Macro, h: Option<&Type>) -> N {
+        let name = m.path.segments.last().unwrap().ident.to_string();
+        let list = || m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated);
+        let bad = |n: &str| N::Unsupported(format!("macro {n}!"));
+        match name.as_str() {
+            "vec" => {
+                let eh = h.and_then(|h| generic(h, 0)).cloned();
+                if let Ok(r) = m.parse_body::<RepeatArgs>() { let a = bx(self.e(&r.0, eh.as_ref())); return N::Repeat(a, bx(self.e(&r.1, None)), false); }
+                match list() { Ok(l) => N::Array(l.iter().map(|e| self.e(e, eh.as_ref())).collect(), false), _ => bad("vec") }
+            }
+            "matches" => match m.parse_body::<MatchesArgs>() {
+                Ok(MatchesArgs(e, p, g)) => {
+                    self.scopes.push(vec![]);
+                    let v = bx(self.raw(&e));
+                    let c = N::LetCond(self.pat(&p), v);
+                    let r = match g { Some(g) => N::AndAnd(bx(c), bx(self.e(&g, None))), None => c };
+                    self.scopes.pop();
+                    r
+                }
+                _ => bad("matches"),
+            },
+            "format" | "print" | "println" | "eprint" | "eprintln" | "panic" | "write" | "writeln" | "unreachable" | "todo" | "unimplemented" => {
+                let Ok(l) = list() else { return bad(&name) };
+                let mut l: Vec<Expr> = l.into_iter().collect();
+                let k = match name.as_str() { "format" => FK::Str, "print" => FK::Print, "println" => FK::Println, "eprint" => FK::Eprint, "eprintln" => FK::Eprintln, "write" => FK::Write, "writeln" => FK::Writeln, _ => FK::Panic };
+                let dst = if matches!(k, FK::Write | FK::Writeln) { let e = l.remove(0); Some(bx(self.raw(&e))) } else { None };
+                let pre = match name.as_str() { "unreachable" => "internal error: entered unreachable code", "todo" => "not yet implemented", "unimplemented" => "not implemented", _ => "" };
+                self.format(k, dst, l, pre)
+            }
+            "bail" | "anyhow" => {
+                let Ok(l) = list() else { return bad(&name) };
+                let m = self.format(FK::Str, None, l.into_iter().collect(), "");
+                let e = N::Host(Rc::from("anyhow!"), vec![m], None);
+                if name == "bail" { N::Return(Some(bx(N::Data(RESULT, 1, vec![e])))) } else { e }
+            }
+            "query" | "query_scalar" => {
+                let Ok(l) = list() else { return bad(&name) };
+                let a = self.args(&l, &[]);
+                N::Host(Rc::from(format!("sqlx::{name}!")), a, None)
+            }
+            "include_str" => {
+                let Ok(f) = m.parse_body::<LitStr>() else { return bad(&name) };
+                match self.p.dirs.get(self.module).and_then(|d| std::fs::read_to_string(d.join(f.value())).ok()) { Some(s) => N::Const(sstr(&s)), None => N::Unsupported("include_str! file".into()) }
+            }
+            "info" | "warn" | "error" | "debug" | "trace" => N::Block(vec![], None),
+            "assert" | "debug_assert" => {
+                let Ok(l) = list() else { return bad(&name) };
+                let mut l: Vec<Expr> = l.into_iter().collect();
+                let c = l.remove(0);
+                let txt = quote::quote!(#c).to_string();
+                let c = bx(self.e(&c, None));
+                let msg = if l.is_empty() { None } else { Some(bx(self.format(FK::Str, None, l, ""))) };
+                N::Assert(c, txt, msg)
+            }
+            "assert_eq" | "assert_ne" | "debug_assert_eq" => {
+                let Ok(l) = list() else { return bad(&name) };
+                let mut l: Vec<Expr> = l.into_iter().collect();
+                if l.len() < 2 { return bad(&name); }
+                let (a, b) = (bx(self.raw(&l[0])), bx(self.raw(&l[1])));
+                l.drain(..2);
+                let msg = if l.is_empty() { None } else { Some(bx(self.format(FK::Str, None, l, ""))) };
+                N::AssertEq(a, b, name != "assert_ne", msg)
+            }
+            _ => bad(&name),
+        }
+    }
+    fn format(&mut self, k: FK, dst: Option<Box<N>>, l: Vec<Expr>, pre: &str) -> N {
+        let mut args: Vec<N> = vec![];
+        let mut names: Vec<(String, usize)> = vec![];
+        let mut it = l.into_iter();
+        let fs = match it.next() { Some(Expr::Lit(ExprLit { lit: Lit::Str(s), .. })) => s.value(), None => String::new(), _ => return N::Unsupported("format string".into()) };
+        for e in it {
+            if let Expr::Assign(a) = &e { if let Expr::Path(p) = &*a.left { if let Some(i) = p.path.get_ident() { names.push((i.to_string(), args.len())); args.push(self.raw(&a.right)); continue; } } }
+            args.push(self.raw(&e));
+        }
+        let mut specs = vec![];
+        let mut lit = String::from(pre);
+        if !pre.is_empty() && !fs.is_empty() { lit += ": "; }
+        let mut next = 0;
+        let c: Vec<char> = fs.chars().collect();
+        let mut i = 0;
+        let mut arg_of = |me: &mut Self, args: &mut Vec<N>, s: &str| -> usize {
+            if let Ok(n) = s.parse::<usize>() { return n; }
+            if let Some(n) = names.iter().find(|n| n.0 == s) { return n.1; }
+            let id = quote::format_ident!("{}", s);
+            let e: Expr = parse_quote!(#id);
+            let n = me.raw(&e); args.push(n);
+            names.push((s.into(), args.len() - 1));
+            args.len() - 1
+        };
+        while i < c.len() {
+            match c[i] {
+                '{' if c.get(i + 1) == Some(&'{') => { lit.push('{'); i += 2; }
+                '}' => { lit.push('}'); i += 2; }
+                '{' => {
+                    let end = (i..c.len()).find(|&j| c[j] == '}').unwrap_or(c.len() - 1);
+                    let s: String = c[i + 1..end].iter().collect();
+                    i = end + 1;
+                    let (nm, sp) = s.split_once(':').unwrap_or((&s, ""));
+                    let mut sp_ = Spec { arg: None, lit: std::mem::take(&mut lit), debug: false, alt: false, plus: false, zero: false, fill: ' ', align: ' ', width: None, prec: None, kind: ' ' };
+                    let mut q: Vec<char> = sp.trim().chars().collect();
+                    if q.len() > 1 && matches!(q[1], '<' | '>' | '^') { sp_.fill = q[0]; sp_.align = q[1]; q.drain(..2); } else if !q.is_empty() && matches!(q[0], '<' | '>' | '^') { sp_.align = q.remove(0); }
+                    if q.first() == Some(&'+') { sp_.plus = true; q.remove(0); }
+                    if q.first() == Some(&'#') { sp_.alt = true; q.remove(0); }
+                    if q.first() == Some(&'0') { sp_.zero = true; q.remove(0); }
+                    let rest: String = q.into_iter().collect();
+                    let kind = rest.chars().last().filter(|k| matches!(k, '?' | 'x' | 'X' | 'b' | 'o' | 'e')).filter(|_| !rest.trim_end_matches(['?', 'x', 'X', 'b', 'o', 'e']).ends_with(|c: char| c.is_alphabetic()));
+                    let body = if kind.is_some() { &rest[..rest.len() - 1] } else { &rest };
+                    let body = body.strip_suffix('#').map(|b| { sp_.alt = true; b }).unwrap_or(body);
+                    if kind == Some('?') { sp_.debug = true } else if let Some(k) = kind { sp_.kind = k }
+                    let (w, p) = match body.split_once('.') { Some((w, p)) => (w, Some(p)), None => (body, None) };
+                    if p == Some("*") { let n = next; next += 1; sp_.prec = Some(Cnt::Arg(n)); }
+                    sp_.arg = Some(if nm.trim().is_empty() { next += 1; next - 1 } else { arg_of(self, &mut args, nm.trim()) });
+                    let mut cnt = |me: &mut Self, args: &mut Vec<N>, s: &str| if s.is_empty() { None } else if let Some(n) = s.strip_suffix('$') { Some(Cnt::Arg(arg_of(me, args, n))) } else { s.parse().ok().map(Cnt::N) };
+                    sp_.width = cnt(self, &mut args, w);
+                    if let Some(p) = p.filter(|p| *p != "*") { sp_.prec = cnt(self, &mut args, p); }
+                    specs.push(sp_);
+                }
+                ch => { lit.push(ch); i += 1; }
+            }
+        }
+        if matches!(k, FK::Println | FK::Eprintln | FK::Writeln) { lit.push('\n'); }
+        specs.push(Spec { arg: None, lit, debug: false, alt: false, plus: false, zero: false, fill: ' ', align: ' ', width: None, prec: None, kind: ' ' });
+        N::Format(k, dst, specs, args)
+    }
+}
