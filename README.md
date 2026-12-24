@@ -99,3 +99,12 @@ So on a project like this one, expect to rebuild often.
 - `LIVE_LOG=1 rustlive hybrid <crate>` prints what rustc rejected and why.
 - `LIVE=all` interprets everything that can be, edited or not.
 - `LIVE=only:some::module::function` does it for one function. Good for tests.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
