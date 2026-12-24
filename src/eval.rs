@@ -44,7 +44,7 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool }
+pub struct In { pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
@@ -73,7 +73,7 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 }
 
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -101,7 +101,9 @@ impl In {
         let old = std::mem::replace(&mut self.base, nb);
         let mut r = Ok(V::Unit);
         for (i, p) in &c.pats { let v = self.stack[nb + *i as usize].clone(); if let Err(e) = self.bind(p, v) { r = Err(e); } }
+        let n = self.temps.len();
         if r.is_ok() { r = self.ev(&c.body); }
+        self.release(n);
         self.stack.truncate(nb);
         self.base = old;
         self.depth -= 1;
@@ -124,7 +126,9 @@ impl In {
                 }
                 let mut r = Ok(V::Unit);
                 for (p, a) in code.params.iter().zip(args) { if let Err(e) = self.bind(p, a) { r = Err(e); } }
+                let n = self.temps.len();
                 if r.is_ok() { r = self.ev(&code.body); }
+                self.release(n);
                 if let Some(e) = &c.env { for (i, v) in e.borrow_mut().iter_mut().enumerate() { *v = self.stack[nb + i].clone(); } }
                 self.stack.truncate(nb);
                 self.base = old;
@@ -164,7 +168,25 @@ impl In {
         } }
     }
     /// What has the fields: also through a guard, as in `lock().unwrap().x = 1`.
-    fn inside(&self, v: V) -> V { let v = self.d(v); if let V::Ext(x) = &v { if let Some(o) = x.open() { return o; } } v }
+    fn inside(&mut self, v: V) -> V { let v = self.d(v); if let V::Ext(x) = &v { if let Some(o) = self.look(x) { return o; } } v }
+    /// Looks into a value. A guard is then held to the end of the statement, as in Rust.
+    fn look(&mut self, x: &Rc<Ext>) -> Option<V> {
+        let o = x.open()?;
+        if !x.opens() && !matches!(self.temps.last(), Some(V::Ext(y)) if Rc::ptr_eq(x, y)) { self.temps.push(V::Ext(x.clone())); }
+        Some(o)
+    }
+    #[inline]
+    fn release(&mut self, n: usize) { if self.temps.len() > n { self.release_cold(n) } }
+    #[cold]
+    fn release_cold(&mut self, n: usize) { while self.temps.len() > n { let v = self.temps.pop(); drop(v); } }
+    /// A plain condition lets go of its locks before what depends on it runs; `if let` does not.
+    fn test_only(&mut self, c: &N) -> R<bool> {
+        let n = self.temps.len();
+        let b = self.truth(c)?;
+        fn has_let(c: &N) -> bool { match c { N::LetCond(..) => true, N::AndAnd(a, b) => has_let(a) || has_let(b), _ => false } }
+        if self.temps.len() > n && !has_let(c) { self.release_cold(n); }
+        Ok(b)
+    }
     fn copy(&self, v: V) -> V {
         match &v {
             V::D(d) if self.p.types[d.tid as usize].copy => data(d.tid, d.var.get(), d.f.borrow().iter().map(|x| self.copy(x.clone())).collect()),
@@ -254,7 +276,7 @@ impl In {
 
     fn bind(&mut self, p: &P, v: V) -> R<bool> {
         // Matching looks inside; compiled code lent us the original.
-        let v = match (&v, p) { (_, P::Wild | P::Bind(_, _, None) | P::Or(_)) => v, (V::Ext(x), _) => x.open().unwrap_or(v), _ => v };
+        let v = match (&v, p) { (_, P::Wild | P::Bind(_, _, None) | P::Or(_)) => v, (V::Ext(x), _) => self.look(x).unwrap_or(v), _ => v };
         Ok(match p {
             P::Wild => true,
             P::Bind(s, _, sub) => { if let Some(q) = sub { if !self.bind(q, v.clone())? { return Ok(false); } } let i = self.base + *s as usize; self.stack[i] = v; true }
@@ -333,15 +355,17 @@ impl In {
                 if let (V::Int(x, tx), V::Int(y, ty)) = (&a, &b) { if let Some(v) = fast(*op, *x, *tx, *y, *ty) { return Ok(v); } }
                 self.bin(*op, a, b)
             }
-            N::If(c, t, e) => if self.truth(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
-            N::Block(v, t) => { for s in v { self.ev(s)?; } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
+            N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
+            N::If(c, t, e) => if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
+            N::Block(v, t) => { let n = self.temps.len(); for s in v { self.ev(s)?; self.release(n); } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
             N::Call(f, a) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
                 self.enter(*f, nb)
             }
             N::While(id, c, b) => {
-                while self.truth(c)? { if let Err(e) = self.ev(b) { if self.loop_exit(e, *id)? { break; } } }
+                let n = self.temps.len();
+                while self.test_only(c)? { let r = self.ev(b); self.release(n); if let Err(e) = r { if self.loop_exit(e, *id)? { break; } } }
                 Ok(V::Unit)
             }
             N::Index(b, i) => {
@@ -353,7 +377,7 @@ impl In {
             N::Field(b, f) => {
                 let b = self.evd(b)?;
                 if let V::D(d) = &b { let (k, i) = f.cache.get(); if k == d.tid << 8 | d.var.get() { return Ok(d.f.borrow()[i as usize].clone()); } }
-                self.ev_cold(n)
+                self.field_of(b, f)
             }
             N::Assign(Pl::Index(b, i), e) => {
                 let v = self.ev(e)?;
@@ -379,6 +403,21 @@ impl In {
             _ => self.ev_cold(n),
         }
     }
+    #[cold]
+    fn end_scope(&mut self, from: u32, to: u32) { for i in (self.base + from as usize..self.base + to as usize).rev() { if let Some(v) = self.stack.get_mut(i) { if v.is_obj() || matches!(v, V::Clo(_)) { let v = std::mem::replace(v, V::Unit); drop(v); } } } }
+    /// Field `f` of `b`, which has been evaluated: that must not happen twice.
+    #[inline(never)]
+    fn field_of(&mut self, mut b: V, f: &FieldRef) -> R {
+        if let V::Ext(x) = &b { let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.name)) }; b = v; }
+        if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
+        // `web::Form(x)` and friends are represented by `x` itself.
+        if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
+        if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if let Some(v) = x.open() { b = v; } } } } }
+        if let V::Range(r) = &b { return Ok(if &*f.name == "start" { r.0.clone() } else { r.1.clone() }); }
+        let (d, i) = self.field(&b, f)?;
+        let v = d.f.borrow()[i as usize].clone();
+        Ok(v)
+    }
     #[inline(never)]
     fn loop_exit(&mut self, e: E, id: u32) -> R<bool> { match *e { Ctl::Break(l, _) if l == id => Ok(true), Ctl::Continue(l) if l == id => Ok(false), e => Err(Box::new(e)) } }
     #[inline(never)]
@@ -399,8 +438,9 @@ impl In {
                 let b = self.evd(b)?;
                 return self.bin(*op, a, b);
             }
-            N::If(c, t, e) => return if self.truth(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
-            N::Block(v, t) => { for s in v { self.ev(s)?; } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
+            N::Scope(..) => unreachable!("handled in ev"),
+            N::If(c, t, e) => return if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
+            N::Block(v, t) => { let n = self.temps.len(); for s in v { self.ev(s)?; self.release(n); } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
             N::Call(f, a) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
@@ -424,17 +464,7 @@ impl In {
                 }
                 V::Unit
             }
-            N::Field(b, f) => {
-                let mut b = self.evd(b)?;
-                if let V::Ext(x) = &b { let Some(v) = x.open() else { return un(format!("field `{}` of {}", f.name, x.vt.name)) }; b = v; }
-                if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
-                // `web::Form(x)` and friends are represented by `x` itself.
-                if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
-                if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if let Some(v) = x.open() { b = v; } } } } }
-                if let V::Range(r) = &b { return Ok(if &*f.name == "start" { r.0.clone() } else { r.1.clone() }); }
-                let (d, i) = self.field(&b, f)?;
-                let v = d.f.borrow()[i as usize].clone(); v
-            }
+            N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
             N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
             N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v);
                 // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
@@ -456,19 +486,21 @@ impl In {
                 let slot = self.base + *s as usize;
                 while i < end {
                     self.stack[slot] = V::Int(i as i64, t);
-                    if let Err(e) = self.ev(body) { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } }
+                    let n = self.temps.len(); let r = self.ev(body); self.release(n);
+                    if let Err(e) = r { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } }
                     i += 1;
                 }
                 V::Unit
             }
             N::While(..) => unreachable!("handled in ev"),
-            N::Loop(id, b) => loop { if let Err(e) = self.ev(b) { match *e { Ctl::Break(l, v) if l == *id => return Ok(v.unwrap_or(V::Unit)), Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } } },
+            N::Loop(id, b) => loop { let n = self.temps.len(); let r = self.ev(b); self.release(n); if let Err(e) = r { match *e { Ctl::Break(l, v) if l == *id => return Ok(v.unwrap_or(V::Unit)), Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } } },
             N::For(id, p, i, mutp, b) => {
                 let v = self.ev(i)?; let v = self.strip(v);
                 let mut it = self.to_it(v, *mutp)?;
                 while let Some(x) = self.next(&mut it)? {
                     self.bind(p, x)?;
-                    if let Err(e) = self.ev(b) { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } }
+                    let n = self.temps.len(); let r = self.ev(b); self.release(n);
+                    if let Err(e) = r { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } }
                 }
                 V::Unit
             }

@@ -18,6 +18,7 @@ pub fn module(root: &Path, p: &Path) -> String {
     v.join("::")
 }
 pub type Stamp = (SystemTime, u64);
+pub fn stamp_text(s: Stamp) -> String { format!("{} {}", s.0.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()), s.1) }
 pub fn stamp(f: &Path) -> Option<Stamp> { let m = std::fs::metadata(f).ok()?; Some((m.modified().ok()?, m.len())) }
 pub fn parse(f: &Path) -> Result<Option<syn::File>, String> {
     let src = std::fs::read_to_string(f).unwrap_or_default();

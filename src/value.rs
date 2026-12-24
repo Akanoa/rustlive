@@ -133,6 +133,8 @@ pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X {
     f()
 }
 thread_local! {
+    /// There have been values here for which it matters when they are dropped.
+    pub static HELD: Cell<bool> = const { Cell::new(false) };
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
     /// Places in compiled memory whose value has been moved out and not yet replaced.
     static MOVED: RefCell<std::collections::BTreeSet<usize>> = const { RefCell::new(std::collections::BTreeSet::new()) };
@@ -145,7 +147,7 @@ pub fn vacant<X>(p: *const X) -> bool {
 impl Drop for Ext { fn drop(&mut self) { if !self.shared && self.seen.borrow().is_some() && self.root.ptr_eq(&Weak::new()) && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && Rc::strong_count(m) > 1)) && !std::thread::panicking() { self.flush(); } } }
 impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), root, me: me.clone(), shared, busy: Cell::new(false), owner })) }
-    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
+    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
     pub fn own<X: 'static>(x: X, vt: &'static Vt) -> V { Self::boxed(vt, Box::into_raw(Box::new(x)) as *mut (), CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {

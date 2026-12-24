@@ -1,5 +1,7 @@
 /// Taken out of an `Option` that lives in memory: it needs a place of its own.
 fn leave(v: V) -> V { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } v }
+/// What is in it, moved out. It has to look unchanged until that is done.
+fn lift(d: &Data) -> Vec<V> { let l = d.f.borrow().clone(); l.into_iter().map(leave).collect() }
 impl In {
     #[inline(never)]
     fn method(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
@@ -56,7 +58,7 @@ impl In {
             _ => {}
         } }
         if let V::Ext(x) = &r0 {
-            if let Some(o) = x.open() {
+            if let Some(o) = self.look(x) {
                 let t = self.type_name(&o);
                 if let Some(f) = self.p.method(&t, name) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
             }
@@ -69,7 +71,7 @@ impl In {
             }
         }
         // `lock().unwrap().entry(..)`: the map itself.
-        let r0 = if let V::Ext(x) = &r0 { x.open().unwrap_or(r0) } else { r0 };
+        let r0 = if let V::Ext(x) = &r0 { self.look(x).unwrap_or(r0) } else { r0 };
         match m {
             M::clone | M::to_owned if !matches!(r0, V::Str(_)) => return Ok(r0.deep()),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
@@ -322,8 +324,8 @@ impl In {
             M::or => if good { r.clone() } else { a.remove(0) }, M::or_else => if good { r.clone() } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
             M::ok_or => if good { ok(x) } else { err(a.remove(0)) }, M::ok_or_else => if good { ok(x) } else { err(self.call_v(&a[0], vec![])?) },
             M::ok => if good { some(x) } else { none() }, M::err => if good { none() } else { some(x) },
-            M::take if o => { let old = data(OPTION, d.var.get(), std::mem::take(&mut *d.f.borrow_mut()).into_iter().map(leave).collect()); d.var.set(0); old }
-            M::replace | M::insert if o => { let old = data(OPTION, d.var.get(), std::mem::take(&mut *d.f.borrow_mut()).into_iter().map(leave).collect()); let v = a.remove(0); d.var.set(1); *d.f.borrow_mut() = vec![v.clone()]; if m == M::insert { v } else { old } }
+            M::take if o => { let old = data(OPTION, d.var.get(), lift(d)); d.f.borrow_mut().clear(); d.var.set(0); old }
+            M::replace | M::insert if o => { let old = data(OPTION, d.var.get(), lift(d)); let v = a.remove(0); d.var.set(1); *d.f.borrow_mut() = vec![v.clone()]; if m == M::insert { v } else { old } }
             M::get_or_insert => { if !good { d.var.set(1); *d.f.borrow_mut() = vec![a.remove(0)]; } let v = d.f.borrow()[0].clone(); if v.is_obj() { v } else { V::PField(d.clone(), 0) } }
             M::get_or_insert_with => { if !good { let v = self.call_v(&a[0], vec![])?; d.var.set(1); *d.f.borrow_mut() = vec![v]; } let v = d.f.borrow()[0].clone(); if v.is_obj() { v } else { V::PField(d.clone(), 0) } }
             M::filter if o => if good && self.test(&a[0], x)? { r.clone() } else { none() },

@@ -50,6 +50,8 @@ pub enum N {
     Let(P, Box<N>, Option<Box<N>>),
     LetCond(P, Box<N>),
     Block(Vec<N>, Option<Box<N>>),
+    /// A block with variables of its own, in these slots: they end with it.
+    Scope(Box<N>, u32, u32),
     If(Box<N>, Box<N>, Option<Box<N>>),
     While(u32, Box<N>, Box<N>),
     Loop(u32, Box<N>),
@@ -170,6 +172,7 @@ impl<'p> Lw<'p> {
     fn find(&self, name: &str) -> Option<&Loc> { self.scopes.iter().rev().find_map(|s| s.iter().rev().find(|l| l.name == name)) }
     fn block(&mut self, b: &Block, h: Option<&Type>) -> N {
         self.scopes.push(vec![]);
+        let first = self.n;
         let mut v = vec![];
         let mut tail = None;
         for (i, s) in b.stmts.iter().enumerate() {
@@ -183,7 +186,8 @@ impl<'p> Lw<'p> {
             }
         }
         self.scopes.pop();
-        N::Block(v, tail)
+        let b = N::Block(v, tail);
+        if self.n > first { N::Scope(bx(b), first, self.n) } else { b }
     }
     fn local(&mut self, l: &Local) -> N {
         let (pat, ty) = match &l.pat { Pat::Type(t) => (&*t.pat, Some(&*t.ty)), p => (p, None) };

@@ -174,6 +174,8 @@ fn set<X>(p: &mut X, n: X, gone: bool, keep: bool) { if gone { unsafe { std::ptr
 /// A field, or an element: `v` is what the interpreter now has in it.
 pub fn put<X>(p: &mut X, v: &V, see: impl Fn(&X) -> V, from: impl Fn(V) -> Option<X>) -> Option<bool> {
     if gone(v) { return Some(false); }
+    // Still the same place: it knows best what changed in it, or was moved out of it.
+    if let V::Ext(e) = v { if e.addr() == p as *const X as *const () && e.vt.size == std::mem::size_of::<X>() { return e.flush().map(|_| false); } }
     if vacant(p) { let n = from(v.clone())?; set(p, n, true, false); return Some(true); }
     let now = see(p);
     if let (V::Ext(a), V::Ext(b)) = (&now, v) { if a.at(b.addr(), b.vt.id) { return b.flush().map(|_| false); } }
@@ -522,12 +524,16 @@ pub fn init(s: Setup) {
     if SETUP.set(s).is_err() { return; }
     let s = SETUP.get().unwrap();
     if std::env::var_os("LIVE").is_some() { GEN.store(1, Relaxed); }
-    // Edits made since the build count too, even if the app was not running.
+    // Edits made since the build count too, even if the app was not running. A short
+    // program may be over soon, so look before anything runs. Times and sizes are
+    // enough for files that nobody touched.
+    let (src, base) = (PathBuf::from(s.src), PathBuf::from(s.base));
+    let l = list(&src);
+    let mut seen: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
+    let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
+    let same = |f: &PathBuf| { let r = f.strip_prefix(&src).unwrap(); stamp(f).map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || std::fs::read(f).ok() == std::fs::read(base.join(r)).ok() };
+    if !l.iter().all(same) { GEN.fetch_add(1, Relaxed); }
     std::thread::spawn(move || {
-        let (src, base) = (PathBuf::from(s.src), PathBuf::from(s.base));
-        let l = list(&src);
-        if l.iter().any(|f| std::fs::read(f).ok() != std::fs::read(base.join(f.strip_prefix(&src).unwrap())).ok()) { GEN.fetch_add(1, Relaxed); }
-        let mut seen: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1));
             let now: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
@@ -781,6 +787,7 @@ fn walk(n: &N, f: &mut dyn FnMut(&N)) {
         N::Assign(p, a) | N::OpAssign(_, p, a) => { place(p, f); walk(a, f) }
         N::RefMut(p) => place(p, f),
         N::Let(_, a, b) | N::Assert(a, _, b) => { walk(a, f); if let Some(b) = b { walk(b, f) } }
+        N::Scope(b, ..) => walk(b, f),
         N::Block(l, t) => { all(l); if let Some(t) = t { walk(t, f) } }
         N::If(a, b, c) => { walk(a, f); walk(b, f); if let Some(c) = c { walk(c, f) } }
         N::ForRange(_, _, a, b, _, c) => { walk(a, f); walk(b, f); walk(c, f) }

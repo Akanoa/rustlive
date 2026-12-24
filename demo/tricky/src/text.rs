@@ -1,0 +1,26 @@
+//! What a function prints is part of what it does.
+use std::str::Chars;
+
+pub fn greet(names: &[&str]) { print!("hello"); for n in names { print!(" {n}"); } println!(); println!("done"); }
+
+/// An iterator of `std` in one of our structs.
+pub struct Scanner<'src> { chars: Chars<'src>, next: Option<char>, line: usize }
+impl<'src> Scanner<'src> {
+    pub fn new(src: &'src str) -> Self { let mut chars = src.chars(); let next = chars.next(); Self { chars, next, line: 1 } }
+    pub fn advance(&mut self) -> Option<char> { let c = self.next?; if c == '\n' { self.line += 1; } self.next = self.chars.next(); Some(c) }
+    pub fn rest(&self) -> &'src str { self.chars.as_str() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scanning() {
+        let mut s = Scanner::new("a\nbc");
+        assert_eq!([s.advance(), s.advance(), s.advance()], [Some('a'), Some('\n'), Some('b')]);
+        assert_eq!((s.line, s.rest()), (2, ""));
+        assert_eq!((s.advance(), s.advance()), (Some('c'), None));
+    }
+    /// `check.sh` looks for this in the output.
+    #[test] fn printing() { greet(&["a", "b"]); }
+}

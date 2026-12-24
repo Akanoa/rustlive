@@ -1119,7 +1119,10 @@ pub fn generate(krate: &Path, verbose: bool) -> Res<Summary> {
     let (base, app, dump) = (out.join("base"), out.join("app"), out.join("dump"));
     let _ = std::fs::remove_dir_all(base.join("src")); let _ = std::fs::remove_dir_all(app.join("src")); let _ = std::fs::remove_dir_all(&dump);
     mirror(&krate, &base)?; mirror(&krate, &app)?;
-    copy(&krate.join("src"), &base.join("src"))?; copy(&krate.join("src"), &app.join("src"))?;
+    // Taken before the copy: what changes after this moment counts as an edit.
+    let stamps = { let src = krate.join("src"); let mut l = vec![]; files(&src, &mut l); l.iter().filter_map(|f| Some(format!("{}\t{}\n", f.strip_prefix(&src).ok()?.display(), crate::stamp_text(crate::stamp(f)?)))).collect::<String>() };
+    copy(&krate.join("src"), &base.join("src"))?;
+    put(&base.join("stamps.txt"), &stamps)?; copy(&krate.join("src"), &app.join("src"))?;
     put(&base.join("Cargo.toml"), &manifest(&krate, "")?)?;
     let me = env!("CARGO_MANIFEST_DIR");
     put(&app.join("Cargo.toml"), &(manifest(&krate, &format!("\n[dependencies.rustlive]\npath = {me:?}\n"))? + "\n[profile.dev.package.rustlive]\nopt-level = 3\n[profile.dev.package.syn]\nopt-level = 3\n[profile.dev.package.proc-macro2]\nopt-level = 3\n"))?;
