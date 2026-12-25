@@ -32,8 +32,8 @@ pub struct FnE {
     /// Where names in its body are looked up: a function can have items of its own.
     pub scope: String,
     pub is_test: bool,
-    /// Where it comes from: `impl Trait for Type`.
-    pub imp: Option<Rc<(Type, Option<Path>, Generics)>>,
+    /// Where it comes from: `impl Trait for Type`, and the types that are defined there.
+    pub imp: Option<Rc<(Type, Option<Path>, Generics, Vec<String>)>>,
     pub file: Rc<std::path::PathBuf>,
     /// The compiled version, used until this function is edited.
     pub native: std::cell::Cell<Option<crate::eval::Native>>,
@@ -60,7 +60,7 @@ pub struct Prog {
     /// Paths compiled code provides, e.g. `HttpResponse::Ok`.
     pub provided: std::collections::HashSet<String>,
     pub file: Rc<std::path::PathBuf>,
-    imp: Option<Rc<(Type, Option<Path>, Generics)>>,
+    imp: Option<Rc<(Type, Option<Path>, Generics, Vec<String>)>>,
     /// Types whose definition changed since the build.
     pub stale: Vec<String>,
     /// The types that compiled code knows, as they were when it was built.
@@ -266,7 +266,7 @@ impl Prog {
                 if let Some(t) = &trn {
                     if !self.types[id as usize].traits.contains(t) { self.types[id as usize].traits.push(t.clone()); }
                 }
-                self.imp = Some(Rc::new(((*im.self_ty).clone(), im.trait_.as_ref().map(|t| t.1.clone()), im.generics.clone())));
+                self.imp = Some(Rc::new(((*im.self_ty).clone(), im.trait_.as_ref().map(|t| t.1.clone()), im.generics.clone(), im.items.iter().filter_map(|i| if let ImplItem::Type(t) = i { Some(t.ident.to_string()) } else { None }).collect())));
                 for it in im.items {
                     match it {
                         ImplItem::Fn(f) if off(&f.attrs) => {}
@@ -424,7 +424,7 @@ impl Prog {
         }
         self.imp = imp;
         // The same method from another `impl` of this type is another function.
-        let who = |i: &Option<Rc<(Type, Option<Path>, Generics)>>| i.as_ref().map(|i| (i.0.clone(), i.1.clone()));
+        let who = |i: &Option<Rc<(Type, Option<Path>, Generics, Vec<String>)>>| i.as_ref().map(|i| (i.0.clone(), i.1.clone()));
         let base = key;
         let mut key = base.clone();
         for n in 2.. {

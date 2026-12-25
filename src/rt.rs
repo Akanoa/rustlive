@@ -599,6 +599,13 @@ fn load(f: &Path) -> Result<fn(&mut Reg), String> {
 fn load(_: &Path) -> Result<fn(&mut Reg), String> { Err("only on x86-64 Linux".into()) }
 fn list(root: &Path) -> Vec<PathBuf> { let mut l = vec![]; files(root, &mut l); l }
 fn say(s: String) { eprintln!("[live] {s}"); }
+/// Every thread finds out about an edit by itself. The first one says so.
+fn say_once(what: &str, more: &str) {
+    static SAID: std::sync::Mutex<(u64, std::collections::BTreeSet<String>)> = std::sync::Mutex::new((0, std::collections::BTreeSet::new()));
+    let (mut s, g) = (SAID.lock().unwrap_or_else(|e| e.into_inner()), GEN.load(Relaxed));
+    if s.0 != g { *s = (g, Default::default()); }
+    if s.1.insert(what.into()) { say(format!("{what}{more}")); }
+}
 
 pub fn init(s: Setup) {
     if SETUP.set(s).is_err() { return; }
@@ -620,6 +627,16 @@ pub fn init(s: Setup) {
             if now != seen { seen = now; GEN.fetch_add(1, Relaxed); }
         }
     });
+    // What an edit needs, new compiled code or even a new version of the app, takes a
+    // while. So look at it right away, not when somebody calls the function.
+    if std::env::var_os("LIVE_PATCH").is_some() { std::thread::spawn(|| {
+        let mut last = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let g = GEN.load(Relaxed);
+            if g != last { last = g; let _ = std::panic::catch_unwind(|| { current(); }); }
+        }
+    }); }
 }
 fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).collect() }
 fn start() -> Live {
@@ -673,30 +690,26 @@ fn sync(l: &mut Live) {
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
         let parsed = crate::parse_text(f, crate::without_tests(&new));
         l.text.insert(f.clone(), new);
-        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say(format!("syntax error, keeping the previous version: {e}")); l.broken.insert(f.clone(), e); } }
+        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
     let mut why = vec![];
     let changed = p.finish();
-    // Calls that no compiled code makes yet can be added to the running app. Functions
-    // that need more than that are compiled again, one by one.
-    let had = COUNT.load(Acquire);
-    let g = reg();
-    let new: Vec<String> = changed.iter().filter_map(|k| p.fnames.get(k)).filter(|i| { let f = &p.fns[**i as usize]; f.built.as_ref().map_or(true, |b| b.0 == f.sig && *b.1 != *f.body) }).filter_map(|i| check(p, *i as usize, &g).err()).filter(|e| e.contains(NEW)).collect();
-    if !new.is_empty() && l.broken.is_empty() && patch(&new.join("; "), had, &[]) { for f in &p.fns { *f.code.borrow_mut() = None; } }
-    p.provided = provided(&reg());
+    // Calls that no compiled code makes yet can be added to the running app. With them
+    // we ask for the function itself in its new version, in case that is not enough.
     let (had, g) = (COUNT.load(Acquire), reg());
     let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g).err()?))).filter(|x| !x.1.is_empty()).collect();
-    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() { patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>()); }
+    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>()) { for f in &p.fns { *f.code.borrow_mut() = None; } }
+    p.provided = provided(&reg());
     let reg = reg();
     for k in changed {
         let Some(&i) = p.fnames.get(&k) else { continue };
         let f = &p.fns[i as usize];
         // Undoing an edit brings the compiled version back.
-        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say(format!("{k}: back to the compiled version")); continue; }
+        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say_once(&format!("{k}: back to the compiled version"), ""); continue; }
         f.over.set(false);
-        if let Ok(Some(n)) = over(p, i as usize, &reg) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say(format!("{k}: new version compiled")); continue; }
+        if let Ok(Some(n)) = over(p, i as usize, &reg) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{k}: new version compiled"), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
-        match r { Ok(()) => { f.live.set(true); say(format!("{k}: updated in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } Err(e) => { f.live.set(false); why.push(format!("{k}: {e}")); } }
+        match r { Ok(()) => { f.live.set(true); say_once(&format!("{k}: updated"), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } Err(e) => { f.live.set(false); why.push(format!("{k}: {e}")); } }
     }
     for s in p.stale.drain(..) { why.push(format!("type {s} changed")); }
     if !why.is_empty() {
@@ -746,8 +759,8 @@ impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.set(self.0)); } }
 struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<String> }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
 fn rebuild(why: &str) {
-    if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say("keeping the previous version".into()); }
-    say(format!("needs a rebuild: {why}")); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
+    if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say_once("keeping the previous version", ""); }
+    say_once(&format!("needs a rebuild: {why}"), ""); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
 fn finish(key: &str, r: R) -> V {
     match r {
         Ok(v) => v,

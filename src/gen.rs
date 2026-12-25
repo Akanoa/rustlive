@@ -878,7 +878,7 @@ impl Gen {
     /// The function in its new version, compiled outside of the app: it sees what its
     /// module sees, and a method becomes one of a trait that only we know.
     fn over(&self, f: &FnE, lib: &str, bad: &HashSet<String>) -> Option<String> {
-        if f.key.contains("::fmt@") || f.sig.generics.type_params().next().is_some() { return None; }
+        if f.sig.generics.type_params().next().is_some() { return None; }
         let at = |m: &str| { let m = strip(m); if matches!(m.as_str(), "lib" | "main") { format!("::{lib}") } else { format!("::{lib}::{m}") } };
         let here = at(&f.module);
         // `crate::`, `self::` and `super::` start from somewhere else now.
@@ -899,7 +899,29 @@ impl Gen {
             }
             out
         }
-        let go = |t: TokenStream| moved(t, lib, &here).to_string();
+        // `include_str!("x.html")` looks next to the file, `Self::Error` is in the `impl`.
+        fn fixed_up(t: TokenStream, dir: &Path, own: &HashMap<String, TokenStream>) -> TokenStream {
+            let l: Vec<TokenTree> = t.into_iter().collect();
+            let is = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+            let (mut out, mut i) = (TokenStream::new(), 0);
+            while i < l.len() {
+                match &l[i] {
+                    TokenTree::Group(g) => {
+                        let file = if i > 1 && is(l.get(i - 1), '!') && matches!(&l[i - 2], TokenTree::Ident(m) if m == "include_str" || m == "include_bytes" || m == "include") { syn::parse2::<syn::LitStr>(g.stream()).ok() } else { None };
+                        let inner = match file { Some(f) => { let p = dir.join(f.value()); let p = p.to_string_lossy(); quote::quote!(#p) } None => fixed_up(g.stream(), dir, own) };
+                        let mut n = proc_macro2::Group::new(g.delimiter(), inner); n.set_span(g.span()); out.extend([TokenTree::Group(n)]);
+                    }
+                    TokenTree::Ident(s) if s == "Self" && is(l.get(i + 1), ':') && matches!(l.get(i + 3), Some(TokenTree::Ident(n)) if own.contains_key(&n.to_string())) => { if let TokenTree::Ident(n) = &l[i + 3] { out.extend(own[&n.to_string()].clone()); } i += 3; }
+                    t => out.extend([t.clone()]),
+                }
+                i += 1;
+            }
+            out
+        }
+        let dir = self.root_src.join(f.file.strip_prefix(&self.root).ok()?.parent()?);
+        let mut own = HashMap::new();
+        if let Some(im) = &f.imp { if let Some(tr) = &im.1 { let t = &im.0; for n in &im.3 { let id = quote::format_ident!("{n}"); own.insert(n.clone(), quote::quote!(<#t as #tr>::#id)); } } }
+        let go = |t: TokenStream| moved(fixed_up(t, &dir, &own), lib, &here).to_string();
         // The items of its module, which may be inside of the file's.
         let mut items = syn::parse_file(self.src.get(&*f.file)?).ok()?.items;
         let file = module(&self.root, &f.file);
@@ -916,11 +938,22 @@ impl Gen {
             None => { let _ = writeln!(out, "{}", go(quote::quote!(#(#attrs)* pub #sig #body))); }
             Some(i) => {
                 let (t, g) = (&i.0, &i.2);
+                // Inside of an `impl`, the methods of its trait can be used without importing it.
+                if let Some(tr) = &i.1 { let mut tr = tr.clone(); for s in &mut tr.segments { s.arguments = syn::PathArguments::None; } let _ = writeln!(out, "{}", go(quote::quote!(use #tr as _;))); }
                 let (params, _, wher) = g.split_for_impl();
                 let mut decl = f.sig.clone();
                 for a in &mut decl.inputs { match a { FnArg::Receiver(r) => if r.reference.is_none() { r.mutability = None; }, FnArg::Typed(t) => *t.pat = syn::parse_quote!(_) } }
-                let _ = writeln!(out, "trait __Over {{ {}; }}\n{}", go(quote::quote!(#decl)), go(quote::quote!(impl #params __Over for #t #wher { #(#attrs)* #sig #body })));
+                let _ = writeln!(out, "trait __Over: Sized {{ {}; }}\n{}", go(quote::quote!(#decl)), go(quote::quote!(impl #params __Over for #t #wher { #(#attrs)* #sig #body })));
                 let t = elided(t);
+                if let Some(how) = f.key.split("::fmt@").nth(1) {
+                    // Its native version formats the value. This one has to be asked for.
+                    let how = if how == "Debug" { "Debug" } else { "Display" };
+                    let _ = writeln!(out, "struct __Fmt<'a>(&'a {t});\nimpl ::std::fmt::{how} for __Fmt<'_> {{ fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ <{t} as __Over>::fmt(self.0, f) }} }}", t = txt(&i.0));
+                    if !l.contains("&*x));") { return None; }
+                    l = l.replace("&*x));", "__Fmt(&*x)));");
+                    let _ = writeln!(out, "pub fn register(r: &mut Reg) {{\n{}\n}}", l.replace("crate::", &format!("::{lib}::")));
+                    return Some(out);
+                }
                 let old = match &i.1 { None => format!("<{t}>::{name}("), Some(tr) => format!("<{t} as {}>::{name}(", elided(tr)) };
                 if !l.contains(&old) { return None; }
                 l = l.replace(&old, &format!("<{t} as __Over>::{name}("));
