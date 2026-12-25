@@ -12,8 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -V && cargo -V
       - run: cargo build --release --quiet
-      - run: |
-          export LIVE_LOG=2
+      - if: always()
+        run: |
+          set +e; export LIVE_LOG=2
           for d in live many; do echo "=== $d"; ./demo/$d/run.sh > /tmp/$d.txt; echo "=== $d exit $?"; cat /tmp/$d.txt; grep -v "^not live\|^\[time\]" demo/$d/target/err.txt | cut -c1-1500 | head -150; done; true
-      - run: |
-          cd demo/live/target/rustlive; cat args/lib-live-* | tr '\n' ' '; echo; cat args/bin-live-* | tr '\n' ' '; echo; ls -R patch | head -20
+      - if: always()
+        run: |
+          set +e; cd demo/live/target/rustlive; cat args/lib-live-* | tr '\n' ' '; echo; cat args/bin-live-* | tr '\n' ' '; echo; ls -R patch | head -20
