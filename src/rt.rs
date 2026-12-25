@@ -617,8 +617,9 @@ static BROKEN: AtomicU64 = AtomicU64::new(u64::MAX);
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Asks `rustlive hybrid <dir> run`, which is waiting for this, for the compiled
 /// code that the current source needs. `had` is how many patches the caller knows.
-/// Without `what`, only in case that rustc knows of something that we do not.
-fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
+/// Without `what`, only in case that rustc knows of something that we do not. If somebody
+/// else got something while we waited for our turn, `enough` says whether that will do.
+fn patch(what: &str, had: usize, whole: &[&str], enough: impl Fn() -> bool) -> bool {
     // What did not work, so that every thread does not try it again.
     static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
     let Some(dir) = std::env::var_os("LIVE_PATCH").map(PathBuf::from) else { return false };
@@ -627,7 +628,7 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have asked for the same while we waited.
     let n = COUNT.load(Acquire);
-    if n > had { return true; }
+    if n > had && enough() { return true; }
     let this = (GEN.load(Relaxed), format!("{} {what} {}", cur(), whole.join(" ")));
     if *one == this { return false; }
     let t = std::time::Instant::now();
@@ -716,7 +717,7 @@ pub fn init(me: &'static Me, s: Setup) {
                 // but not for these types, or code that does not compile.
                 let p = current();
                 let l: Vec<&str> = p.fns.iter().filter(|f| f.live.get() && !f.over.get() && f.built.is_some()).map(|f| f.key.as_str()).collect();
-                !l.is_empty() && patch("", COUNT.load(Acquire), &l)
+                !l.is_empty() && patch("", COUNT.load(Acquire), &l, || true)
             }).unwrap_or(false); }
             ASKED.store(edit, Release);
             // Every thread looks again at what the last edit changed.
@@ -795,7 +796,12 @@ fn sync(l: &mut Live) {
     // we ask for the function itself in its new version, in case that is not enough.
     let (had, g) = (COUNT.load(Acquire), reg());
     let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g, &l.text).err()?))).filter(|x| !x.1.is_empty()).collect();
-    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>()) { for f in &p.fns { *f.code.borrow_mut() = None; } }
+    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>(), || {
+        // What was made in the meantime may have been for the edit before this one.
+        for f in &p.fns { *f.code.borrow_mut() = None; }
+        let g = reg();
+        changed.iter().filter_map(|k| p.fnames.get(k)).all(|i| over(p, *i as usize, &g, &l.text).map_or_else(|e| e.is_empty(), |_| true))
+    }) { for f in &p.fns { *f.code.borrow_mut() = None; } }
     p.provided = provided(&reg());
     let reg = reg();
     for k in changed {
@@ -810,9 +816,9 @@ fn sync(l: &mut Live) {
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
     for s in p.stale.drain(..) { why.push(format!("type {s} changed")); }
-    if !why.is_empty() {
-        rebuild(&why.join("; "));
-    }
+    // Saved again in the meantime? Then this is about a version that is gone already, and
+    // the compiled code that came may have been for the new one, which is next.
+    if !why.is_empty() && GEN.load(Relaxed) == l.gen { rebuild(&why.join("; ")); }
 }
 /// Which version of what is new in its module.
 fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
@@ -892,11 +898,11 @@ fn finish(key: &str, r: R) -> V {
                     // The next call gets this version after all, compiled.
                     let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| mine(&mut l.borrow_mut()).as_ref().map_or(0, |l| added(f, &l.text))));
                     let there = |g: &Reg| g.over.iter().any(|x| x.0 == key && x.1 == v);
-                    if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && (there(&reg()) || patch(&s, COUNT.load(Acquire), &[key])) {
+                    if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && (there(&reg()) || patch(&s, COUNT.load(Acquire), &[key], || there(&reg()))) {
                         if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {}: not supported: {s}. It is compiled now, try again", full(key)); }
                     }
                 }
-                rebuild(&format!("{}: not supported: {s}", full(key)));
+                if LIVE.with(|l| mine(&mut l.borrow_mut()).as_ref().map_or(true, |l| l.gen == GEN.load(Relaxed))) { rebuild(&format!("{}: not supported: {s}", full(key))); }
                 panic!("rustlive: {}: not supported: {s}", full(key))
             }
             _ => panic!("rustlive: stray control flow"),
@@ -984,7 +990,7 @@ impl Host for Auto {
         let had = REG.with(|r| mine(&mut r.borrow_mut()).as_ref().map_or(0, |r| r.0));
         // rustc looked at this edit already. There is no wrapper that would do.
         if ASKED.load(Acquire) == EDITS.load(Relaxed) && COUNT.load(Acquire) == had { return false; }
-        patch(&format!("uses {what}"), had, &[])
+        patch(&format!("uses {what}"), had, &[], || true)
     }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let (g, (path, full)) = (reg(), named(path));

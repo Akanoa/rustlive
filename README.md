@@ -79,7 +79,7 @@ lines, with no code written for it:
 | Edit an SQL query, get the new HTTP response | 4.8 ms | not measured |
 | Edit that needs a call never compiled before | 0.9 s, no restart | not measured |
 | Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
-| The same, if you look 1.5 s after saving | 2 ms | |
+| The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
 | Changed signature | 10 s, the old version answers meanwhile | not measured |
 | First run, in a project that plain cargo built before | 37 s, 0.5 GB more | |
 | First run, from an empty folder | 2.5 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |

@@ -21,6 +21,11 @@ N='#[derive(Debug)] struct New { a: u32 }'; H='fn new(a: u32) -> New { New { a }
 edit "a new type for a function of a library"  'counter::show(New { a: n })'                                              '^New { a: 7 }'        "$N"
 edit "and a new helper that makes it"          'counter::show(new(n + 1))'                                                '^New { a: 8 }'        "$N $H"
 edit "only the helper changed"                 'counter::show(new(n + 1))'                                                '^New { a: 80 }'       "$N ${H/New { a \}/New { a: a * 10 \}}"
+# Whoever writes fast saves again while the last edit is still being compiled.
+for i in 1 2 3; do
+  printf '%s\n' "${O/'format!("start {}", secret(&Known { a: n }))'/"std::thread::spawn(move || format!(\"first $i {n}\")).join().unwrap()"}" > $F; sleep .1
+  edit "two edits in a row, $i"                    "format!(\"second $i {:?}\", std::time::Duration::from_millis($i).checked_div($i))"   "^second $i Some(1ms)"
+done
 [ "$(grep -c "building the new version" target/err.txt)" = 0 ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }
 printf '%s\n' "${O/'pub a: u32 }'/'pub a: u32, pub b: u8 }'}" | sed 's/start {}", secret(&Known { a: n })/size {}", std::mem::size_of::<Known>()/' > $F; printf '%-44s' "a type that compiled code knows"; sees "^size 8" || bad=1
 exit $bad
