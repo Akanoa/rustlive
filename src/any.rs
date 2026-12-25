@@ -1,0 +1,125 @@
+//! What the generator writes for a type that it sees, for one that it does not see: inside
+//! of a generic function, `T` may be a number, a list of your own types, or a reference.
+//! Which it is, is known when machine code is made (see `ask.rs`), and then these fit.
+//!
+//! The same rules as in `gen.rs`: `to_v`, `see` and `from_v` there.
+use crate::of::Of;
+use crate::rt::*;
+use crate::value::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasher, Hash};
+
+pub trait Shape: Sized {
+    /// Hands it over.
+    fn to_v(x: Self) -> V;
+    /// It stays where it is. `sh`: behind a `&`, so never written to.
+    fn see(x: &Self, sh: bool) -> V;
+    fn from_v(v: V) -> Option<Self>;
+    /// How to look into it.
+    const TABLE: &'static Vt;
+}
+impl<X> Shape for X {
+    default fn to_v(x: X) -> V { Of::own(x) }
+    default fn see(x: &X, sh: bool) -> V { Of::lend(x, sh) }
+    default fn from_v(v: V) -> Option<X> { Of::take(v) }
+    default const TABLE: &'static Vt = X::VT;
+}
+/// For the types whose shape we know, whatever is in them.
+trait Look: Sized {
+    fn open(x: &Self) -> V;
+    fn store(x: &mut Self, v: &V) -> Option<bool>;
+    const LOOK: &'static Vt = &Vt { prim: None, open: Some(unsafe { opener::<Self>(Self::open) }), store: Some(unsafe { storer::<Self>(Self::store) }), ..<Self as Known>::SHAPED };
+}
+fn there<X: Look>(x: &X, sh: bool) -> V { Ext::lend(x as *const X as *const (), X::LOOK, sh) }
+fn see<X>(x: &X) -> V { Shape::see(x, false) }
+fn from<X>(v: V) -> Option<X> { Shape::from_v(v) }
+fn list<'a, X: 'a>(l: impl Iterator<Item = &'a X>, sh: bool) -> V { let mut o = vals(); for x in l { o.push(Shape::see(x, sh)); } arr(o) }
+fn own<X>(l: impl Iterator<Item = X>) -> V { let mut o = vals(); for x in l { o.push(Shape::to_v(x)); } arr(o) }
+
+macro_rules! shape { ([$($g:tt)*] $t:ty, |$x:pat_param| $to:expr, |$v:ident| $from:expr) => {
+    impl<$($g)*> Shape for $t {
+        fn to_v($x: $t) -> V { $to }
+        fn see(x: &$t, sh: bool) -> V { there(x, sh) }
+        fn from_v($v: V) -> Option<$t> { $from }
+        const TABLE: &'static Vt = <$t as Look>::LOOK;
+    }
+} }
+shape!([X] Vec<X>, |x| own(x.into_iter()), |v| Of::vec_from(v, from));
+impl<X> Look for Vec<X> { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_vec(x, v, see, from) } }
+shape!([X] VecDeque<X>, |x| own(x.into_iter()), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(|l| l.into())));
+impl<X> Look for VecDeque<X> { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_deque(x, v, see, from) } }
+shape!([X] Option<X>, |x| match x { Some(x) => some(Shape::to_v(x)), None => none() }, |v| Of::opt_from(v, from));
+impl<X> Look for Option<X> { fn open(x: &Self) -> V { match x { Some(x) => some(see(x)), None => none() } } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_opt(x, v, see, from) } }
+shape!([X, Y] Result<X, Y>, |x| match x { Ok(x) => ok(Shape::to_v(x)), Err(x) => err(Shape::to_v(x)) }, |v| Of::res_from(v, from, from));
+impl<X, Y> Look for Result<X, Y> { fn open(x: &Self) -> V { match x { Ok(x) => ok(see(x)), Err(x) => err(see(x)) } } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_res(x, v, see, from, see, from) } }
+
+macro_rules! map { ([$($g:tt)*] $t:ty, $k:ty, $x:ty) => {
+    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for (k, x) in x { m.push((Shape::to_v(k), Shape::to_v(x))); } map_v(m, false) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, from).map(|l| l.into_iter().collect())));
+    impl<$($g)*> Look for $t {
+        fn open(x: &Self) -> V { let mut m = pairs_v(); for (k, x) in x.iter() { m.push((key(k), see(x))); } map_v(m, false) }
+        fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, false, |m| m.len(), |m, k: &$k| m.get_mut(k).map(|x| x as *mut $x), |m, k, v| { m.insert(k, v); }, from, see, from) }
+    }
+} }
+macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
+    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } map_v(m, true) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, |_| Some(())).map(|l| l.into_iter().map(|x| x.0).collect())));
+    impl<$($g)*> Look for $t {
+        fn open(x: &Self) -> V { let mut m = pairs_v(); for k in x.iter() { m.push((key(k), V::Unit)); } map_v(m, true) }
+        fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
+    }
+} }
+/// Maps are looked at through a copy of their keys.
+fn key<K>(k: &K) -> V { match Shape::see(k, true) { V::Ext(_) => Of::shared(k), v => v } }
+map!([K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
+map!([K: Ord, X] BTreeMap<K, X>, K, X);
+set!([K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
+set!([K: Ord] BTreeSet<K>, K);
+
+macro_rules! tuple { ($n:literal, $($x:ident $v:ident $i:tt),*) => {
+    shape!([$($x),*] ($($x,)*), |x| tuple(vec![$(Shape::to_v(x.$i)),*]), |v| { let [$($v),*] = tup_from::<$n>(v)?; Some(($(from($v)?,)*)) });
+    impl<$($x),*> Look for ($($x,)*) {
+        fn open(x: &Self) -> V { tuple(vec![$(see(&x.$i)),*]) }
+        fn store(x: &mut Self, v: &V) -> Option<bool> { let f = tup_from::<$n>(v.clone())?; let mut c = false; $(c |= Of::put(&mut x.$i, &f[$i], see, from)?;)* Some(c) }
+    }
+} }
+tuple!(1, A a 0); tuple!(2, A a 0, B b 1); tuple!(3, A a 0, B b 1, C c 2); tuple!(4, A a 0, B b 1, C c 2, D d 3);
+tuple!(5, A a 0, B b 1, C c 2, D d 3, E e 4); tuple!(6, A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
+shape!([X, const N: usize] [X; N], |x| own(x.into_iter()), |v| Of::or_whole(v, |v| Of::vec_from(v, from).and_then(|l| l.try_into().ok())));
+impl<X, const N: usize> Look for [X; N] {
+    fn open(x: &Self) -> V { list(x.iter(), false) }
+    fn store(x: &mut Self, v: &V) -> Option<bool> { let V::A(a) = v else { return None }; let a = a.v.borrow().clone(); if a.len() != N { return None; } let mut c = false; for (x, v) in x.iter_mut().zip(&a) { c |= Of::put(x, v, see, from)?; } Some(c) }
+}
+
+macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr) => {
+    impl<$($g)*> Shape for $t { fn to_v($x: $t) -> V { $to } fn see($y: &$t, $s: bool) -> V { $see } fn from_v($v: V) -> Option<$t> { $from } }
+} }
+other!([] (), |x| { let () = x; V::Unit }, |x, s| { let _ = (x, s); V::Unit }, |v| { let _ = v; Some(()) });
+other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::from_v(v).map(Box::new));
+other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v));
+other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a))));
+// Of numbers and the like: the interpreter has its own.
+fn ends<X>(v: V, inc: bool) -> Option<(X, X)> { let V::Range(r) = v else { return None }; if r.2 != inc { return None; } Some((from(r.0.clone())?, from(r.1.clone())?)) }
+other!([X] std::ops::Range<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.start), Shape::to_v(x.end), false) } else { Of::own(x) },
+    |x, s| if X::PLAIN.is_some() { range(see(&x.start), see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, false).map(|x| x.0..x.1)));
+other!([X] std::ops::RangeInclusive<X>, |x| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::own(x) },
+    |x, s| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, true).map(|x| x.0..=x.1)));
+// What a reference points to stays for good: nobody can tell how long it is needed.
+other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x, true) }, |v| at(v, false).map(|p| unsafe { &*p }));
+other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| Shape::see(&**x, s), |v| at(v, true).map(|p| unsafe { &mut *p }));
+impl<'a, X> Shape for &'a [X] {
+    fn to_v(x: Self) -> V { list(x.iter(), true) }
+    fn see(x: &Self, _: bool) -> V { there(x, true) }
+    fn from_v(v: V) -> Option<Self> {
+        if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
+        if let Some(p) = <Vec<X> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
+        Of::vec_from(v, from).map(|x| &*x.leak())
+    }
+    const TABLE: &'static Vt = <Self as Look>::LOOK;
+}
+impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(_: &mut Self, _: &V) -> Option<bool> { None } }
+/// A place for it that stays.
+fn at<X>(v: V, mutable: bool) -> Option<*mut X> {
+    if let Some(p) = <X as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(p); }
+    // Made for this. Nobody would see what changes in it.
+    if mutable { return None; }
+    Some(Box::into_raw(Box::new(from::<X>(v)?)))
+}

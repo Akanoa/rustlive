@@ -50,6 +50,32 @@ pub struct FnE {
 }
 pub struct Global { pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
 
+/// All names in it, but not those of lifetimes.
+pub fn idents(t: proc_macro2::TokenStream) -> Vec<String> {
+    fn go(t: proc_macro2::TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, proc_macro2::TokenTree::Punct(p) if p.as_char() == '\''); match t { proc_macro2::TokenTree::Ident(i) if !was => out.push(i.to_string()), proc_macro2::TokenTree::Group(g) => go(g.stream(), out), _ => {} } } }
+    let mut out = vec![]; go(t, &mut out); out
+}
+/// `T` of the function and of its `impl`.
+pub fn type_params(f: &FnE) -> Vec<String> {
+    let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();
+    of(&f.sig.generics).into_iter().chain(f.imp.iter().flat_map(|i| of(&i.2))).collect()
+}
+/// A generic function is interpreted without knowing what `T` is. That is enough if it only
+/// passes such values on, or calls their methods. If not, this says what it asks for.
+pub fn asks_type(f: &FnE) -> Option<String> {
+    let (s, imp) = (&f.sig, f.imp.as_ref().map(|i| &i.2));
+    let l = type_params(f);
+    if l.is_empty() && !quote::quote!(#s).to_string().contains("impl ") { return None; }
+    let (g, w, args) = (&s.generics, &s.generics.where_clause, &s.inputs);
+    let (ig, iw) = (imp, imp.and_then(|g| g.where_clause.as_ref()));
+    for i in idents(quote::quote!(#g #w #args #ig #iw)) { if matches!(i.as_str(), "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Future" | "IntoFuture" | "Stream" | "Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator") { return Some(format!("takes a value with `{i}`")); } }
+    let body = &f.body; let body = idents(quote::quote!(#body));
+    if let Some(i) = body.iter().find(|i| l.contains(i)) { return Some(format!("uses its type parameter `{i}`")); }
+    // The result can only be of the right type if we know which.
+    let ret = &s.output;
+    if idents(quote::quote!(#ret)).iter().any(|i| l.contains(i)) { if let Some(i) = body.iter().find(|i| matches!(i.as_str(), "parse" | "into" | "try_into" | "default" | "collect" | "sum" | "product" | "from" | "try_from" | "from_iter" | "from_str" | "deserialize" | "transmute")) { return Some(format!("makes a value of an unknown type with `{i}`")); } }
+    None
+}
 /// Tells versions of a function apart. `more`: of what comes along with it.
 pub fn finger(sig: &Signature, body: &Block, more: u64) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (quote::quote!(#sig #body).to_string(), more).hash(&mut h); h.finish() }
 /// The items of a module inside of this file, `a::b` or nothing for the file's own.

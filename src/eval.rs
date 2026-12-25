@@ -93,7 +93,7 @@ impl In {
             let a = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();
             let a: Vec<V> = a;
             self.host.note(&self.p.fns[id as usize].key);
-            return match n(a) { Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
+            return match n(a) { Some(_) if lost() => un(format!("what the compiled `{}` changed", self.p.fns[id as usize].key)), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
         } }
         let c = self.code(id);
         self.depth += 1;

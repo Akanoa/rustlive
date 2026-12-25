@@ -197,10 +197,13 @@ fn forever(t: &Type) -> String {
 }
 /// A borrowed value kept past the call has no owner here, so say `'static` and
 /// rely on the wrapper being used only while the original lives.
-fn fixed(t: &Type) -> String {
+fn fixed(t: &Type) -> String { fixed_text(t) }
+fn fixed_text(t: &impl ToTokens) -> String {
     fn go(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter(); while let Some(t) = it.next() { match t { TokenTree::Punct(p) if p.as_char() == '\'' => { it.next(); out.extend(quote::quote!('static)); } TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), go(g.stream())); n.set_span(g.span()); out.push(TokenTree::Group(n)); } t => out.push(t) } } out.into_iter().collect() }
     go(t.to_token_stream()).to_string()
 }
+/// Is one of these names in it?
+fn mentions(t: &impl ToTokens, names: &HashSet<String>) -> bool { !names.is_empty() && crate::prog::idents(t.to_token_stream()).iter().any(|i| names.contains(i)) }
 /// `fn(&str) -> String`, comparable between places that write it differently.
 fn fn_norm(t: &Type) -> String { let Type::BareFn(f) = t else { return String::new() }; let n = |t: &Type| if matches!(t, Type::Reference(_)) { format!("&{}", crate::prog::norm(t)) } else { crate::prog::norm(t) }; format!("fn({})->{}", f.inputs.iter().map(|a| n(&a.ty)).collect::<Vec<_>>().join(","), if let ReturnType::Type(_, t) = &f.output { n(t) } else { "()".into() }) }
 fn formatter(t: &Type) -> bool { matches!(t, Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "Formatter") }
@@ -610,6 +613,8 @@ impl Gen {
         if bare != callee { all.push((bare, false)); }
         // Iterator adaptors taking a closure: the interpreter has its own, and theirs have no name.
         if c.path.contains(" as std::iter::Iterator>::") && c.params.iter().any(|p| p.starts_with("{closure@")) && M::of(last_seg(&c.path)) != M::Other { return None; }
+        // `mem::swap(a, b)` of what we do not know: it would swap our names for them.
+        if c.params.iter().any(|p| p.strip_prefix("&mut ").or_else(|| p.strip_prefix("&'").and_then(|p| p.split_once(" mut ")).map(|p| p.1)).map_or(false, |p| n.generics.contains(p.trim()))) { return None; }
         if last_seg(&c.path) == "spawn" && c.params.iter().any(|p| p.starts_with("{closure@")) || callee.contains("rt::Dyn as") || callee.contains("rt::Dyn>::into") { return None; }
         if c.path.contains("::<&str>") { all.push((&callee, true)); if bare != callee { all.push((bare, true)); } }
         all.into_iter().rev().fold(None, |alt, (f, keep)| { let mut l = self.shim_as(c, n, id, method, f, keep)?; l.alt = alt.map(Box::new); Some(l) })
@@ -657,13 +662,22 @@ impl Gen {
     }
 
     /// The app's own types, field by field. Lives next to the type, so private fields are fine.
-    fn conv(&self, t: &crate::prog::Ty, inst: Option<&Vec<Type>>) -> Option<Line> {
+    /// `inst`: with these parameters. `any`: with all there may be, which it does not know.
+    fn conv(&self, t: &crate::prog::Ty, inst: Option<&Vec<Type>>, any: bool) -> Option<Line> {
         let (key, n) = (&t.key, &t.name);
         let vars: Vec<(String, &Fields)> = match t.src.as_ref()? { Item::Struct(s) => vec![(n.clone(), &s.fields)], Item::Enum(e) => e.variants.iter().map(|v| (format!("{}{n}::{}", v.attrs.iter().filter(|a| a.path().is_ident("cfg")).map(|a| txt(a) + " ").collect::<String>(), v.ident), &v.fields)).collect(), _ => return None };
         let g = match t.src.as_ref()? { Item::Struct(s) => &s.generics, Item::Enum(s) => &s.generics, _ => return None };
         let mut with = HashMap::new();
         for (p, a) in g.type_params().zip(inst.into_iter().flatten()) { with.insert(p.ident.to_string(), a.to_token_stream()); }
-        let params: Vec<String> = g.lifetimes().map(|_| "'static".to_string()).chain(inst.into_iter().flatten().map(fixed)).collect();
+        // A `V` of theirs is not our `V`.
+        let mine = |i: &proc_macro2::Ident| quote::format_ident!("{}__", i);
+        if any { for p in &g.params { if let GenericParam::Type(syn::TypeParam { ident: i, .. }) | GenericParam::Const(syn::ConstParam { ident: i, .. }) = p { with.insert(i.to_string(), mine(i).to_token_stream()); } } }
+        let open: HashSet<String> = if any { g.type_params().map(|p| mine(&p.ident).to_string()).chain(g.const_params().map(|p| mine(&p.ident).to_string())).collect() } else { HashSet::new() };
+        let params: Vec<String> = g.lifetimes().map(|_| "'static".to_string()).chain(inst.into_iter().flatten().map(fixed)).chain(g.params.iter().filter_map(|p| match p { GenericParam::Type(t) if any => Some(mine(&t.ident).to_string()), GenericParam::Const(c) if any => Some(mine(&c.ident).to_string()), _ => None })).collect();
+        // What it does not know, the compiled code finds out by itself.
+        let see = |t: &Type, e: &str, sh: &str| if mentions(t, &open) { format!("::rustlive::any::Shape::see({e}, {sh})") } else { see(t, e, sh) };
+        let put_v = |t: &Type, p: &str, v: &str| if mentions(t, &open) { format!("rt::Of::put({p}, {v}, |x| ::rustlive::any::Shape::see(x, false), ::rustlive::any::Shape::from_v)?") } else { put_v(t, p, v) };
+        let from_v = |t: &Type, v: &str| if mentions(t, &open) { Some(format!("::rustlive::any::Shape::from_v({v})")) } else { from_v(t, v) };
         let whole = if params.is_empty() { n.clone() } else { format!("{n}<{}>", params.join(", ")) };
         if let Ok(w) = syn::parse_str::<Type>(&whole) { with.insert("Self".into(), w.to_token_stream()); }
         let (mut view, mut store, mut from) = (String::new(), String::new(), String::new());
@@ -678,8 +692,10 @@ impl Gen {
             let made = names.iter().zip(&tys).map(|(n, t)| Some(format!("{n}: {}?, ", from_v(t, "f.next()?")?))).collect::<Option<String>>();
             let _ = write!(from, "{cfg}{i} => {}, ", made.map_or("None".into(), |fs| format!("Some({v} {{ {fs} }})")));
         }
-        let copy = by_ref(from.clone());
-        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ let me = <Self as rt::App>::me(); match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields(<Self as rt::App>::me(), {key:?}, v) else {{ return rt::Of::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::Of::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
+        let copy = by_ref(from.clone()).replace("::rustlive::any::Shape::from_v(", "rt::Of::copied(");
+        let head = if any { format!("<{}>", g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(format!("{}: 'static{}", mine(&t.ident), t.bounds.iter().map(|b| format!(" + {}", fixed_text(&renamed(b.to_token_stream(), &with)))).collect::<String>())), GenericParam::Const(c) => Some(format!("const {}: {}", mine(&c.ident), txt(&c.ty))), _ => None }).collect::<Vec<_>>().join(", ")) } else { String::new() };
+        let bounds = if any { g.where_clause.as_ref().map(|w| fixed_text(&renamed(w.to_token_stream(), &with))).unwrap_or_default() } else { String::new() };
+        Some(Line { id: if any { format!("any {key}") } else if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl{head} rt::App for {whole} {bounds} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ let me = <Self as rt::App>::me(); match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields(<Self as rt::App>::me(), {key:?}, v) else {{ return rt::Of::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::Of::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
     }
 
     /// `#[derive(Default)]` is compiled code.
@@ -864,6 +880,13 @@ impl Gen {
         me && (f.self_ty.is_none() || f.imp.is_some()) && !f.is_test && !self.p.is_test(&f.module) && s.constness.is_none() && s.unsafety.is_none() && s.abi.is_none() && s.variadic.is_none()
             && s.ident != "main" && !s.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) && !txt(s).contains("impl ") && f.body.brace_token.span.open().byte_range().end > 0
     }
+    /// For a generic function: its type parameters, if it can run without knowing them.
+    fn loose(&self, f: &FnE) -> Option<HashSet<String>> {
+        let s = &f.sig;
+        if f.self_ty.is_some() && f.imp.is_none() || f.is_test || self.p.is_test(&f.module) || s.constness.is_some() || s.unsafety.is_some() || s.abi.is_some() || s.variadic.is_some() || s.ident == "main" || f.body.brace_token.span.open().byte_range().end == 0 { return None; }
+        if crate::prog::asks_type(f).is_some() { return None; }
+        Some(crate::prog::type_params(f).into_iter().collect())
+    }
     fn params(&self, f: &FnE) -> Option<Vec<(String, Type)>> {
         let me = f.imp.as_ref().map(|i| i.0.clone());
         f.sig.inputs.iter().map(|a| match a {
@@ -915,6 +938,7 @@ impl Gen {
     /// The function in its new version, compiled outside of the app: it sees what its
     /// module sees, and a method becomes one of a trait that only we know.
     fn over(&self, f: &FnE, lib: &str, bad: &HashSet<String>, base: &Path) -> Option<String> {
+        if !self.plain(f) { return None; }
         if f.sig.generics.type_params().next().is_some() { return None; }
         let at = |m: &str| { let m = strip(m); if matches!(m.as_str(), "lib" | "main") { format!("::{lib}") } else { format!("::{lib}::{m}") } };
         let here = at(&f.module);
@@ -1017,6 +1041,7 @@ impl Gen {
             return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}) {{ use ::rustlive::{{rt, value::*}}; let s = string(\"\"); let e__ = rt::begin(&crate::__live::ME, {k:?}); let a__ = vec![{}, s.clone()]; e__.end(a__, |_| Some(())); return {b}.write_str(&rt::str_arg(&s).unwrap()); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
         }
         if !self.known(f) { return None; }
+        let loose = if self.plain(f) { HashSet::new() } else { self.loose(f)? };
         let (mut a, mut before) = (vec![], String::new());
         for (n, t) in self.params(f)? {
             let t = Self::this(f, &t);
@@ -1024,6 +1049,9 @@ impl Gen {
             let mine = |n: &str| ["fn", "const", "static"].iter().any(|k| include_str!("value.rs").lines().any(|l| l.strip_prefix("pub ").and_then(|l| l.strip_prefix(k)).and_then(|l| l.strip_prefix(' ')).and_then(|l| l.strip_prefix(n)).map_or(false, |r| r.starts_with(['(', '<', ':']))));
             let n = if mine(&n) { let _ = write!(before, "let __{n} = {n}; "); format!("__{n}") } else { n };
             a.push(match &t {
+                Type::Reference(r) if matches!(&*r.elem, Type::TraitObject(_)) => return None,
+                Type::Reference(r) if mentions(&t, &loose) || txt(&t).contains("impl ") => format!("::rustlive::any::Shape::to_v(&{}*{n})", if r.mutability.is_some() { "mut " } else { "" }),
+                t if mentions(t, &loose) || txt(t).contains("impl ") => format!("::rustlive::any::Shape::to_v({n})"),
                 Type::Reference(r) => {
                     let (e, mu) = (&*r.elem, r.mutability.is_some());
                     if matches!(e, Type::TraitObject(_) | Type::ImplTrait(_)) { return None; }
@@ -1038,10 +1066,21 @@ impl Gen {
             });
         }
         let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
-        let conv = from_v(&ret, "v")?;
+        // Only the parts that it does not know are left to the compiled code.
+        fn part(t: &Type, v: &str, loose: &HashSet<String>) -> Option<String> {
+            if !mentions(t, loose) { return from_v(t, v); }
+            let a = args(t);
+            Some(match (ty_name(t).as_str(), a.as_slice()) {
+                ("Option", [x]) if matches!(t, Type::Path(_)) => format!("rt::Of::opt_from({v}, |v| {})", part(x, "v", loose)?),
+                ("Result", [x, y]) if matches!(t, Type::Path(_)) => format!("rt::Of::res_from({v}, |v| {}, |v| {})", part(x, "v", loose)?, part(y, "v", loose)?),
+                _ if txt(t).contains("impl ") || txt(t).contains("dyn ") => return None,
+                _ => format!("::rustlive::any::Shape::from_v({v})"),
+            })
+        }
+        let conv = part(&ret, "v", &loose)?;
         let (a, k) = (a.join(", "), &f.key);
         // What it returns may borrow from what it was given.
-        let l = if self.borrows(f, &ret) { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
+        let l = if self.borrows(f, &ret) && !mentions(&ret, &loose) { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
         Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let e__ = rt::begin(&crate::__live::ME, {k:?}); let a__ = vec![{a}]; return {}e__.end(a__, |v| {conv}){}; }} }}", l.0, l.1) }, alt: None })
     }
     /// May contain a lifetime, written or not: `Token` can be short for `Token<'src>`.
@@ -1115,9 +1154,9 @@ impl Gen {
         let s = &f.sig;
         if s.ident == "main" || f.is_test { return "main or a test".into(); }
         if s.constness.is_some() || s.unsafety.is_some() || s.abi.is_some() { return "const or unsafe fn".into(); }
-        if s.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) || txt(s).contains("impl ") { return "generic function".into(); }
+        if s.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) || txt(s).contains("impl ") { return if self.loose(f).is_none() { format!("generic function: {}", crate::prog::asks_type(f).unwrap_or_default()) } else if !self.known(f) { "generic function that returns an iterator or trait object".into() } else { "generic function: rejected by rustc or a trait object".into() }; }
         let Some(imp) = f.imp.as_ref().map_or(Some(None), |i| Some(Some(i))) else { return String::new() };
-        if imp.map_or(false, |i| !only_lifetimes(&i.2)) { return "method of a generic type".into(); }
+        if imp.map_or(false, |i| !only_lifetimes(&i.2)) { return if self.loose(f).is_none() { format!("method of a generic type: {}", crate::prog::asks_type(f).unwrap_or_default()) } else if !self.known(f) { "method of a generic type that returns an iterator or trait object".into() } else { "method of a generic type: rejected by rustc or a trait object".into() }; }
         if f.self_ty.is_some() && f.imp.is_none() { return "default method of a trait".into(); }
         let Some(p) = self.params(f) else { return "parameter pattern".into() };
         let _ = &p;
@@ -1147,7 +1186,7 @@ impl Gen {
         let dropped = bad.iter().filter(|b| b.starts_with("type ")).map(|b| strip(&b[5..])).collect::<Vec<_>>();
         for d in dropped { if self.types.remove(&d) { self.cache = None; } }
         // A type we cannot rebuild from its fields is not one we can take apart.
-        let hopeless: Vec<String> = self.p.types.iter().filter(|t| t.src.is_some() && self.types.contains(&strip(&t.key)) && self.conv(t, None).is_none()).map(|t| strip(&t.key)).collect();
+        let hopeless: Vec<String> = self.p.types.iter().filter(|t| t.src.is_some() && self.types.contains(&strip(&t.key)) && self.conv(t, None, false).is_none()).map(|t| strip(&t.key)).collect();
         if !hopeless.is_empty() { for h in hopeless { self.types.remove(&h); } self.cache = None; }
         let mark = |l: &Line| format!("/*L:{}*/ {}\n", l.id.replace("*/", "* /"), l.code.replace('\n', " "));
         let ok = |l: &Line| !bad.contains(&l.id);
@@ -1155,7 +1194,7 @@ impl Gen {
         let mut reg = String::new();
         let mut edits: BTreeMap<PathBuf, Vec<(usize, String)>> = BTreeMap::new();
         let mut tail: BTreeMap<String, (String, String)> = BTreeMap::new();
-        for t in &self.p.types { if self.types.contains(&strip(&t.key)) { if let Some(l) = self.conv(t, None).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
+        for t in &self.p.types { if self.types.contains(&strip(&t.key)) { if let Some(l) = self.conv(t, None, false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
             if let Some(l) = self.default(t).filter(ok) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); } } }
         for (m, l) in self.pointers() { if ok(&l) { if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
         // `&T` to `&dyn Trait`, for the traits of the app that are used that way.
@@ -1166,14 +1205,19 @@ impl Gen {
             let l = Line { id: format!("dyn {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if ::rustlive::fits!({w}; &v, true) {{ ::rustlive::arg!({w}; v, false).map(|a| ::rustlive::own!(&*rt::Of::stay(a) as &'static dyn {tr})) }} else {{ None }}));"), alt: None };
             if ok(&l) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
         } }
-        for (t, a) in &self.insts() { let t = &self.p.types[*t]; if let Some(l) = self.conv(t, Some(a)).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); } }
+        let mut whole_any: HashSet<&str> = HashSet::new();
+        for t in self.p.types.iter().filter(|t| !self.p.is_test(&t.module) && self.p.mods.contains(&t.module)) {
+            if !match &t.src { Some(Item::Struct(s)) => !only_lifetimes(&s.generics), Some(Item::Enum(s)) => !only_lifetimes(&s.generics), _ => false } { continue; }
+            if let Some(l) = self.conv(t, None, true).filter(ok) { sum.types += 1; whole_any.insert(&t.key); tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
+        }
+        for (t, a) in &self.insts() { let t = &self.p.types[*t]; if whole_any.contains(&*t.key) { continue; } if let Some(l) = self.conv(t, Some(a), false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); } }
         for f in &self.p.fns {
             if self.p.is_test(&f.module) || f.body.brace_token.span.open().byte_range().end == 0 { continue; }
             sum.fns += 1;
             if self.p.mods.contains(&f.module) { for l in self.pattern_values(f) { let t = &mut tail.entry(f.module.clone()).or_default().1; if ok(&l) && !t.contains(&mark(&l)) { t.push_str(&mark(&l)); } } }
-            if self.verbose && (!self.plain(f) || self.entry(f).filter(ok).is_none()) { self.report.borrow_mut().insert(f.key.clone(), self.why(f, bad)); }
-            if !self.plain(f) { continue; }
-            if let Some(l) = self.native(f).and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
+            if self.verbose && self.entry(f).filter(ok).is_none() { self.report.borrow_mut().insert(f.key.clone(), self.why(f, bad)); }
+            if !self.plain(f) && self.loose(f).is_none() { continue; }
+            if let Some(l) = if self.plain(f) { self.native(f) } else { None }.and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
             if let Some(l) = self.entry(f).filter(ok) { sum.entry += 1; let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((after_inner(&self.src[&*f.file], f.body.brace_token.span.open().byte_range().end), format!("\n{}", mark(&l)))); }
         }
         let way = NARROW.iter().filter(|n| bad.contains(**n)).count();
@@ -1251,9 +1295,10 @@ fn after_inner(s: &str, from: usize) -> usize {
     }
 }
 /// Type parameters replaced by what they stand for.
-fn subst(t: &Type, with: &HashMap<String, TokenStream>) -> Type {
+fn subst(t: &Type, with: &HashMap<String, TokenStream>) -> Type { if with.is_empty() { t.clone() } else { syn::parse2(renamed(t.to_token_stream(), with)).unwrap_or_else(|_| t.clone()) } }
+fn renamed(t: TokenStream, with: &HashMap<String, TokenStream>) -> TokenStream {
     fn put(t: TokenStream, with: &HashMap<String, TokenStream>) -> TokenStream { let mut out = TokenStream::new(); let mut tick = false; for t in t { let was = tick; tick = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); match t { TokenTree::Ident(i) if !was && with.contains_key(&i.to_string()) => out.extend(with[&i.to_string()].clone()), TokenTree::Group(g) => out.extend([TokenTree::Group(proc_macro2::Group::new(g.delimiter(), put(g.stream(), with)))]), t => out.extend([t]) } } out }
-    if with.is_empty() { t.clone() } else { syn::parse2(put(t.to_token_stream(), with)).unwrap_or_else(|_| t.clone()) }
+    put(t, with)
 }
 fn only_lifetimes(g: &syn::Generics) -> bool { g.params.iter().all(|p| matches!(p, GenericParam::Lifetime(_))) }
 fn strip(k: &str) -> String { k.trim_start_matches("lib::").trim_start_matches("main::").to_string() }

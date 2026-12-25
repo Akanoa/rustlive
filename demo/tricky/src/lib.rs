@@ -1,5 +1,6 @@
 //! Things that went wrong once, or easily could. `check.sh` runs the tests of this
 //! crate twice: as compiled code, and with every function interpreted.
+pub mod generic;
 pub mod points;
 mod names;
 mod own_way;

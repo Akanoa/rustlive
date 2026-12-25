@@ -7,47 +7,46 @@
 //! of them changes.
 use crate::rt::*;
 use crate::value::*;
-use std::any::TypeId;
 
 pub trait Of: Sized {
     /// Hand a value to the interpreter: a plain one as it is, the rest by address.
-    fn own(x: Self) -> V where Self: 'static { match Self::PLAIN { Some(p) => (p.to)(x), None => Ext::own(x, Self::VT) } }
-    fn own_as(x: Self, next: fn() -> &'static Vt) -> V where Self: 'static { Ext::own(x, pointing(Self::VT, next)) }
-    fn shared(x: &Self) -> V where Self: 'static { match Self::PLAIN { Some(p) => (p.by)(x), None => copy_of(x as *const Self as *const (), Self::VT) } }
-    fn lend(x: &Self, shared: bool) -> V where Self: 'static { match Self::PLAIN { Some(p) => (p.by)(x), None => Ext::lend(x as *const Self as *const (), Self::VT, shared) } }
-    fn lent(x: &Self, shared: bool) -> V where Self: 'static { Ext::lend(x as *const Self as *const (), Self::VT, shared) }
+    fn own(x: Self) -> V { match Self::PLAIN { Some(p) => (p.to)(x), None => Ext::own(x, Self::VT) } }
+    fn own_as(x: Self, next: fn() -> &'static Vt) -> V { Ext::own(x, pointing(Self::VT, next)) }
+    fn shared(x: &Self) -> V { match Self::PLAIN { Some(p) => (p.by)(x), None => copy_of(x as *const Self as *const (), Self::VT) } }
+    fn lend(x: &Self, shared: bool) -> V { match Self::PLAIN { Some(p) => (p.by)(x), None => Ext::lend(x as *const Self as *const (), Self::VT, shared) } }
+    fn lent(x: &Self, shared: bool) -> V { Ext::lend(x as *const Self as *const (), Self::VT, shared) }
     /// And back.
-    fn take(v: V) -> Option<Self> where Self: 'static { Self::taken(v, Self::HOW) }
-    fn copied(v: V) -> Option<Self> where Self: 'static {
-        if let Some(g) = copy_as(&v, Self::PLAIN.is_some(), TypeId::of::<Self>()) { return unsafe { g.get() }; }
+    fn take(v: V) -> Option<Self> { Self::taken(v, Self::HOW) }
+    fn copied(v: V) -> Option<Self> {
+        if let Some(g) = copy_as(&v, Self::PLAIN.is_some(), id_of::<Self>()) { return unsafe { g.get() }; }
         if let Some(p) = Self::PLAIN { return (p.from)(look(v)); }
         (Self::MINE?.copy)(v)
     }
-    fn arg(v: V, mutable: bool) -> Option<Arg<Self>> where Self: 'static {
+    fn arg(v: V, mutable: bool) -> Option<Arg<Self>> {
         if let Some(p) = Self::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
         if let Some(a) = Self::PLAIN { return match (a.from)(look(v.clone())) { Some(x) => Some(Arg::Own(Some(x), v, Back::By(a.to))), None => None }; }
         match (Self::MINE?.build)(v.clone()) { Some(x) => Some(Arg::Own(Some(x), v, Back::Open(Self::VT))), None => None }
     }
-    fn fits(v: &V, by_ref: bool) -> bool where Self: 'static { fits_as(v, TypeId::of::<Self>(), match Self::PLAIN { Some(a) => Some(a.ok), None => None }, match Self::MINE { Some(b) => Some((b.me, b.key)), None => None }, by_ref) }
+    fn fits(v: &V, by_ref: bool) -> bool { fits_as(v, id_of::<Self>(), match Self::PLAIN { Some(a) => Some(a.ok), None => None }, match Self::MINE { Some(b) => Some((b.me, b.key)), None => None }, by_ref) }
     /// All of it at once, if it already is one.
-    fn whole(v: &V) -> Option<Self> where Self: 'static { if let V::Ext(x) = v { x.take::<Self>() } else { None } }
-    fn is_whole(v: &V) -> bool where Self: 'static { matches!(v, V::Ext(x) if x.is::<Self>()) }
-    fn ptr_to(v: &V) -> Option<*mut Self> where Self: 'static { if let V::Ext(x) = v { x.find::<Self>() } else { None } }
+    fn whole(v: &V) -> Option<Self> { if let V::Ext(x) = v { x.take::<Self>() } else { None } }
+    fn is_whole(v: &V) -> bool { matches!(v, V::Ext(x) if x.is::<Self>()) }
+    fn ptr_to(v: &V) -> Option<*mut Self> { if let V::Ext(x) = v { x.find::<Self>() } else { None } }
     /// A slice of elements that already lie next to each other in memory.
     fn row(v: &V) -> Option<&'static [Self]> where Self: 'static {
         let V::A(a) = v else { return None };
         let a = a.v.borrow();
         let V::Ext(f) = a.first()? else { return None };
         let (p, n) = (f.addr() as *const Self, std::mem::size_of::<Self>());
-        if n == 0 || !a.iter().enumerate().all(|(i, v)| matches!(v, V::Ext(e) if e.at(unsafe { p.add(i) } as *const (), TypeId::of::<Self>()))) { return None; }
+        if n == 0 || !a.iter().enumerate().all(|(i, v)| matches!(v, V::Ext(e) if e.at(unsafe { p.add(i) } as *const (), id_of::<Self>()))) { return None; }
         f.sync();
         Some(unsafe { std::slice::from_raw_parts(p, a.len()) })
     }
     /// For containers and maps: the value itself, or something we can build it from.
-    fn or_whole(v: V, f: impl FnOnce(V) -> Option<Self>) -> Option<Self> where Self: 'static { if <Self as Of>::is_whole(&v) { return Of::whole(&v); } f(v) }
-    fn opt_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Option<Self>> where Self: 'static { if <Option<Self> as Of>::is_whole(&v) { return Of::whole(&v); } if is_var(&v, OPTION, 0).is_some() { return Some(None); } f(is_var(&v, OPTION, 1)?).map(Some) }
-    fn res_from<Y: 'static>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<Y>) -> Option<Result<Self, Y>> where Self: 'static { if <Result<Self, Y> as Of>::is_whole(&v) { return Of::whole(&v); } match is_var(&v, RESULT, 0) { Some(x) => f(x).map(Ok), None => g(is_var(&v, RESULT, 1)?).map(Err) } }
-    fn vec_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> where Self: 'static { if <Vec<Self> as Of>::is_whole(&v) { return Of::whole(&v); } Of::all(list_of(v)?, f) }
+    fn or_whole(v: V, f: impl FnOnce(V) -> Option<Self>) -> Option<Self> { if <Self as Of>::is_whole(&v) { return Of::whole(&v); } f(v) }
+    fn opt_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Option<Self>> { if <Option<Self> as Of>::is_whole(&v) { return Of::whole(&v); } if is_var(&v, OPTION, 0).is_some() { return Some(None); } f(is_var(&v, OPTION, 1)?).map(Some) }
+    fn res_from<Y>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<Y>) -> Option<Result<Self, Y>> { if <Result<Self, Y> as Of>::is_whole(&v) { return Of::whole(&v); } match is_var(&v, RESULT, 0) { Some(x) => f(x).map(Ok), None => g(is_var(&v, RESULT, 1)?).map(Err) } }
+    fn vec_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { if <Vec<Self> as Of>::is_whole(&v) { return Of::whole(&v); } Of::all(list_of(v)?, f) }
     fn all(l: Vec<V>, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { let mut out = Vec::with_capacity(l.len()); for v in l { match f(v) { Some(x) => out.push(x), None => return None } } Some(out) }
     /// A reference that compiled code may keep.
     fn slice_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<&'static [Self]> where Self: 'static {
@@ -57,15 +56,15 @@ pub trait Of: Sized {
         Of::vec_from(v, from).map(|x| &*x.leak())
     }
     fn pairs<B>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(Self, B)>> { let l = map_of(&v)?; let mut out = Vec::with_capacity(l.len()); for (k, v) in l { match (f(k), g(v)) { (Some(k), Some(v)) => out.push((k, v)), _ => return None } } Some(out) }
-    fn path_from(v: V) -> Option<Self> where Self: From<String> + 'static { if let V::Ext(_) = &v { return Of::whole(&v).or_else(|| miss::<Self, Self>(&v)); } str_of(&v).map(|s| Self::from(s.to_string())) }
+    fn path_from(v: V) -> Option<Self> where Self: From<String> { if let V::Ext(_) = &v { return Of::whole(&v).or_else(|| miss::<Self, Self>(&v)); } str_of(&v).map(|s| Self::from(s.to_string())) }
     /// `&Path` and `&OsStr`: the interpreter may still have it as text.
-    fn path_arg(v: V) -> Option<Arg<Self>> where Self: From<String> + 'static {
+    fn path_arg(v: V) -> Option<Arg<Self>> where Self: From<String> {
         if let Some(p) = <Self as Of>::ptr_to(&v) { return Some(Arg::Ptr(p, v, false)); }
         let s = str_of(&v)?;
         Some(Arg::Own(Some(Self::from(s.to_string())), v, Back::No))
     }
     /// A function pointer that compiled code can call.
-    fn fn_from(v: V, ty: &str) -> Option<Self> where Self: 'static {
+    fn fn_from(v: V, ty: &str) -> Option<Self> {
         let v = match v { V::FnP(i) => { let k = current().fns.get(i as usize)?.key.clone(); (reg().ptrs.iter().find(|p| p.0 == k && p.1 == ty)?.2)() } v => v };
         Of::whole(&v).or_else(|| miss::<Self, Self>(&v))
     }
@@ -77,45 +76,45 @@ pub trait Of: Sized {
         whole(d)
     }
     /// For `&Vec<T>`, `&mut Option<T>` and the like.
-    fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Self) -> V) -> Option<Arg<Self>> where Self: 'static {
+    fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Self) -> V) -> Option<Arg<Self>> {
         if let Some(p) = <Self as Of>::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
         match from(v.clone()) { Some(x) => Some(Arg::Own(Some(x), v, Back::By(to))), None => None }
     }
     /// For `&[T]`.
-    fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Vec<Self>) -> V) -> Option<List<Self>> where Self: 'static {
+    fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Vec<Self>) -> V) -> Option<List<Self>> {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(List::Ref(unsafe { *p }, v)); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { return Some(List::Vec(Arg::Ptr(p, v, mutable))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
         match Of::vec_from(v.clone(), from) { Some(x) => Some(List::Vec(Arg::Own(Some(x), v, if mutable { Back::By(to) } else { Back::No }))), None => None }
     }
     /// An argument the result may borrow from: `tied` keeps it alive.
-    fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> where Self: 'static {
+    fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
         if let Arg::Ptr(p, v, m) = &mut a { *m = false; return Some((*p, Touch(if mutable { Some(v.clone()) } else { None }))); }
         // Built for this call, so nobody would keep it, or see what changes in it.
         if mutable { None } else { Some((&mut **Box::leak(Box::new(a)) as *mut Self, Touch(None))) }
     }
-    fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> where Self: 'static {
+    fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
         match a { List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } &mut **Box::leak(Box::new(a)) }
     unsafe fn unbox(p: *mut ()) { drop(Box::from_raw(p as *mut Self)) }
     /// Out of a value: the thing itself, or made from it.
-    fn taken(v: V, how: How) -> Option<Self> where Self: 'static {
-        match whole_as(&v, how.plain, TypeId::of::<Self>()) { Some(g) => return unsafe { g.get() }, None => {} }
+    fn taken(v: V, how: How) -> Option<Self> {
+        match whole_as(&v, how.plain, id_of::<Self>()) { Some(g) => return unsafe { g.get() }, None => {} }
         let x = match how.from { Some(f) => unsafe { std::mem::transmute::<*const (), fn(V) -> Option<Self>>(f)(if how.plain { look(v.clone()) } else { v.clone() }) }, None => None };
         if x.is_none() { note_miss(&v, std::any::type_name::<Self>()); }
         x
     }
     /// `*p = v`, for a whole `Self` that we have.
-    unsafe fn replace(p: *mut (), v: V, how: How) -> bool where Self: 'static {
+    unsafe fn replace(p: *mut (), v: V, how: How) -> bool {
         // A type we look into without its help is only replaced as a whole, and somebody may still point into the old one.
         let _ = how;
         let Some(x) = <Self as Of>::whole(&v) else { return false };
         let p = &mut *(p as *mut Self); let gone = vacant(p); Of::set(p, x, gone, true); true
     }
     /// The old value is dropped, unlike that of a type we look into without its help.
-    unsafe fn replace_field(p: *mut (), v: V, how: How) -> bool where Self: 'static { let Some(x) = <Self as Of>::taken(v, how) else { return false }; let p = &mut *(p as *mut Self); let gone = vacant(p); Of::set(p, x, gone, false); true }
+    unsafe fn replace_field(p: *mut (), v: V, how: How) -> bool { let Some(x) = <Self as Of>::taken(v, how) else { return false }; let p = &mut *(p as *mut Self); let gone = vacant(p); Of::set(p, x, gone, false); true }
     /// `*p = n`. The old value is dropped only if nothing can still point into it.
     fn set(p: &mut Self, n: Self, gone: bool, keep: bool) { if gone { unsafe { std::ptr::write(p, n) } } else { let old = std::mem::replace(p, n); if keep { std::mem::forget(old) } } }
     /// A field, or an element: `v` is what the interpreter now has in it.
@@ -129,19 +128,19 @@ pub trait Of: Sized {
     }
     /// The whole value was replaced, by another variant for instance.
     fn renew(p: &mut Self, v: &V, from: impl Fn(V) -> Option<Self>) -> Option<bool> { let gone = vacant(p); let n = from(v.clone())?; Of::set(p, n, gone, true); Some(true) }
-    fn put_opt(p: &mut Option<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> where Self: 'static {
+    fn put_opt(p: &mut Option<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
         if is_var(v, OPTION, 0).is_some() { return match p { None => Some(false), Some(x) => { let (gone, deep) = (vacant(x), inside(&see(x))); Of::set(p, None, gone, deep); Some(true) } }; }
         let x = is_var(v, OPTION, 1)?;
         match p { Some(p) => Of::put(p, &x, see, from), None => { *p = Some(from(x)?); Some(true) } }
     }
-    fn put_res<Y: 'static>(p: &mut Result<Self, Y>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>, see2: impl Fn(&Y) -> V, from2: impl Fn(V) -> Option<Y>) -> Option<bool> where Self: 'static {
+    fn put_res<Y>(p: &mut Result<Self, Y>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>, see2: impl Fn(&Y) -> V, from2: impl Fn(V) -> Option<Y>) -> Option<bool> {
         match (&mut *p, is_var(v, RESULT, 0), is_var(v, RESULT, 1)) {
             (Ok(p), Some(x), _) => Of::put(p, &x, see, from),
             (Err(p), _, Some(x)) => Of::put(p, &x, see2, from2),
             _ => Of::renew(p, v, |v| Of::res_from(v, &from, &from2)),
         }
     }
-    fn put_vec(p: &mut Vec<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> where Self: 'static {
+    fn put_vec(p: &mut Vec<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
         let V::A(a) = &look(v.clone()) else { return None };
         let new = a.v.borrow().clone();
         if new.iter().any(gone) { return Some(false); }
@@ -171,7 +170,7 @@ pub trait Of: Sized {
         std::mem::forget(std::mem::replace(p, out));
         Some(true)
     }
-    fn put_deque(p: &mut std::collections::VecDeque<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> where Self: 'static {
+    fn put_deque(p: &mut std::collections::VecDeque<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
         let lost = vacant(p);
         if let (false, V::A(a)) = (lost, &look(v.clone())) {
             let new = a.v.borrow().clone();

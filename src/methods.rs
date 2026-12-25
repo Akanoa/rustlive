@@ -70,7 +70,7 @@ impl In {
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } }
+            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } if t == "String" { if let Some(s) = crate::rt::str_arg(&me) { return Ok(string(&*s)); } } }
             M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref if x.opens() => return Ok(me),
             _ => {}
         } }

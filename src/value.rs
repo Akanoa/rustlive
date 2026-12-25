@@ -89,6 +89,12 @@ impl Got {
     #[inline(always)]
     pub unsafe fn get<X>(self) -> Option<X> { match self { Got::No => None, Got::Boxed(p) => Some(*Box::from_raw(p as *mut X)), Got::Read(p) => Some(std::ptr::read(p as *const X)) } }
 }
+/// Tells types apart. Unlike `TypeId::of` it takes any type: how long its references live is
+/// not a part of the answer, and where that matters, generated code is made to say so.
+#[cfg(feature = "live")]
+pub const fn id_of<X>() -> TypeId { const { std::intrinsics::type_id::<X>() } }
+#[cfg(not(feature = "live"))]
+pub const fn id_of<X>() -> TypeId { TypeId::of::<()>() }
 /// What we know about a compiled type `T` at run time: `Known::VT`, for which rustc says
 /// which traits `T` implements.
 pub struct Vt {
@@ -175,7 +181,7 @@ impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), root, me: me.clone(), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
-    pub fn own<X: 'static>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
+    pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
     pub fn owned(p: *mut (), vt: &'static Vt) -> V { Self::boxed(vt, p, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
@@ -192,7 +198,7 @@ impl Ext {
     pub fn addr(&self) -> *const () { self.ptr.get() }
     pub fn at(&self, p: *const (), id: TypeId) -> bool { self.ptr.get() as *const () == p && self.vt.id == id }
     #[inline(always)]
-    pub fn is<X: 'static>(&self) -> bool { self.is_a(TypeId::of::<X>()) }
+    pub fn is<X>(&self) -> bool { self.is_a(id_of::<X>()) }
     pub fn is_a(&self, id: TypeId) -> bool { self.vt.id == id && !self.ptr.get().is_null() }
     /// The interpreter can look into it where it is.
     #[inline]
@@ -202,7 +208,7 @@ impl Ext {
     fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.keep(); } } }
     /// By value: clones if the type can, otherwise moves it out.
     #[inline(always)]
-    pub fn take<X: 'static>(&self) -> Option<X> { unsafe { self.take_as(TypeId::of::<X>()).get() } }
+    pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
     pub fn take_as(&self, id: TypeId) -> Got {
         if !self.is_a(id) { return Got::No; }
         self.sync();
@@ -233,7 +239,7 @@ impl Ext {
     }
     /// Pointer to `X`, following `Deref` like the compiler would.
     #[inline(always)]
-    pub fn find<X: 'static>(&self) -> Option<*mut X> { match self.find_as(TypeId::of::<X>()) { Some(p) => Some(p as *mut X), None => None } }
+    pub fn find<X>(&self) -> Option<*mut X> { match self.find_as(id_of::<X>()) { Some(p) => Some(p as *mut X), None => None } }
     pub fn find_as(&self, id: TypeId) -> Option<*mut ()> {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         if p.is_null() { return None; }
@@ -245,7 +251,7 @@ impl Ext {
     }
     /// `*name` where a `Token` is needed and `Name` derefs to one. Only copies come out of a `Deref`.
     #[inline(always)]
-    pub fn copy_out<X: 'static>(&self) -> Option<X> { unsafe { self.copy_as(TypeId::of::<X>()).get() } }
+    pub fn copy_out<X>(&self) -> Option<X> { unsafe { self.copy_as(id_of::<X>()).get() } }
     pub fn copy_as(&self, id: TypeId) -> Got {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         if p.is_null() { return Got::No; }
@@ -366,9 +372,17 @@ pub fn graft(old: &V, new: V) {
             let r = n.into_iter().map(|(k, n)| { let v = match o.get(&k) { Some(o) => keep(o, n), None => n }; (k, v) }).collect();
             *a.m.borrow_mut() = r;
         }
-        _ => {}
+        (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) => {}
+        (V::Ext(a), V::Ext(b)) if Rc::ptr_eq(a, b) || a.at(b.addr(), b.vt.id) => {}
+        // An argument that was only to look at.
+        (_, V::Unit) => {}
+        // It has no place where the change could go. Nobody may believe that it did.
+        _ => if !same(&new, old) { LOST.with(|l| l.set(true)) }
     }
 }
+thread_local!(static LOST: Cell<bool> = const { Cell::new(false) });
+/// Did compiled code change something that could not be handed back?
+pub fn lost() -> bool { LOST.with(|l| l.replace(false)) }
 /// Is `old`, which the interpreter may have changed, still what memory says?
 /// Only for plain values; what lives in memory is compared by address.
 pub fn same(new: &V, old: &V) -> bool {

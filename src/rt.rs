@@ -75,7 +75,7 @@ impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std
 impl std::error::Error for Dyn {}
 impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } }
 
-pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())) }, v => str_of(v) } }
+pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Rc::from(&**p))) }, v => str_of(v) } }
 pub fn str_ok(v: &V) -> bool { match v { V::Str(_) | V::S(_) => true, V::Ext(x) => x.find::<String>().is_some(), _ => false } }
 /// For compiled code that wants a `&'static str`, or whose result borrows from a
 /// string argument. Each distinct text is kept once.
@@ -220,13 +220,13 @@ pub struct Touch(pub(crate) Option<V>);
 impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.touched(); } } }
 
 /// What rustc knows about a type, as constants: see `ask.rs`.
-pub trait Known: Sized + 'static {
+pub trait Known: Sized {
     const PLAIN: Option<Plain<Self>>;
     const MINE: Option<Mine<Self>>;
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: TypeId::of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, clone: None, display: None, debug: None, eq: None, cmp: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, clone: None, display: None, debug: None, eq: None, cmp: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.
@@ -239,7 +239,7 @@ impl<X> Clone for Mine<X> { fn clone(&self) -> Self { *self } } impl<X> Copy for
 impl<X> Clone for Plain<X> { fn clone(&self) -> Self { *self } } impl<X> Copy for Plain<X> {}
 /// `rustlive` itself has no compiled values, and is built by any compiler.
 #[cfg(not(feature = "live"))]
-impl<X: 'static> Known for X { const PLAIN: Option<Plain<X>> = None; const MINE: Option<Mine<X>> = None; const VT: &'static Vt = &<X as Known>::BLANK; }
+impl<X> Known for X { const PLAIN: Option<Plain<X>> = None; const MINE: Option<Mine<X>> = None; const VT: &'static Vt = &<X as Known>::BLANK; }
 
 pub(crate) fn copy_of(p: *const (), vt: &'static Vt) -> V { let b = Ext::lend(p, vt, true); if let V::Ext(e) = &b { if let Some(c) = e.dup() { return c; } } b }
 /// The table of a guard or smart pointer, with our own way to look into what it holds.
@@ -259,22 +259,25 @@ macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_pa
     const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), ..<$t as $crate::rt::Known>::SHAPED };
     S
 }} }
+/// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to
+/// be told that whatever it borrows from stays. Else this does not compile.
+pub fn still<X: 'static>(_: &X) {}
 // Hand a value to the interpreter: plain values as they are, the rest by address. Macros
 // only for the `let`: what is made on the way must be gone before the result is used.
 #[macro_export]
-macro_rules! own { ($x:expr) => {{ let x = $x; $crate::rt::Of::own(x) }} }
+macro_rules! own { ($x:expr) => {{ let x = $x; if false { $crate::rt::still(&x) } $crate::rt::Of::own(x) }} }
 /// The same for a guard or smart pointer, saying how to look into what it holds.
 #[macro_export]
-macro_rules! own_as { ($x:expr, $inner:expr) => {{ fn next() -> &'static $crate::value::Vt { $inner } let x = $x; $crate::rt::Of::own_as(x, next) }} }
+macro_rules! own_as { ($x:expr, $inner:expr) => {{ fn next() -> &'static $crate::value::Vt { $inner } let x = $x; if false { $crate::rt::still(&x) } $crate::rt::Of::own_as(x, next) }} }
 /// A result that borrows: a copy if there can be one.
 #[macro_export]
-macro_rules! shared { ($x:expr) => {{ let x = $x; $crate::rt::Of::shared(x) }} }
+macro_rules! shared { ($x:expr) => {{ let x = $x; if false { $crate::rt::still(x) } $crate::rt::Of::shared(x) }} }
 /// A field, or an element, of something the interpreter is looking into.
 #[macro_export]
-macro_rules! lend { ($x:expr, $s:expr) => {{ let x = $x; $crate::rt::Of::lend(x, $s) }} }
+macro_rules! lend { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::still(x) } $crate::rt::Of::lend(x, $s) }} }
 /// A `&T` or `&mut T` argument, valid while the interpreted function runs.
 #[macro_export]
-macro_rules! lent { ($x:expr, $s:expr) => {{ let x = $x; $crate::rt::Of::lent(x, $s) }} }
+macro_rules! lent { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::still(x) } $crate::rt::Of::lent(x, $s) }} }
 #[macro_export]
 macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::rt::Of>::take($v) } }
 #[macro_export]
@@ -808,7 +811,7 @@ impl Host for Auto {
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_of(path, l, a, h, |s| named(s.name).1 == p)?;
         let _on = Active::new(i);
-        Some((s.call)(std::mem::take(a)).map_or_else(|| un(format!("these arguments for {path}{}", missed())), Ok))
+        Some(match (s.call)(std::mem::take(a)) { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let g = reg();
@@ -818,7 +821,7 @@ impl Host for Auto {
         let s = pick(name, l, &all, h)?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         let _on = Active::new(i);
-        Some((s.call)(all).map_or_else(|| un(format!("these arguments for .{name}(){}", missed())), Ok))
+        Some(match (s.call)(all) { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
     fn convert(&self, t: &str, e: &V) -> Option<V> { let g = reg(); let a = [e.clone()]; let s = g.tries.iter().find(|s| same_path(s.ret, t) && (s.fits)(&a))?; (s.call)(a.into()) }
 }
@@ -836,7 +839,7 @@ fn has(path: &str, g: &Reg) -> bool {
 /// Looks at everything the function does before running any of it, so an edit
 /// that needs new compiled code asks for a rebuild instead of failing halfway.
 const NEW: &str = ", which no compiled code calls yet";
-fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> { check_in(p, id, g, &mut vec![]) }
+fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> { if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); } check_in(p, id, g, &mut vec![]) }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
     let c = lower_fn(p, &p.fns[id]);
