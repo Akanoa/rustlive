@@ -10,7 +10,8 @@ changed. Everything else, including every crate you depend on, stays compiled.
     cargo build --release
     ./target/release/rustlive hybrid path/to/your/crate run
 
-Then edit any file under `src/`. If an edit needs something that was never
+Then edit any file under `src/`. In a workspace, name the crate with the program:
+every crate of the workspace that it uses can be edited as well. If an edit needs something that was never
 compiled before, rustlive compiles only that and loads it into the running app,
 in about a second. Changed types and signatures need a new build of the app. The
 old version keeps running until the new one is ready.
@@ -20,9 +21,9 @@ into compiled code and trusts that your code would pass the borrow checker.
 
 ## How it works
 
-1. It runs `cargo check` on a copy of the crate and asks rustc to dump the type
+1. It runs `cargo check` on a copy of the workspace and asks rustc to dump the type
    of every expression and call. This uses an unstable compiler option, switched
-   on for your own crate only; the toolchain can be stable.
+   on for your own crates only; the toolchain can be stable.
 2. For each distinct call into another crate it generates one small typed
    wrapper. It also generates conversions for your own types, and a check at the
    entry of each function: "edited since the build?"
@@ -48,6 +49,14 @@ Interpreted code works on your values where they are in memory, not on copies. I
 can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
 Locks and other values end when they would in Rust.
+
+Every crate of a workspace is interpreted by itself, with its own names: a `Config`
+here is not the `Config` there. Each knows the types of the crates it uses, so it can
+read their fields and match their variants.
+
+An interpreter does what `#[derive(..)]` would do. For a type that compares, orders,
+prints or clones in its own way, it asks that type, also when the type is a part of
+something else. Where it cannot ask, it refuses.
 
 Nothing is specific to a framework, with one exception: sqlx's `query!` macros
 build types that have no name, so `adapters/sqlx_postgres.rs` does their job at
@@ -80,6 +89,31 @@ lines, with no code written for it:
 | The same with every editable function compiled alone | 36 identical | |
 
 75 of its 83 functions can be edited live.
+
+### mdBook, a workspace
+
+mdBook (github.com/rust-lang/mdBook, commit fa459cc) has 8 crates that the program
+uses. 218 of their 326 functions can be edited live, in all 8.
+
+| | rustlive | cargo |
+|---|---|---|
+| Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
+| Edit that needs new compiled code | 1 to 2.5 s, no restart | |
+| Changed signature, 3 files | 13 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 34 to 38 s, the old version runs meanwhile | 6.5 s |
+| First run, in a project that plain cargo built before | 87 s, 1.3 GB more | |
+| The guide, built with nothing edited | 78 files, all identical | 78 files |
+
+So a changed type in a crate that all others use is much slower than with cargo.
+
+Building the guide with each of the 218 interpreted alone:
+
+| Functions | |
+|---|---|
+| 78 | reached, and all 78 files are identical |
+| 63 | not reached by this |
+| 60 | refused before running, so they would be compiled |
+| 17 | stop while running, with an error that says why |
 
 ### just
 
@@ -141,22 +175,34 @@ Interpreting each of the 447 alone, and running the 506 unit tests each time:
 - Some memory is never freed, for instance when compiled code wants a
   `&'static str`.
 - Interpreted code runs 3 to 70 times slower than a debug build.
-- One crate at a time, without settings inherited from a workspace. Only tried
-  on Linux.
+- A crate of a workspace is not live if it is a macro, if a macro or build script uses
+  it, or if it has neither `src/lib.rs` nor `src/main.rs`. Changing it, or a
+  `Cargo.toml`, builds the app again.
+- When a type changes, no edit is taken in until the new version of the app is ready.
+- Maps whose keys compare in their own way are refused, and so is making a value of a
+  type with a `Drop`.
+- Traits that a macro of your own implements are not seen. For comparing, printing and
+  cloning it then refuses. An unseen `Drop`, or an unseen `Ord` of keys in a `BTreeMap`,
+  can give wrong results.
+- Two functions with the same name in different crates are told apart by what `use`
+  says. After `use some::prelude::*` that can fail, and then it refuses if there are
+  several.
+- Only tried on Linux.
 
 ## The interpreter on its own
 
     ./target/release/rustlive run demo/misc.rs
     ./target/release/rustlive watch-test demo/calc/src     # edit demo/calc/src/main.rs
-    ./check.sh                                             # compare output with rustc, and
-                                                           # run demo/tricky both ways
+    ./check.sh                                             # everything below, and more
     ./demo/live/run.sh                                     # edit a program while it runs
+    ./demo/many/run.sh                                     # the same with a workspace
 
 ## Debugging
 
 - `LIVE_LOG=1 rustlive hybrid <crate>` prints what rustc rejected and why.
 - `LIVE=all` interprets everything that can be, edited or not.
-- `LIVE=only:some::module::function` does it for one function. Good for tests.
+- `LIVE=only:some::module::function` does it for one function. Good for tests. In a
+  workspace, with the crate in front.
 
 ## License
 

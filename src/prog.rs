@@ -213,6 +213,8 @@ pub fn derives(attrs: &[Attribute], what: &str) -> bool {
 /// What a type does in its own way: comparing, ordering, printing, cloning, going away.
 /// The interpreter does what a `derive` would, unless told.
 pub const EQ: u8 = 1; pub const ORD: u8 = 2; pub const DEBUG: u8 = 4; pub const CLONE: u8 = 8; pub const DROP: u8 = 16;
+/// It has no order, or one that we do not see.
+pub const NO_ORD: u8 = 32;
 fn derived(a: &[Attribute]) -> u8 { [("PartialEq", EQ), ("PartialOrd", ORD), ("Debug", DEBUG), ("Clone", CLONE)].iter().filter(|x| derives(a, x.0)).map(|x| x.1).sum() }
 fn has_attr(attrs: &[Attribute], what: &str) -> bool { attrs.iter().any(|a| a.path().is_ident(what)) }
 
@@ -712,7 +714,7 @@ impl Prog {
             if t.src.is_none() && !t.kin { return 0; }
             let has = |n: &str| t.traits.iter().any(|t| t == n);
             // An order that we do not see only matters where one is asked for.
-            (if has("PartialEq") || t.derived & EQ == 0 { EQ } else { 0 }) | (if has("PartialOrd") || has("Ord") { ORD } else { 0 }) | (if has("Debug") || t.derived & DEBUG == 0 { DEBUG } else { 0 }) | (if has("Clone") || t.derived & CLONE == 0 { CLONE } else { 0 }) | (if has("Drop") { DROP } else { 0 })
+            (if has("PartialEq") || t.derived & EQ == 0 { EQ } else { 0 }) | (if has("PartialOrd") || has("Ord") { ORD } else { 0 }) | (if has("Debug") || t.derived & DEBUG == 0 { DEBUG } else { 0 }) | (if has("Clone") || t.derived & CLONE == 0 { CLONE } else { 0 }) | (if has("Drop") { DROP } else { 0 }) | (if t.derived & ORD == 0 { NO_ORD } else { 0 })
         }).collect();
         crate::value::ways(&self.ways);
         std::mem::take(&mut self.changed)

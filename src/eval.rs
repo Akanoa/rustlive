@@ -697,7 +697,7 @@ impl In {
         if let (V::D(d), V::D(_)) = (a, b) {
             if d.tid > ERROR { let tb = self.type_name(b); for m in ["cmp", "partial_cmp"] { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
         }
-        if let Some(o) = plainly(|| cmp_v(a, b)) { return Ok(o); }
+        if let Some(o) = ordered(a, b) { return Ok(o); }
         match (a, b) {
             (V::D(x), V::D(y)) if x.tid == y.tid => { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); self.cmp_all(&x, &y) }
             (V::A(x), V::A(y)) => { let (x, y) = (x.v.borrow().clone(), y.v.borrow().clone()); self.cmp_all(&x, &y) }

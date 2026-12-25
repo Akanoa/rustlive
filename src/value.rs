@@ -403,21 +403,24 @@ thread_local! {
     /// For each crate's program, what its types do in their own way.
     static WAYS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(vec![]) };
     /// `cmp_v` or `deep` came across one of those, so what it gave may be wrong.
-    static ODD: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// The third is about an order that we have not seen, which matters if one was asked for.
+    static ODD: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) };
 }
 pub fn ways(w: &[u8]) { WAYS.with(|l| { let (mut l, i) = (l.borrow_mut(), crate::rt::cur()); if l.len() <= i { l.resize(i + 1, vec![]); } l[i] = w.to_vec(); }) }
 fn way(t: u32, what: u8) -> bool { t > ERROR && WAYS.with(|w| w.borrow().get(crate::rt::cur()).and_then(|w| w.get(t as usize)).map_or(false, |w| w & what != 0)) }
 /// The result of `cmp_v` or `deep`, if only derived code was asked for.
-pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o.replace((false, false))); let x = f(); let now = ODD.with(|o| o.replace(was)); if now == (false, false) { Some(x) } else { None } }
+pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o.replace((false, false, false))); let x = f(); let now = ODD.with(|o| o.replace(was)); if now.0 || now.1 { None } else { Some(x) } }
+/// The order of two values, if all of it is derived.
+pub fn ordered(a: &V, b: &V) -> Option<Ordering> { let was = ODD.with(|o| o.replace((false, false, false))); let x = cmp_v(a, b); let now = ODD.with(|o| o.replace(was)); if now == (false, false, false) { Some(x) } else { None } }
 /// Did that happen where nobody looked?
 #[inline]
-pub fn odd() -> Option<&'static str> { let o = ODD.with(|o| o.get()); if o == (false, false) { return None; } ODD.with(|o| o.set((false, false))); Some(if o.0 { "comparing values of a type that does it in its own way" } else { "cloning values of a type that does it in its own way" }) }
+pub fn odd() -> Option<&'static str> { let o = ODD.with(|o| o.get()); if !o.0 && !o.1 { return None; } ODD.with(|o| o.set((false, false, false))); Some(if o.0 { "comparing values of a type that does it in its own way" } else { "cloning values of a type that does it in its own way" }) }
 
 /// Structural comparison, i.e. what `#[derive(PartialOrd)]` gives.
 pub fn cmp_v(a: &V, b: &V) -> Ordering {
     match (a, b) {
         (V::Int(x, t), V::Int(y, u)) => if t.big() || u.big() { (*x as u64).cmp(&(*y as u64)) } else { x.cmp(y) },
-        (V::F(x), V::F(y)) => x.partial_cmp(y).unwrap_or_else(|| { ODD.with(|o| o.set((true, o.get().1))); Ordering::Less }),
+        (V::F(x), V::F(y)) => x.partial_cmp(y).unwrap_or_else(|| { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }),
         (V::Bool(x), V::Bool(y)) => x.cmp(y),
         (V::Char(x), V::Char(y)) => x.cmp(y),
         (V::Str(x), V::Str(y)) => x.cmp(y),
@@ -425,7 +428,8 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::S(x), V::Str(y)) => x.borrow().as_str().cmp(y),
         (V::S(x), V::S(y)) => if Rc::ptr_eq(x, y) { Ordering::Equal } else { x.borrow().cmp(&y.borrow()) },
         (V::A(x), V::A(y)) => cmp_s(&x.v.borrow(), &y.v.borrow()),
-        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ | crate::prog::ORD) => { ODD.with(|o| o.set((true, o.get().1))); Ordering::Less }
+        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ | crate::prog::ORD) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
+        (V::D(x), V::D(y)) if way(x.tid, crate::prog::NO_ORD) && !ODD.with(|o| o.replace((o.get().0, o.get().1, true)).2) => cmp_v(a, b),
         (V::D(x), V::D(y)) => x.var.get().cmp(&y.var.get()).then_with(|| cmp_s(&x.f.borrow(), &y.f.borrow())),
         (V::M(x), V::M(y)) => {
             let (x, y) = (x.m.borrow(), y.m.borrow());
@@ -472,7 +476,7 @@ impl V {
         match self {
             V::S(s) => string(s.borrow().clone()),
             V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(V::deep).collect()), copy: a.copy })),
-            V::D(d) => { if way(d.tid, crate::prog::CLONE) { ODD.with(|o| o.set((o.get().0, true))); } data(d.tid, d.var.get(), d.f.borrow().iter().map(V::deep).collect()) }
+            V::D(d) => { if way(d.tid, crate::prog::CLONE) { ODD.with(|o| o.set((o.get().0, true, o.get().2))); } data(d.tid, d.var.get(), d.f.borrow().iter().map(V::deep).collect()) }
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| (K(k.0.deep()), v.deep())).collect(), m.set),
             V::It(i) => it(i.borrow().dup()),
             V::Ext(x) => x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { x.open().map(|v| v.deep()) } else { None }).unwrap_or_else(|| self.clone()),
