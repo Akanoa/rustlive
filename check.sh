@@ -14,9 +14,10 @@ $R test calc/src/main.rs > $T/calc.t 2>&1; result "calc, its tests" $T/calc.t
 # Everything that went wrong once: compiled by rustlive, then interpreted.
 rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*/rejected.txt
 all() { LIVE=all "$@"; }
-$R hybrid tricky test -- --nocapture > $T/tricky.r 2>&1; result tricky $T/tricky.r
-export LIVE_SKIP=state::Shelf::put; all $R hybrid tricky test -- --nocapture > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
-for f in $T/tricky.r $T/tricky.i; do grep -q "^hello a b" $f || wrong "what tricky prints"; done
+$R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
+export LIVE_SKIP=state::Shelf::put; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
+# What it prints, alone: tests that run at the same time write into the middle of each other's lines.
+for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done
 # These have to be refused, with a message: never a wrong result without one.
 all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
 [ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 3 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }
