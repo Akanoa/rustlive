@@ -523,7 +523,7 @@ impl Gen {
     fn shims(&self, out: &mut Vec<Line>) -> (usize, usize) {
         let mut seen = BTreeSet::new();
         self.places.borrow_mut().clear();
-        let lines: HashMap<String, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((format!("src/{}", f.strip_prefix(&self.root).ok()?.to_str()?), t.lines().collect()))).collect();
+        let lines: HashMap<String, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((format!("src/{}", f.strip_prefix(&self.root).ok()?.to_str()?).replace('\\', "/"), t.lines().collect()))).collect();
         let (mut nc, mut nk) = (0, 0);
         // Constructors that give different types: `Arena::new()`.
         let two_plain = |p: &str| { let mut p = p.to_string(); while let Some(i) = p.find("::<") { let Some(e) = close(&p, i + 2) else { break }; p.replace_range(i..e, ""); } let mut s = p.rsplit("::"); let (a, b) = (s.next().unwrap_or("").to_string(), s.next().unwrap_or("").to_string()); format!("{b}::{a}") };
@@ -1443,15 +1443,17 @@ fn ids(f: &Path, out: &mut HashSet<String>) { for l in std::fs::read_to_string(f
 /// How the app was compiled: options for rustc, and the libraries it consists of.
 /// Which build of each crate this program was made from: `zero2prod` to `-2bef89d49a43a4cb`.
 fn built(ws: &Ws, exe: &Path) -> HashMap<String, String> {
-    use std::os::unix::fs::MetadataExt;
+    // The same file under two names.
+    #[cfg(unix)] fn id(m: &std::fs::Metadata) -> (u64, u64) { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) }
+    #[cfg(not(unix))] fn id(m: &std::fs::Metadata) -> (u64, u64) { (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)) }
     let (args, debug) = (ws.out.join("args"), ws.out.join("target/debug"));
     let main = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_");
     let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok()?))).collect::<Vec<_>>();
     // Cargo gives it a plain name with a hard link.
-    let same = std::fs::metadata(exe).ok().map(|m| (m.dev(), m.ino()));
-    let linked = names(&debug.join("deps")).into_iter().find(|(n, m)| n.starts_with(&format!("{main}-")) && !n.contains('.') && Some((m.dev(), m.ino())) == same).map(|x| x.0[main.len()..].to_string());
+    let same = std::fs::metadata(exe).ok().map(|m| id(&m));
+    let linked = names(&debug.join("deps")).into_iter().find(|(n, m)| n.starts_with(&format!("{main}-")) && !n.contains('.') && Some(id(m)) == same).map(|x| x.0[main.len()..].to_string());
     // Since cargo 1.100, in `build/<package>/<hash>/out`.
-    let linked = linked.or_else(|| names(&debug.join("build")).iter().flat_map(|p| names(&debug.join("build").join(&p.0)).into_iter().map(|u| (debug.join("build").join(&p.0).join(&u.0).join("out"), u.0))).find(|(d, _)| names(d).iter().any(|(_, m)| Some((m.dev(), m.ino())) == same)).map(|x| format!("-{}", x.1)));
+    let linked = linked.or_else(|| names(&debug.join("build")).iter().flat_map(|p| names(&debug.join("build").join(&p.0)).into_iter().map(|u| (debug.join("build").join(&p.0).join(&u.0).join("out"), u.0))).find(|(d, _)| names(d).iter().any(|(_, m)| Some(id(m)) == same)).map(|x| format!("-{}", x.1)));
     let Some(x) = linked.filter(|x| args.join(format!("bin-{main}{x}")).exists()).or_else(|| names(&args).into_iter().filter(|x| x.0.starts_with(&format!("bin-{main}-"))).max_by_key(|x| x.1.modified().ok()).map(|x| x.0[4 + main.len()..].to_string())) else { return HashMap::new() };
     let mut todo = vec![args.join(format!("bin-{main}{x}"))];
     let mut out = HashMap::from([(format!("bin {main}"), x)]);

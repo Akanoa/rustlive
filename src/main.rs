@@ -37,6 +37,15 @@ fn go(i: &mut In, goal: &Goal) -> bool {
     fails == 0
 }
 
+/// A copy of the program in a folder of its own, after taking away those that no longer run.
+fn beside(out: &Path, exe: &Path) -> PathBuf {
+    let all = out.join("run");
+    let _ = std::fs::create_dir_all(&all);
+    for e in std::fs::read_dir(&all).into_iter().flatten().flatten() { let _ = std::fs::remove_dir_all(e.path()); }
+    let dir = (0..).map(|i| all.join(i.to_string())).find(|d| !d.exists()).unwrap();
+    let to = dir.join(exe.file_name().unwrap_or_default());
+    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(exe, &to)).is_ok() { to } else { exe.into() }
+}
 /// Runs the app, and rebuilds and restarts it when an edit needs new compiled code.
 fn supervise(mut ws: Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
     let out = &ws.out.clone();
@@ -60,6 +69,9 @@ fn supervise(mut ws: Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
         // Cargo replaces the program whenever it likes. Patches need this very one.
         let own = patches.join(exe.file_name().unwrap_or_default());
         let own = if std::fs::hard_link(&exe, &own).is_ok() { own } else { exe.clone() };
+        // Windows keeps the file of a running program as it is, and cargo could not replace it.
+        // So there, a copy of it runs.
+        let (exe, own) = if cfg!(windows) { let c = beside(out, &exe); (c.clone(), c) } else { (exe, own) };
         let info = rustlive::gen::Running::new(ws, base, &own);
         // In the app's own folder, so that it finds its files.
         let app = match std::process::Command::new(&exe).current_dir(dir).args(&rest).env("LIVE_REBUILD", &flag).env("LIVE_PATCH", &patches).env("LIVE_BASE", out.join(base)).spawn() { Ok(a) => a, Err(e) => { eprintln!("[rustlive] {}: {e}", exe.display()); return None; } };
@@ -185,4 +197,4 @@ fn real() -> i32 {
         eprintln!("[rustlive] changed {:?}: swapped in {:.2} ms, ran in {:.2} ms ({} lowered)", changed, ms(swap), ms(r.elapsed()), i.lowered);
     }
 }
-fn main() { std::process::exit(std::thread::Builder::new().stack_size(4 << 30).spawn(real).unwrap().join().unwrap_or(101)); }
+fn main() { if let Some(r) = rustlive::wrap::called() { std::process::exit(r); } std::process::exit(std::thread::Builder::new().stack_size(4 << 30).spawn(real).unwrap().join().unwrap_or(101)); }
