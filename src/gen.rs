@@ -1372,12 +1372,38 @@ impl Running {
 }
 fn ids(f: &Path, out: &mut HashSet<String>) { for l in std::fs::read_to_string(f).unwrap_or_default().lines() { if let Some((id, _)) = l.strip_prefix("/*L:").and_then(|l| l.split_once("*/")) { out.insert(id.into()); } } }
 /// How the app was compiled: options for rustc, and the libraries it consists of.
+/// Which build of each crate this program was made from: `zero2prod` to `-2bef89d49a43a4cb`.
+fn built(ws: &Ws, exe: &Path) -> HashMap<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    let (args, deps) = (ws.out.join("args"), ws.out.join("target/debug/deps"));
+    let main = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_");
+    let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok()?))).collect::<Vec<_>>();
+    // Cargo gives it a plain name with a hard link.
+    let same = std::fs::metadata(exe).ok().map(|m| (m.dev(), m.ino()));
+    let linked = names(&deps).into_iter().find(|(n, m)| n.starts_with(&format!("{main}-")) && !n.contains('.') && Some((m.dev(), m.ino())) == same).map(|x| x.0[main.len()..].to_string());
+    let Some(x) = linked.filter(|x| args.join(format!("bin-{main}{x}")).exists()).or_else(|| names(&args).into_iter().filter(|x| x.0.starts_with(&format!("bin-{main}-"))).max_by_key(|x| x.1.modified().ok()).map(|x| x.0[4 + main.len()..].to_string())) else { return HashMap::new() };
+    let mut todo = vec![args.join(format!("bin-{main}{x}"))];
+    let mut out = HashMap::from([(format!("bin {main}"), x)]);
+    while let Some(f) = todo.pop() {
+        for l in std::fs::read_to_string(f).unwrap_or_default().lines() {
+            let Some((_, p)) = l.split_once('=') else { continue };
+            let Some((n, id)) = Path::new(p).file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("lib")).and_then(|n| n.rsplit_once('-')) else { continue };
+            let f = args.join(format!("lib-{n}-{id}"));
+            if !out.contains_key(n) && f.exists() { out.insert(n.to_string(), format!("-{id}")); todo.push(f); }
+        }
+    }
+    out
+}
 struct Kept { args: Vec<String>, env: Vec<(String, String)>, lib: Option<String>, libs: Vec<PathBuf> }
 impl Kept {
     fn read(ws: &Ws, u: &Unit, exe: &Path) -> Res<Kept> {
         let dir = ws.out.join("args");
         let load = |f: &str| { let f = dir.join(f); io(std::fs::read_to_string(&f), &f).map(|s| s.lines().map(String::from).collect::<Vec<_>>()) };
-        let mut all = if u.lib { load(&format!("lib-{}", u.name))? } else { load(&format!("bin-{}", exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_")))? };
+        // `cargo test` may build other versions of the same crates, with other libraries.
+        let which = built(ws, exe);
+        let main = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_");
+        let x = which.get(&if u.lib { u.name.clone() } else { format!("bin {main}") }).ok_or_else(|| format!("no record of how {} was compiled", u.name))?;
+        let mut all = if u.lib { load(&format!("lib-{}{x}", u.name))? } else { load(&format!("bin-{main}{x}"))? };
         // The crate itself, which is a library to the patch.
         let after = |what: &str| all.windows(2).filter(|w| w[0] == what).map(|w| w[1].clone()).collect::<Vec<_>>();
         let id = after("-C").iter().find_map(|a| a.strip_prefix("extra-filename=").map(String::from)).unwrap_or_default();
@@ -1395,7 +1421,7 @@ impl Kept {
         let std = Command::new("rustc").args(["--print", "target-libdir"]).output().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).map_err(|e| e.to_string())?;
         dirs.push(std);
         for d in dirs { for e in std::fs::read_dir(&d).into_iter().flatten().flatten() { let p = e.path(); if p.extension().map_or(false, |x| x == "rlib") { libs.push(p); } } }
-        let env = std::fs::read_to_string(dir.join(format!("env-{}", u.name))).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let env = std::fs::read_to_string(dir.join(format!("env-{}{x}", if u.lib { &u.name } else { &main }))).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Ok(Kept { args, env, lib, libs })
     }
 }
