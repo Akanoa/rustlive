@@ -455,7 +455,7 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
 
 // ---- writing ----
 
-struct Gen { p: Prog, /** File, line and wrapper of every call. */ places: std::cell::RefCell<Vec<(PathBuf, usize, String)>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
+struct Gen { p: Prog, /** What we know of the other crates that can be edited. */ kin: Prog, /** File, line and wrapper of every call. */ places: std::cell::RefCell<Vec<(PathBuf, usize, String)>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
@@ -472,7 +472,6 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
     }
     Some((out, l[..i].trim_end().ends_with('.') || l[..i].trim().is_empty() && line > 1 && src[line - 2].trim_end().ends_with('.')))
 }
-fn two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)) => &p[i + 2..], None => p } }
 
 impl Gen {
     fn new(root: &Path, root_src: PathBuf, (calls, consts, futs, clos): (Vec<Call>, Vec<Konst>, Vec<Named>, Closures)) -> Res<Gen> {
@@ -502,7 +501,7 @@ impl Gen {
         }
         let (lib, mut wide) = (root.join("lib.rs").exists(), BTreeMap::new());
         for (file, text) in &src { let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(&items, *file == root.join("lib.rs"), all, uses, &mut l); ways.push(l); } wide.insert(file.clone(), ways); }
-        Ok(Gen { p, places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
+        Ok(Gen { p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     fn generics(&self, file: &str, line: usize) -> HashSet<String> {
         self.scopes.get(&self.root.parent().unwrap().join(file)).into_iter().flatten().filter(|s| s.0 <= line && line <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
@@ -544,7 +543,7 @@ impl Gen {
                     // `or_default` gives a `&mut` to the new value.
                     let t = match t { Type::Reference(r) if fname == "or_default" => (*r.elem).clone(), t => t };
                     let e = if default { format!("<{} as ::std::default::Default>::default()", fixed(&t)) } else { format!("{}()", clean(&c.path, &n, true)?) };
-                    Some(Line { id: format!("const {name}"), code: format!("r.consts.insert({name:?}, || {});", to_v(&t, &e)), alt: None })
+                    Some(Line { id: format!("const {name}"), code: format!("r.value({name:?}, || {});", to_v(&t, &e)), alt: None })
                 });
                 if let Some(l) = l { if seen.insert(l.id.clone()) { nk += 1; out.push(l); } }
             }
@@ -582,10 +581,17 @@ impl Gen {
             if id.rsplit("::").next() != Some(last_seg(&k.path)) || ours { continue; }
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let (Some(t), Some(p)) = (clean(&k.ty, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()), clean(&k.path, &n, true)) else { continue };
-            let l = Line { id: format!("const {}", two(&id)), code: format!("r.consts.insert({:?}, || {});", two(&id), to_v(&t, &p)), alt: None };
+            let name = self.outside(&k.file, k.line, &id);
+            let l = Line { id: format!("const {}", name.replace('\n', " ")), code: format!("r.value({name:?}, || {});", to_v(&t, &p)), alt: None };
             if seen.insert(l.id.clone()) { nk += 1; out.push(l); }
         }
         (nc, nk)
+    }
+    /// What code at this place means by `id`: see `Prog::outside`.
+    fn outside(&self, file: &str, line: usize, id: &str) -> String {
+        let file = self.root.parent().unwrap().join(file);
+        let scope = self.p.fns.iter().filter(|f| *f.file == file && f.sig.fn_token.span.start().line <= line && line <= f.body.brace_token.span.close().end().line).last().map_or_else(|| module(&self.root, &file), |f| f.scope.clone());
+        self.p.outside(&scope, &id.split("::").map(String::from).collect::<Vec<_>>())
     }
     fn is_app(&self, p: &str) -> bool { let h = p.split("::").next().unwrap(); self.top.contains(h) && !p.starts_with('<') }
     fn shim(&self, c: &Call, n: &Names, id: &str, method: bool) -> Option<Line> {
@@ -626,12 +632,12 @@ impl Gen {
         let run = with_formatter(params.iter(), call(&e));
         let tie = tie && !chain && it.is_none();
         if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
-        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {pre}"); format!("{{ let _ = {run}; me }}") } else if wait { to_v(&ret, &format!("{run}.await")) } else if it.is_some() { format!("arr({run}.map(|x| {}).collect())", to_v(&ret, "x")) } else { tied(&ret, &run, tie) };
+        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {pre}"); format!("{{ let _ = {run}; me }}") } else if wait { to_v(&ret, &format!("{run}.await")) } else if it.is_some() { format!("rt::items({run}.map(|x| {}).collect())", to_v(&ret, "x")) } else { tied(&ret, &run, tie) };
         let body = if wait { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
-        let (reg, name) = if method { ("method", last_seg(&c.path)) } else { ("stat", two(id)) };
+        let (reg, name) = if method { ("method", last_seg(&c.path).to_string()) } else { ("stat", self.outside(&c.file, c.line, id)) };
         let rn = match &ret { Type::Reference(r) => ty_name(&r.elem), t if matches!(ty_name(t).as_str(), "Result" | "Option") => args(t).first().map_or(String::new(), ty_name), t => ty_name(t) };
         let loose = callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{'));
-        Some(Line { id: format!("{reg} {name} {callee}{}", if keep { " +keep" } else { "" }), code: format!("r.{reg}(Shim {{ name: {name:?}, args: {:?}, ret: {rn:?}, full: {:?}, n: {}, loose: {loose}, fits: |a| {}, call: |a| {{ {body} }} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), crate::prog::norm(&ret), params.len(), fit.join(" && ")), alt: None })
+        Some(Line { id: format!("{reg} {} {callee}{}", name.replace('\n', " "), if keep { " +keep" } else { "" }), code: format!("r.{reg}(Shim {{ name: {name:?}, args: {:?}, ret: {rn:?}, full: {:?}, n: {}, loose: {loose}, fits: |a| {}, call: |a| {{ {body} }} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), crate::prog::norm(&ret), params.len(), fit.join(" && ")), alt: None })
     }
     /// `?` turning one error type into another.
     fn attempt(&self, c: &Call, n: &Names) -> Option<Line> {
@@ -656,7 +662,7 @@ impl Gen {
             let names: Vec<String> = f.iter().enumerate().map(|(i, f)| f.ident.as_ref().map_or(i.to_string(), |i| i.to_string())).collect();
             let tys: Vec<Type> = f.iter().map(|f| self.unalias(&t.module, &subst(&f.ty, &with))).collect();
             let pat = names.iter().enumerate().map(|(k, n)| format!("{n}: f{k}")).collect::<Vec<_>>().join(", ");
-            let _ = write!(view, "{v} {{ {pat} }} => data(rt::tid({key:?}), {i}, vec![{}]), ", tys.iter().enumerate().map(|(k, t)| see(t, &format!("f{k}"), "false")).collect::<Vec<_>>().join(", "));
+            let _ = write!(view, "{v} {{ {pat} }} => data(me.tid({key:?}), {i}, vec![{}]), ", tys.iter().enumerate().map(|(k, t)| see(t, &format!("f{k}"), "false")).collect::<Vec<_>>().join(", "));
             let (cfg, v) = v.rfind("] ").map_or(("", v.as_str()), |i| v.split_at(i + 2));
             let _ = write!(store, "{cfg}({v} {{ {pat} }}, {i}) => {{ {} }} ", tys.iter().enumerate().map(|(k, t)| format!("c |= {}; ", put_v(t, &format!("f{k}"), &format!("&f[{k}]")))).collect::<String>());
             // Some types can be looked into but not put together again.
@@ -664,7 +670,7 @@ impl Gen {
             let _ = write!(from, "{cfg}{i} => {}, ", made.map_or("None".into(), |fs| format!("Some({v} {{ {fs} }})")));
         }
         let copy = by_ref(from.clone());
-        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields({key:?}, v) else {{ return rt::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
+        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ let me = <Self as rt::App>::me(); match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields(<Self as rt::App>::me(), {key:?}, v) else {{ return rt::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
     }
 
     /// `#[derive(Default)]` is compiled code.
@@ -805,6 +811,14 @@ impl Gen {
                     let q: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect();
                     if q.len() == 2 && q[0] == "Result" && q[1] == "fmt" { *t = syn::parse_quote!(::std::result::Result<(), ::std::fmt::Error>); break; }
                     if q.len() == 2 && q[0] == "Result" && q[1] == "io" && args(t).len() == 1 { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, ::std::io::Error>); break; }
+                    // `use goods::Items;`, a name another crate of ours has for something.
+                    let whole: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                    if p.path.leading_colon.is_none() && (whole.len() > 1 || self.0.p.alias_of(self.1, &q[0]).map_or(true, |a| a.0 != self.1)) { if let Some((m, a)) = self.0.kin.kin_alias(self.1, &whole) {
+                        let given = args(t);
+                        let with = a.generics.type_params().enumerate().filter_map(|(k, g)| Some((g.ident.to_string(), given.get(k).map(|t| t.to_token_stream()).or(g.default.as_ref().map(|t| t.to_token_stream()))?))).collect();
+                        *t = subst(&self.0.kin.outward(m, &a.ty), &with);
+                        continue;
+                    } }
                     // `anyhow::Result<T>` is short for `Result<T, anyhow::Error>`, and most
                     // libraries do it like this. For others, rustc rejects the line.
                     if q[0] == "Result" && args(t).len() == 1 {
@@ -1083,8 +1097,8 @@ impl Gen {
             let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
             let of = &s[s.len() - 2];
             if of == "Self" || self.p.resolve_ty(&f.scope, of).map_or(false, |i| self.p.types[i as usize].src.is_some() || i < 6) || self.p.alias_of(&f.scope, of).is_some() || self.p.gnames.contains_key(s.last().unwrap()) { return None; }
-            let id = format!("{of}::{}", s.last().unwrap());
-            Some(Line { id: format!("value {} {id}", f.module), code: format!("r.consts.insert({id:?}, || ::rustlive::own!({}));", txt(p)), alt: None })
+            let id = self.p.outside(&f.scope, &s);
+            Some(Line { id: format!("value {} {}", f.module, id.replace('\n', " ")), code: format!("r.value({id:?}, || ::rustlive::own!({}));", txt(p)), alt: None })
         }).collect()
     }
     /// Why a function cannot be edited live, in words.
@@ -1104,13 +1118,15 @@ impl Gen {
         if bad.contains(&format!("entry {}", f.key)) { return "rejected by rustc".into(); }
         "signature has no conversion".into()
     }
+    /// One of the app's own types, or of another crate that can be edited.
+    fn named(&self, module: &str, n: &str) -> bool { self.p.resolve_ty(module, n).map_or(false, |i| self.p.types[i as usize].src.is_some()) || self.kin.kin_at(module, &[n.to_string()]).is_some() }
     /// Every type in the signature is one we can hand over. Iterators of `std` have no counterpart here.
     fn known(&self, f: &FnE) -> bool {
         fn names(t: TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); match t { TokenTree::Ident(i) if !was => out.push(i.to_string()), TokenTree::Group(g) => names(g.stream(), out), _ => {} } } }
         if self.params(f).is_none() { return false; }
         let mut r = vec![];
         names(self.unalias(&f.scope, &Self::this(f, &Self::ret(&f.sig))).to_token_stream(), &mut r);
-        if r.iter().any(|n| matches!(n.as_str(), "dyn" | "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "Chars" | "Lines" | "Split" | "Map" | "Filter" | "Item")) { return false; }
+        if r.iter().any(|n| matches!(n.as_str(), "dyn" | "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "Chars" | "Lines" | "Split" | "Map" | "Filter" | "Item") && !self.named(&f.scope, n)) { return false; }
         true
     }
 
@@ -1122,7 +1138,7 @@ impl Gen {
         let dropped = bad.iter().filter(|b| b.starts_with("type ")).map(|b| strip(&b[5..])).collect::<Vec<_>>();
         for d in dropped { if self.types.remove(&d) { self.cache = None; } }
         // A type we cannot rebuild from its fields is not one we can take apart.
-        let hopeless: Vec<String> = self.p.types.iter().filter(|t| self.types.contains(&strip(&t.key)) && self.conv(t, None).is_none()).map(|t| strip(&t.key)).collect();
+        let hopeless: Vec<String> = self.p.types.iter().filter(|t| t.src.is_some() && self.types.contains(&strip(&t.key)) && self.conv(t, None).is_none()).map(|t| strip(&t.key)).collect();
         if !hopeless.is_empty() { for h in hopeless { self.types.remove(&h); } self.cache = None; }
         let mark = |l: &Line| format!("/*L:{}*/ {}\n", l.id.replace("*/", "* /"), l.code.replace('\n', " "));
         let ok = |l: &Line| !bad.contains(&l.id);
@@ -1206,7 +1222,7 @@ impl Gen {
         let mut parts = vec![String::new(); small(help.len())];
         for (n, l) in help { let k = place(&n, parts.len()); parts[k] += &l.replacen("*/ fn ", "*/ pub(super) fn ", 1); }
         for (k, l) in parts.into_iter().enumerate() { put(&app.join(format!("src/__live/help_{k}.rs")), &format!("use super::*;\n{l}"))?; let _ = write!(extra, "mod help_{k};\nuse help_{k}::*;\n"); }
-        put(&app.join("src/__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(&ME, rt::Setup {{ name: {:?}, at: {:?}, src: {:?}, base: {:?}, register, stay: {stay} }})); rt::live(&ME, k) }}\npub static ME: rt::Me = rt::Me::new();\n", ws.title(u), u.at, self.root_src, ws.out.join("base")))?;
+        put(&app.join("src/__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(&ME, rt::Setup {{ name: {:?}, at: {:?}, src: {:?}, base: {:?}, kin: &{:?}, register, stay: {stay} }})); rt::live(&ME, k) }}\npub static ME: rt::Me = rt::Me::new({:?});\n", ws.title(u), u.at, self.root_src, ws.out.join("base"), u.kin, u.name))?;
         let mut l = vec![]; files(&app.join("src/__live"), &mut l);
         for f in l { if !wrote.contains(&f) { let _ = std::fs::remove_file(f); } }
         Ok(sum)
@@ -1268,6 +1284,7 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
     step("types");
     let mut g = Gen::new(&next.join("src"), ws.src(u), found)?;
     g.alias = aliases(ws, u, &next);
+    g.kin = g.p.abroad(&outlines(u, &app.base.join("kin")));
     let base = &app.base.join(&u.at).join("src");
     // Building it again replaces the libraries. What fits those does not fit the app.
     if let Some((f, _)) = app.libs.iter().find(|(f, s)| crate::stamp(f) != *s) { return Err(format!("the app was built again since: {}", f.file_name().unwrap_or_default().to_string_lossy())); }
@@ -1313,7 +1330,7 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
         if count == 0 { return Err(NOTHING.into()); }
         let mut help = BTreeMap::new();
         let text = g.share("", &text, &bad, &mut help);
-        let mut all = format!("// {}\n#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\nmod __live {{ pub static ME: ::rustlive::rt::Me = ::rustlive::rt::Me::new(); }}\n{mods}{}#[unsafe(no_mangle)]\npub fn rustlive_patch(r: &mut Reg) {{\n__live::ME.set(r.me);\n{text}}}\n", u.name, help.into_values().collect::<String>());
+        let mut all = format!("// {}\n#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\nmod __live {{ pub static ME: ::rustlive::rt::Me = ::rustlive::rt::Me::new({:?}); }}\n{mods}{}#[unsafe(no_mangle)]\npub fn rustlive_patch(r: &mut Reg) {{\n__live::ME.set(r.me);\n{text}}}\n", u.name, u.name, help.into_values().collect::<String>());
         if let Some(l) = &args.lib { all = outside(&all, l); }
         put(&src, &all)?;
         let r = Command::new("rustc").envs(args.env.iter().cloned()).env("RUSTC_BOOTSTRAP", "1").args(["--crate-name", "rustlive_patch", "--crate-type", "lib", "--emit=obj", "--error-format=json", "-Ccodegen-units=1", "-Cdebuginfo=0", "-Zshare-generics=no"]).arg(format!("-Cmetadata=patch{n}")).args(&args.args).arg(&src).arg("-o").arg(&obj).output().map_err(|e| e.to_string())?;
@@ -1405,13 +1422,15 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     if !ws.root.join("Cargo.lock").exists() { let _ = std::fs::copy(next.join("Cargo.lock"), app.join("Cargo.lock")); }
     let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
     struct Part { g: Gen, /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, /** Something was rejected since we last wrote it. */ stale: bool }
-    let mut parts = vec![];
+    let (mut parts, kin) = (vec![], base.join("kin"));
     for (u, stamps) in ws.units.iter().zip(&stamps) {
         let (from, base) = (next.join(&u.at).join("src"), base.join(&u.at));
         crate::ws::follow(&from, &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
+        if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src")))?; }
         let mut g = Gen::new(&base.join("src"), ws.src(u), read_dump(&ws.memory(u).join("dump"))?)?;
         g.alias = aliases(ws, u, &next);
+        g.kin = g.p.abroad(&outlines(u, &kin));
         g.verbose = verbose;
         // Files that get something added are written later.
         let ours: HashSet<PathBuf> = g.src.keys().map(|f| from.join(f.strip_prefix(&g.root).unwrap())).collect();
@@ -1477,6 +1496,8 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     }
     Err("gave up after 60 rounds".into())
 }
+/// What the crates that `u` uses have, as far as `u` can know.
+fn outlines(u: &Unit, kin: &Path) -> Vec<(String, String)> { u.kin.iter().map(|n| (n.clone(), std::fs::read_to_string(kin.join(format!("{n}.rs"))).unwrap_or_default())).collect() }
 /// `pub use sqlx_postgres::{self as postgres}` in crate `sqlx`: rustc prints the
 /// private name, we need the public one.
 fn aliases(ws: &Ws, u: &Unit, app: &Path) -> HashMap<(String, String), String> {

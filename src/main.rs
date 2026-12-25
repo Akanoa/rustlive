@@ -132,7 +132,10 @@ fn hybrid(a: &[String]) -> i32 {
     if a[1] == "run" { return supervise(ws, &dir, &a[2..]); }
     let keep = match ws.keeper(false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     let out = &ws.out;
-    std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(&a[1..]).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
+    let mut args = a[1..].to_vec();
+    // Examples in comments are compiled by rustdoc, which does not know about us.
+    if args[0] == "test" && !args.iter().take_while(|a| *a != "--").any(|a| ["--lib", "--bin", "--test", "--example", "--doc", "--all-targets"].iter().any(|x| a.starts_with(x))) { args.insert(1, "--tests".into()); }
+    std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(&args).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
 }
 
 fn real() -> i32 {

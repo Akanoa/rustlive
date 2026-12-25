@@ -225,11 +225,12 @@ impl<'p> Lw<'p> {
     /// `Err` if several enums have it and no `use` says which one is meant.
     fn find_variant(&self, name: &str) -> std::result::Result<Option<(u32, u32)>, ()> {
         match name { "None" => return Ok(Some((OPTION, 0))), "Some" => return Ok(Some((OPTION, 1))), "Ok" => return Ok(Some((RESULT, 0))), "Err" => return Ok(Some((RESULT, 1))), _ => {} }
-        let l: Vec<(u32, u32)> = self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum).filter_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32))).collect();
+        let far = |m: &str, path: &str| { let i = self.p.kin_at(m, &path.split("::").map(String::from).collect::<Vec<_>>())?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
+        let l: Vec<(u32, u32)> = self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum && !t.1.kin).filter_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32))).collect();
         let is = |t: u32, path: &str| { let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
         for m in self.p.around(self.module) {
-            if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
-            if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(**x)), _ => return Err(()) } }
+            if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); if let Some(x) = far(m, e) { return Ok(Some(x)); } return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
+            if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).copied().chain(g.iter().filter_map(|g| far(m, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(*x)), _ => return Err(()) } }
         }
         // `use ansi_term::Color::*`: then `Red` is most likely one of those.
         let theirs = |g: &String| { let h = g.split("::").next().unwrap(); g.rsplit("::").next().unwrap().starts_with(|c: char| c.is_uppercase()) && !matches!(h, "crate" | "self" | "super" | "Self") && !self.p.mods.iter().any(|m| m.split("::").next() == Some(h)) && self.p.resolve_ty(self.module, h).is_none() };
@@ -238,9 +239,10 @@ impl<'p> Lw<'p> {
     }
     /// A variant that some `use` brings in closer to here than any type of that name.
     fn nearer_variant(&self, name: &str) -> Option<(u32, u32)> {
-        let far = self.p.distance(self.module, name)?;
+        // A type that is not in scope at all is no reason either.
+        let far = self.p.distance(self.module, name).unwrap_or(usize::MAX);
         for m in self.p.around(self.module).take(far) {
-            let of = |path: &str| { let i = self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap())?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
+            let of = |path: &str| { let i = self.p.kin_at(self.module, &path.split("::").map(String::from).collect::<Vec<_>>()).or_else(|| self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap()))?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
             if let Some(v) = self.p.uses.get(m).and_then(|u| u.get(name)).and_then(|u| of(u.rsplit_once("::")?.0)) { return Some(v); }
             if let Some(v) = self.p.globs.get(m).and_then(|g| g.iter().find_map(|g| of(g))) { return Some(v); }
         }
@@ -251,24 +253,31 @@ impl<'p> Lw<'p> {
         if seg == "Self" { return self.me.clone().unwrap_or_default(); }
         self.p.resolve_ty(self.module, seg).map(|i| self.p.types[i as usize].key.clone()).or_else(|| self.p.alias_of(self.module, seg).map(|a| ty_name(&a.1.ty))).unwrap_or(seg.into())
     }
+    /// The same for a path that may lead into another crate: `config::HtmlConfig`.
+    fn ty_at(&self, s: &[String]) -> String {
+        if s.len() > 1 { if let Some(i) = self.p.kin_at(self.module, s) { return self.p.types[i as usize].key.clone(); } }
+        self.ty_of(s.last().unwrap())
+    }
     /// A type's full path, following the module's imports.
     fn full(&self, t: &Type) -> String {
         let Type::Path(p) = t else { return ty_name(t) };
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if let Some(i) = self.p.kin_at(self.module, &s) { return self.p.types[i as usize].key.clone(); }
         let k = self.ty_of(s.last().unwrap());
-        if k != *s.last().unwrap() && self.p.tnames.contains_key(&k) && (s.len() == 1 || !self.p.around(self.module).any(|m| self.p.uses.get(m).map_or(false, |u| u.contains_key(&s[0])))) { return k; }
+        if k != *s.last().unwrap() && self.p.ty_id(&k).is_some() && (s.len() == 1 || !self.p.around(self.module).any(|m| self.p.uses.get(m).map_or(false, |u| u.contains_key(&s[0])))) { return k; }
         match self.p.around(self.module).find_map(|m| self.p.uses.get(m).and_then(|u| u.get(&s[0]))) { Some(f) => std::iter::once(f.clone()).chain(s[1..].iter().cloned()).collect::<Vec<_>>().join("::"), None => s.join("::") }
     }
     fn ctor(&self, p: &Path) -> Option<(u32, u32)> {
         let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
         let last = s.last().unwrap();
         if s.len() >= 2 {
-            let t = *self.p.tnames.get(&self.ty_of(&s[s.len() - 2]))?;
+            if let Some(i) = self.p.kin_at(self.module, &s) { let t = &self.p.types[i as usize]; return if t.is_enum || t.variants.is_empty() { None } else { Some((i, 0)) }; }
+            let t = self.p.ty_id(&self.ty_at(&s[..s.len() - 1]))?;
             return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
         }
         // `use Error::*` in a function hides a `struct Config` of the module around it.
         if let Some(v) = self.nearer_variant(last) { return Some(v); }
-        if let Some(&t) = self.p.tnames.get(&self.ty_of(last)).filter(|_| last != "Error") { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
+        if let Some(t) = self.p.ty_id(&self.ty_of(last)).filter(|_| last != "Error") { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
         self.bare_variant(last)
     }
 
@@ -292,7 +301,7 @@ impl<'p> Lw<'p> {
     pub fn pat(&mut self, p: &Pat) -> P {
         match p {
             Pat::Ident(i) if i.subpat.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.vague(&i.ident.clone().into()) => P::Bad,
-            Pat::Ident(i) if i.subpat.is_none() && self.p.provided.contains(&i.ident.to_string()) && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => P::Eq(Rc::from(i.ident.to_string())),
+            Pat::Ident(i) if i.subpat.is_none() && self.p.provided.contains(&i.ident.to_string()) && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => P::Eq(Rc::from(self.p.outside(self.module, &[i.ident.to_string()]))),
             Pat::TupleStruct(t) if self.vague(&t.path) => P::Bad, Pat::Struct(t) if self.vague(&t.path) => P::Bad, Pat::Path(t) if self.vague(&t.path) => P::Bad,
             Pat::Wild(_) | Pat::Rest(_) => P::Wild,
             Pat::Ident(i) => {
@@ -455,6 +464,7 @@ impl<'p> Lw<'p> {
             Expr::MethodCall(m) => self.method(m, h),
             Expr::Struct(s) => {
                 let Some((t, v)) = self.ctor(&s.path) else { return N::Unsupported(format!("unknown type {}", s.path.segments.last().unwrap().ident)) };
+                if self.p.way(t, crate::prog::DROP) { return N::Unsupported(format!("making a {}, which has a `Drop`", self.p.types[t as usize].key)); }
                 let p = self.p;
                 let var = &p.types[t as usize].variants[v as usize];
                 let f = s.fields.iter().filter_map(|f| {
@@ -573,12 +583,13 @@ impl<'p> Lw<'p> {
         let last = s.last().unwrap().clone();
         if self.vague(p) { return N::Unsupported(format!("`{last}`, which several enums have")); }
         if let Some((t, v)) = self.ctor(p) {
+            if self.p.way(t, crate::prog::DROP) { return N::Unsupported(format!("making a {}, which has a `Drop`", self.p.types[t as usize].key)); }
             return if self.p.types[t as usize].variants[v as usize].fields.is_empty() { N::Data(t, v, vec![]) } else { N::Const(V::Ctor(t, v)) };
         }
         if s.len() == 1 {
             if let Some(g) = self.p.gnames.get(&last) { return N::Global(*g); }
         } else {
-            let t = self.ty_of(&s[s.len() - 2]);
+            let t = self.ty_at(&s[..s.len() - 1]);
             if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")).or(self.p.gnames.get(&last)) { return N::Global(*g); }
             if let Some(i) = T::parse(&t) { match last.as_str() { "MAX" => return N::Const(V::Int(i.max() as i64, i)), "MIN" => return N::Const(V::Int(i.min() as i64, i)), "BITS" => return N::Const(V::Int(i.bits() as i64, T::U32)), _ => {} } }
             match (t.as_str(), last.as_str()) {
@@ -591,14 +602,14 @@ impl<'p> Lw<'p> {
             if matches!((t.as_str(), last.as_str()), ("Cow", "Borrowed" | "Owned") | ("Box", "new")) { return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: N::Local(0), nslots: 1, shared: false, ncap: 0 }), vec![]); }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
             if self.func_id(&s).is_none() {
-                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(s[s.len().saturating_sub(2)..].join("::")), vec![], None); }
+                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
                 return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: self.static_call(&t, &last, vec![N::Local(0)], None), nslots: 1, shared: false, ncap: 0 }), vec![]); }
         }
         if let Some(f) = self.func_id(&s) { return N::Const(V::FnP(f)); }
-        N::Host(Rc::from(s[s.len().saturating_sub(2)..].join("::")), vec![], None)
+        N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None)
     }
     fn func_id(&self, s: &[String]) -> Option<u32> {
-        if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_of(&s[s.len() - 2]), s.last().unwrap()) { return Some(f); } }
+        if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_at(&s[..s.len() - 1]), s.last().unwrap()) { return Some(f); } }
         self.p.resolve_fn(self.module, s)
     }
     fn call(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
@@ -607,6 +618,7 @@ impl<'p> Lw<'p> {
         let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };
         if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let f = bx(N::Local(l.slot)); let a = self.args(&c.args, &[]); return N::CallV(f, a); }
         if let Some((t, v)) = self.ctor(&p.path) {
+            if self.p.way(t, crate::prog::DROP) { return N::Unsupported(format!("making a {}, which has a `Drop`", self.p.types[t as usize].key)); }
             let tys: Vec<Option<Type>> = if t == OPTION { vec![h.and_then(|h| generic(h, 0)).cloned()] } else if t == RESULT { vec![h.and_then(|h| generic(h, v as usize)).cloned()] } else { self.p.types[t as usize].variants[v as usize].ftypes.iter().cloned().map(Some).collect() };
             return N::Data(t, v, self.args(&c.args, &tys));
         }
@@ -617,16 +629,20 @@ impl<'p> Lw<'p> {
             let a = self.args(&c.args, &tys);
             return N::Call(f, a);
         }
-        if s.len() < 2 { let a = self.args(&c.args, &[]); return N::Host(Rc::from(s[0].as_str()), a, h.cloned().map(Rc::new)); }
-        let t = self.ty_of(&s[s.len() - 2]);
+        if s.len() < 2 { let a = self.args(&c.args, &[]); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
+        let t = self.ty_at(&s[..s.len() - 1]);
         let hint = p.path.segments[s.len() - 2].arguments.is_empty().then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
         let elem = hint.as_ref().filter(|_| t == "Box").and_then(|h| generic(h, 0)).cloned();
         let a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
-        self.static_call(&t, s.last().unwrap(), a, hint.as_ref())
+        match self.static_call(&t, s.last().unwrap(), a, hint.as_ref()) {
+            // Unless an alias or a type of ours is behind that name.
+            N::Host(p, a, h) if *p == *s[s.len() - 2..].join("::") => N::Host(Rc::from(self.p.outside(self.module, &s)), a, h),
+            n => n,
+        }
     }
     fn static_call(&mut self, t: &str, f: &str, mut a: Vec<N>, h: Option<&Type>) -> N {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
-        let t = match self.p.tnames.get(t) { Some(&i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
+        let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty"));
         if self.p.provided.contains(&path) && !ours { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }

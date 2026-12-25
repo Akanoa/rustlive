@@ -1,8 +1,11 @@
 use std::fmt::{self, Write as _};
+/// Not a value but what one looks like, for a type with its own `Debug`.
+const TEXT: u32 = u32::MAX;
 pub struct Dbg<'a>(pub &'a V, pub &'a Prog);
 impl fmt::Debug for Dbg<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let p = self.1;
+        if let V::D(d) = self.0 { if d.tid == TEXT { return f.write_str(&str_of(&d.f.borrow()[0]).unwrap()); } }
         match self.0 {
             V::Unit => f.write_str("()"),
             V::Bool(b) => fmt::Debug::fmt(b, f), V::Char(c) => fmt::Debug::fmt(c, f), V::F(x) => fmt::Debug::fmt(x, f),
@@ -47,6 +50,30 @@ impl In {
         }
         Ok(())
     }
+    /// `{:?}`, in the way of `f`.
+    pub fn debug(&mut self, v: &V, f: impl Fn(&Dbg) -> String) -> R<String> { let v = self.dressed(v)?.unwrap_or_else(|| v.clone()); Ok(f(&Dbg(&v, &self.p))) }
+    fn dressed_all(&mut self, l: Vec<V>) -> R<Option<Vec<V>>> { let mut out = vec![]; let mut any = false; for x in &l { let n = self.dressed(x)?; any |= n.is_some(); out.push(n.unwrap_or_else(|| x.clone())); } Ok(if any { Some(out) } else { None }) }
+    /// The same with texts for whatever has a `Debug` of its own, if there is any in it.
+    fn dressed(&mut self, v: &V) -> R<Option<V>> {
+        Ok(match v {
+            V::D(d) if d.tid == ERROR => None,
+            V::D(d) if self.p.way(d.tid, crate::prog::DEBUG) => {
+                let n = &self.p.types[d.tid as usize].key;
+                let Some(&f) = self.p.fnames.get(&format!("{n}::fmt@Debug")).filter(|_| !self.p.multi.contains_key(&format!("{n}::fmt@Debug"))) else { return un(format!("Debug for {n}, which has its own")) };
+                let b = Rc::new(RefCell::new(String::new())); self.call(f, vec![v.clone(), V::S(b.clone())])?;
+                let t = b.borrow().clone(); Some(data(TEXT, 0, vec![string(t)]))
+            }
+            V::D(d) => { let l = d.f.borrow().clone(); self.dressed_all(l)?.map(|l| data(d.tid, d.var.get(), l)) }
+            V::A(a) => { let l = a.v.borrow().clone(); if matches!(l.first(), Some(V::D(_) | V::A(_) | V::M(_) | V::Ext(_))) { self.dressed_all(l)?.map(arr) } else { None } }
+            V::M(m) => {
+                let l: Vec<V> = m.m.borrow().keys().map(|k| k.0.clone()).collect();
+                if self.dressed_all(l)?.is_some() { return un("Debug for a map with keys that have their own"); }
+                let l: Vec<V> = m.m.borrow().values().cloned().collect();
+                self.dressed_all(l)?.map(|l| map(m.m.borrow().keys().map(|k| K(k.0.clone())).zip(l).collect(), m.set))
+            }
+            _ => None,
+        })
+    }
     fn cnt(&self, c: Option<Cnt>, a: &[V]) -> Option<usize> { match c? { Cnt::N(n) => Some(n), Cnt::Arg(i) => if let V::Int(n, _) = self.d(a[i].clone()) { Some(n as usize) } else { None } } }
     fn fmt(&mut self, specs: &[Spec], a: &[V], out: &mut String) -> R<()> {
         for s in specs {
@@ -60,9 +87,7 @@ impl In {
             let num = matches!(v, V::Int(..) | V::F(_));
             let mut t = String::new();
             if s.debug {
-                let uf = if let V::D(d) = &v { self.p.fnames.get(&format!("{}::fmt@Debug", self.p.types[d.tid as usize].key)).copied() } else { None };
-                if let Some(f) = uf { let b = Rc::new(RefCell::new(String::new())); self.call(f, vec![v.clone(), V::S(b.clone())])?; t = b.borrow().clone(); }
-                else { let d = Dbg(&v, &self.p); let _ = match (s.alt, p) { (true, None) => write!(t, "{d:#?}"), (true, Some(p)) => write!(t, "{d:#.p$?}"), (_, None) => write!(t, "{d:?}"), (_, Some(p)) => write!(t, "{d:.p$?}") }; }
+                t = self.debug(&v, |d| match (s.alt, p) { (true, None) => format!("{d:#?}"), (true, Some(p)) => format!("{d:#.p$?}"), (_, None) => format!("{d:?}"), (_, Some(p)) => format!("{d:.p$?}") })?;
             } else { match (&v, s.kind) {
                 (V::Int(x, k), 'x' | 'X' | 'b' | 'o') => { let u = *x as u64 & if k.bits() == 64 { u64::MAX } else { (1 << k.bits()) - 1 }; let _ = match (s.kind, s.alt) { ('x', false) => write!(t, "{u:x}"), ('x', _) => write!(t, "{u:#x}"), ('X', false) => write!(t, "{u:X}"), ('X', _) => write!(t, "{u:#X}"), ('b', false) => write!(t, "{u:b}"), ('b', _) => write!(t, "{u:#b}"), (_, false) => write!(t, "{u:o}"), _ => write!(t, "{u:#o}") }; }
                 (V::F(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }

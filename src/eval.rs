@@ -318,7 +318,7 @@ impl In {
                     _ => return un("this pattern"),
                 }
             }
-            P::Eq(p) => { let h = self.host.clone(); let c = match h.call(self, p, &mut vec![], None) { Some(c) => c?, None => return un(format!("`{p}` in a pattern")) }; let v = self.strip(v); self.eq(&c, &v)? }
+            P::Eq(p) => { let h = self.host.clone(); let c = match h.call(self, p, &mut vec![], None) { Some(c) => c?, None => return un(format!("`{}` in a pattern", crate::rt::said(p))) }; let v = self.strip(v); self.eq(&c, &v)? }
             P::Bad => return un("this pattern"),
             P::Or(ps) => { for p in ps { if self.bind(p, v.clone())? { return Ok(true); } } false }
         })
@@ -544,7 +544,7 @@ impl In {
             N::Repeat(e, k, c) => {
                 let v = self.ev(e)?;
                 let V::Int(k, _) = self.evd(k)? else { return un("array length") };
-                let f = if v.is_obj() { (0..k).map(|_| v.deep()).collect() } else { vec![v; k as usize] };
+                let f = if v.is_obj() { let mut l = vec![]; for _ in 1..k { l.push(self.cloned(&v)?); } if k > 0 { l.push(v); } l } else { vec![v; k as usize] };
                 V::A(Rc::new(Arr { v: RefCell::new(f), copy: *c }))
             }
             N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { code: c.clone(), base: self.base, env })) }
@@ -584,7 +584,8 @@ impl In {
                 let (x, y) = (self.evd(a)?, self.evd(b)?);
                 if self.eq(&x, &y)? != *eq {
                     let m = match m { Some(m) => { let v = self.ev(m)?; format!(": {}", self.txt(&v)?) } None => String::new() };
-                    return pn(format!("assertion `left {} right` failed{m}\n  left: {:?}\n right: {:?}", if *eq { "==" } else { "!=" }, Dbg(&x, &self.p), Dbg(&y, &self.p)));
+                    let (x, y) = (self.debug(&x, |d| format!("{d:?}"))?, self.debug(&y, |d| format!("{d:?}"))?);
+                    return pn(format!("assertion `left {} right` failed{m}\n  left: {x}\n right: {y}", if *eq { "==" } else { "!=" }));
                 }
                 V::Unit
             }
@@ -596,8 +597,8 @@ impl In {
             N::Host(p, a, h) => {
                 let mut a = self.args(a)?;
                 let host = self.host.clone();
-                for _ in 0..3 { if let Some(r) = host.call(self, p, &mut a, h.as_deref()) { return r; } if !host.missing(p) { break; } }
-                return un(format!("`{p}` (not in this crate)"));
+                for _ in 0..3 { if let Some(r) = host.call(self, p, &mut a, h.as_deref()) { return r; } if !host.missing(crate::rt::said(p)) { break; } }
+                return un(format!("`{}` (not in this crate)", crate::rt::said(p)));
             }
             N::Unsupported(s) => return un(s.clone()),
         })
@@ -648,16 +649,43 @@ impl In {
         self.comparable(a, b)?;
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some()) { (a, b) } else { (&oa, &ob) };
-        if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } }
-        Ok(cmp_v(a, b) == Ordering::Equal)
+        if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } if self.p.way(d.tid, crate::prog::EQ) { return un(format!("comparing two {}, which has its own way", self.p.types[d.tid as usize].key)); } }
+        if let Some(o) = plainly(|| cmp_v(a, b)) { return Ok(o == Ordering::Equal); }
+        // Something in there wants to be asked. Each part by itself, then.
+        Ok(match (a, b) {
+            (V::D(x), V::D(y)) if x.tid == y.tid => { if x.var.get() != y.var.get() { return Ok(false); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); self.eq_all(&x, &y)? }
+            (V::A(x), V::A(y)) => { let (x, y) = (x.v.borrow().clone(), y.v.borrow().clone()); self.eq_all(&x, &y)? }
+            (V::M(x), V::M(y)) if x.m.borrow().keys().zip(y.m.borrow().keys()).all(|(a, b)| plainly(|| cmp_v(&a.0, &b.0)).is_some()) => {
+                if x.m.borrow().len() != y.m.borrow().len() || !x.m.borrow().keys().eq(y.m.borrow().keys()) { return Ok(false); }
+                let (x, y): (Vec<V>, Vec<V>) = (x.m.borrow().values().cloned().collect(), y.m.borrow().values().cloned().collect()); self.eq_all(&x, &y)?
+            }
+            _ => return un(format!("comparing {} with {}, which has its own way", self.type_name(a), self.type_name(b))),
+        })
     }
+    fn eq_all(&mut self, a: &[V], b: &[V]) -> R<bool> { if a.len() != b.len() { return Ok(false); } for (x, y) in a.iter().zip(b) { if !self.eq(x, y)? { return Ok(false); } } Ok(true) }
+    fn cmp_all(&mut self, a: &[V], b: &[V]) -> R<Ordering> { for (x, y) in a.iter().zip(b) { let o = self.cmp(x, y)?; if o.is_ne() { return Ok(o); } } Ok(a.len().cmp(&b.len())) }
+    /// `clone()`
+    pub fn cloned(&mut self, v: &V) -> R {
+        if let Some(c) = plainly(|| v.deep()) { return Ok(c); }
+        Ok(match v {
+            V::D(d) => {
+                let key = &self.p.types[d.tid as usize].key;
+                if let Some(f) = self.p.method(key, "clone") { return self.call(f, vec![v.clone()]); }
+                if self.p.way(d.tid, crate::prog::CLONE) { return un(format!("cloning a {key}, which has its own way")); }
+                let f = d.f.borrow().clone(); data(d.tid, d.var.get(), self.copy_all(&f)?)
+            }
+            V::A(a) => { let l = a.v.borrow().clone(); V::A(Rc::new(Arr { v: RefCell::new(self.copy_all(&l)?), copy: a.copy })) }
+            _ => return un(format!("cloning a {} with something in it that has its own way", self.type_name(v))),
+        })
+    }
+    fn copy_all(&mut self, l: &[V]) -> R<Vec<V>> { l.iter().map(|v| self.cloned(v)).collect() }
     /// Two compiled values of different types, or a compiled one and one of ours:
     /// Rust may well have an `==` for them, but we do not know it. Never say "different".
     fn comparable(&self, a: &V, b: &V) -> R<()> {
         match (a, b) {
             (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) => Ok(()),
             (V::Ext(x), V::D(_) | V::A(_) | V::M(_) | V::S(_) | V::Str(_)) | (V::D(_) | V::A(_) | V::M(_) | V::S(_) | V::Str(_), V::Ext(x)) if x.opens() => Ok(()),
-            (V::Ext(x), V::Ext(y)) if x.opens() && y.opens() && !x.vt.key.is_empty() && x.vt.key == y.vt.key => Ok(()),
+            (V::Ext(x), V::Ext(y)) if x.opens() && y.opens() && !x.vt.key.is_empty() && x.vt.name() == y.vt.name() => Ok(()),
             (V::Ext(_), _) | (_, V::Ext(_)) => un(format!("comparing {} with {}", self.type_name(a), self.type_name(b))),
             _ => Ok(()),
         }
@@ -667,9 +695,14 @@ impl In {
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some()) { (a, b) } else { (&oa, &ob) };
         if let (V::D(d), V::D(_)) = (a, b) {
-            if d.tid > ERROR { let tb = self.type_name(b); for m in ["cmp", "partial_cmp"] { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } }
+            if d.tid > ERROR { let tb = self.type_name(b); for m in ["cmp", "partial_cmp"] { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
         }
-        Ok(cmp_v(a, b))
+        if let Some(o) = plainly(|| cmp_v(a, b)) { return Ok(o); }
+        match (a, b) {
+            (V::D(x), V::D(y)) if x.tid == y.tid => { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); self.cmp_all(&x, &y) }
+            (V::A(x), V::A(y)) => { let (x, y) = (x.v.borrow().clone(), y.v.borrow().clone()); self.cmp_all(&x, &y) }
+            _ => un(format!("the order of {} and {}, which have their own", self.type_name(a), self.type_name(b))),
+        }
     }
     fn ordering(&self, v: &V) -> R<Ordering> {
         let V::D(d) = v else { return un("ordering") };
@@ -686,7 +719,7 @@ impl In {
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.key.into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
