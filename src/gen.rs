@@ -1417,6 +1417,10 @@ impl Kept {
             if a.starts_with("--edition") { if seen.insert("--edition") { args.push(a.clone()); } }
             else if a == "--extern" || a == "-L" { if let Some(v) = it.next() { if seen.insert(if a == "-L" { v } else { v.split('=').next().unwrap() }) { args.extend([a.clone(), v.clone()]); if let Some(d) = v.strip_prefix("dependency=") { dirs.push(PathBuf::from(d)); } } } }
         }
+        // What the crate uses itself, the patch uses through the crate. Rust looks for that
+        // in folders only, and newer versions of cargo do not name these.
+        let near: Vec<String> = args.windows(2).filter(|w| w[0] == "--extern").filter_map(|w| Some(format!("dependency={}", Path::new(w[1].split_once('=')?.1).parent()?.display()))).collect();
+        for d in near { if !args.contains(&d) { dirs.push(PathBuf::from(&d["dependency=".len()..])); args.extend(["-L".into(), d]); } }
         // Every library that the app could have been built from. Names are unique
         // to a build, so one that was not used does no harm.
         let mut libs = vec![];

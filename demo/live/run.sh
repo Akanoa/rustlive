@@ -16,7 +16,7 @@ printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1
 edit "only the text"                          'format!("one {n}")'                                                      '^one 7'
 edit "a call that nobody made before"         'format!("add {}", counter::add())'                                       '^add 1[1-9][0-9]'
 edit "another one, that sees the same number" 'format!("look {}", counter::look())'                                     "^look 1$K[0-9]"
-edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                '^here 5[0-9][0-9]'
+edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                "^here 5$K[0-9]"
 edit "and another one"                        'format!("mine {}", counter::here::look())'                               "^mine 5$K[0-9]"
 edit "what the interpreter cannot do"         'format!("wide {}", (1u128 << 100) + secret(&Known { a: n }) as u128)'     '^wide 1267650600228229401496703205390'
 edit "something new for a thread"             'std::thread::spawn(move || format!("spawned {n}")).join().unwrap()'       '^spawned 7'
