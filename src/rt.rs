@@ -546,6 +546,8 @@ fn reg() -> Rc<Reg> {
 #[used]
 pub static __rustlive_anchor: u8 = 1;
 static PATCHES: std::sync::Mutex<Vec<fn(&mut Reg)>> = std::sync::Mutex::new(vec![]);
+/// The last edit, as in `EDITS`, that rustc looked at in the background.
+static ASKED: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The state of the source, as in `GEN`, that rustc did not compile.
 static BROKEN: AtomicU64 = AtomicU64::new(u64::MAX);
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -578,7 +580,7 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     match r.strip_prefix("ok ").ok_or_else(|| r.clone()).and_then(|f| load(Path::new(f))) {
         Ok(f) => { PATCHES.lock().unwrap().push(f); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
         Err(e) => {
-            if e.starts_with(crate::gen::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else if !what.is_empty() { say(format!("not possible while running: {e}")); }
+            if e.starts_with(crate::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else if !what.is_empty() { say(format!("not possible while running: {e}")); }
             *one = this;
             false
         }
@@ -643,7 +645,10 @@ pub fn init(s: Setup) {
                 // but not for these types, or code that does not compile.
                 let p = current();
                 let l: Vec<&str> = p.fns.iter().filter(|f| f.live.get() && !f.over.get() && f.built.is_some()).map(|f| f.key.as_str()).collect();
-                !l.is_empty() && patch("", COUNT.load(Acquire), &l)
+                let edit = EDITS.load(Relaxed);
+                let new = !l.is_empty() && patch("", COUNT.load(Acquire), &l);
+                ASKED.store(edit, Release);
+                new
             });
             // Every thread looks again at what the last edit changed.
             if more.unwrap_or(false) && GEN.compare_exchange(last, last + 1, Relaxed, Relaxed).is_ok() { last += 1; let _ = std::panic::catch_unwind(current); }
@@ -800,8 +805,9 @@ fn finish(key: &str, r: R) -> V {
                     let f = &p.fns[*i as usize];
                     f.live.set(false);
                     // The next call gets this version after all, compiled.
-                    if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && patch(&s, COUNT.load(Acquire), &[key]) {
-                        let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| l.borrow().as_ref().map_or(0, |l| added(f, &l.text))));
+                    let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| l.borrow().as_ref().map_or(0, |l| added(f, &l.text))));
+                    let there = |g: &Reg| g.over.iter().any(|x| x.0 == key && x.1 == v);
+                    if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && (there(&reg()) || patch(&s, COUNT.load(Acquire), &[key])) {
                         if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {key}: not supported: {s}. It is compiled now, try again"); }
                     }
                 }
@@ -883,7 +889,12 @@ impl Host for Auto {
     }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) }
-    fn missing(&self, what: &str) -> bool { patch(&format!("uses {what}"), REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0)), &[]) }
+    fn missing(&self, what: &str) -> bool {
+        let had = REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0));
+        // rustc looked at this edit already. There is no wrapper that would do.
+        if ASKED.load(Acquire) == EDITS.load(Relaxed) && COUNT.load(Acquire) == had { return false; }
+        patch(&format!("uses {what}"), had, &[])
+    }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let (g, path) = (reg(), last_two(path));
         if a.is_empty() { if let Some(c) = g.consts.get(path) { return Some(Ok(c())); } }

@@ -11,10 +11,26 @@ syn = { version = "2", features = ["full", "extra-traits", "visit", "visit-mut"]
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
 corosensei = "0.3"
-serde_json = "1"
+serde_json = { version = "1", optional = true }
+
+# Without `cli`, this is only what runs inside of your app.
+[features]
+default = ["cli"]
+cli = ["dep:serde_json"]
+
+[[bin]]
+name = "rustlive"
+path = "src/main.rs"
+required-features = ["cli"]
 
 [profile.release]
 opt-level = 3
 codegen-units = 1
 lto = true
 debug = false
+
+# What goes into your app: fast to run, and not slow to build.
+[profile.live]
+inherits = "release"
+lto = false
+codegen-units = 16

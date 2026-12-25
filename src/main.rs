@@ -38,7 +38,7 @@ fn go(i: &mut In, goal: &Goal) -> bool {
 /// Runs the app, and rebuilds and restarts it when an edit needs new compiled code.
 fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
     let (flag, patches, log) = (out.join("rebuild"), out.join("patch"), std::env::var_os("LIVE_LOG").is_some());
-    let Ok(keep) = rustlive::gen::keeper(out) else { return 1 };
+    let keep = match rustlive::gen::keeper(dir, out, false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     let (mut bin, mut rest) = (None, vec![]);
     let mut it = args.iter();
     while let Some(a) = it.next() { match a.as_str() { "--bin" => bin = it.next().cloned(), "--" => rest.extend(it.by_ref().cloned()), _ => rest.push(a.clone()) } }
@@ -54,12 +54,15 @@ fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
         let _ = std::fs::remove_file(&flag);
         let _ = std::fs::remove_dir_all(&patches);
         let _ = std::fs::create_dir_all(&patches);
-        let info = rustlive::gen::Running::new(dir, base, &exe);
+        // Cargo replaces the program whenever it likes. Patches need this very one.
+        let own = patches.join(exe.file_name().unwrap_or_default());
+        let own = if std::fs::hard_link(&exe, &own).is_ok() { own } else { exe.clone() };
+        let info = rustlive::gen::Running::new(dir, base, &own);
         // In the app's own folder, so that it finds its files.
         let app = match std::process::Command::new(&exe).current_dir(dir).args(&rest).env("LIVE_REBUILD", &flag).env("LIVE_PATCH", &patches).env("LIVE_BASE", out.join(base).join("src")).spawn() { Ok(a) => a, Err(e) => { eprintln!("[rustlive] {}: {e}", exe.display()); return None; } };
         eprintln!("[rustlive] running {name}");
         let dir = dir.to_path_buf();
-        std::thread::spawn(move || rustlive::gen::warm(&dir, &exe));
+        std::thread::spawn(move || rustlive::gen::warm(&dir, &own));
         Some((app, info))
     };
     let look = || { let mut l = vec![]; files(&dir.join("src"), &mut l); l.iter().map(|f| stamp(f)).collect::<Vec<_>>() };
@@ -116,7 +119,7 @@ fn hybrid(a: &[String]) -> i32 {
     if a.len() < 2 { return 0; }
     let out = dir.canonicalize().unwrap().join("target/rustlive");
     if a[1] == "run" { return supervise(&dir, &out, &a[2..]); }
-    let Ok(keep) = rustlive::gen::keeper(&out) else { return 1 };
+    let keep = match rustlive::gen::keeper(&dir, &out, false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     std::process::Command::new("cargo").current_dir(out.join("app")).args(&a[1..]).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
 }
 

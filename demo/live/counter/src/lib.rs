@@ -9,3 +9,5 @@ pub mod here {
     pub fn add() -> u32 { super::MINE.with(|m| { m.set(m.get() + 1); m.get() }) }
     pub fn look() -> u32 { super::MINE.with(|m| m.get()) }
 }
+/// The app uses this with its own types, also with new ones.
+pub fn show<T: std::fmt::Debug>(t: T) -> String { format!("{t:?}") }

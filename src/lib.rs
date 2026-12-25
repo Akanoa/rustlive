@@ -1,8 +1,11 @@
 //! rustlive: a small Rust interpreter that swaps in only the functions that
 //! changed, and can call into compiled code through `Host`. See README.md.
-pub mod eval; pub mod gen; pub mod lower; pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod value;
+pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod value;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
+
+/// How the message starts if the reason is in your code, not in ours.
+pub const BROKEN: &str = "the crate does not compile";
 
 thread_local!(static T0: Instant = Instant::now());
 pub fn t0() -> Instant { T0.with(|t| *t) }

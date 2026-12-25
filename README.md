@@ -39,6 +39,11 @@ This becomes a small library. What the app already has is replaced by its addres
 in the app, so there is one copy of every counter and setting. If that cannot be
 guaranteed, rustlive builds the app again instead.
 
+The libraries your project depends on are the ones plain cargo builds: what is in
+`target/debug` already gets a hard link, which takes neither time nor disk space.
+The part of rustlive that runs inside of the app is built once per machine and
+version of Rust, which takes about 40 s, and is not added to your dependencies.
+
 Interpreted code works on your values where they are in memory, not on copies. It
 can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
@@ -67,7 +72,8 @@ lines, with no code written for it:
 | Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms | |
 | Changed signature | 10 s, the old version answers meanwhile | not measured |
-| Very first run, from an empty folder | 6 min, 3.4 GB | 1.7 min, 1.5 GB |
+| First run, in a project that plain cargo built before | 37 s, 0.5 GB more | |
+| First run, from an empty folder | 2.5 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
 | 36 HTTP requests compared with plain cargo | 36 identical | |
@@ -123,6 +129,9 @@ Interpreting each of the 447 alone, and running the 506 unit tests each time:
   `hybrid ... run`. Compiling single functions needs a `src/lib.rs`. Without these,
   the app is built again.
 - New files under `src/` are only seen by the next build.
+- The app has only the debug information that backtraces need. For a debugger, use
+  plain cargo.
+- `cargo clean` removes rustlive's folder as well, because it is in `target`.
 - Where Rust would pick a method or a value by its type and rustlive cannot tell
   which one is meant, it refuses.
 - An integer literal gets its type when it meets a typed value, so overflow on
