@@ -7,7 +7,7 @@ trap 'printf "%s\n" "$O" > $F; kill -9 -- -$P 2>/dev/null' EXIT
 patches() { [ "$(uname -sm)" = "Linux x86_64" ]; }
 bad=0
 # sees PATTERN: waits until the program prints it
-sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
+sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; kill -0 $P 2>/dev/null || break; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
 # edit NAME EXPRESSION PATTERN [ITEMS that are new in the file]
 edit() { printf '%s\n' "$4" "${O/'format!("start {}", secret(&Known { a: n }))'/$2}" > $F; printf '%-44s' "$1"; sees "$3" || bad=1; }
 printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1

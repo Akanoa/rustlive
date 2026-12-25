@@ -8,7 +8,7 @@ back() { printf '%s\n' "$a" > $A; printf '%s\n' "$g" > $G; printf '%s\n' "$s" > 
 set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/err.txt & P=$!
 trap 'back; kill -9 -- -$P 2>/dev/null' EXIT
 bad=0
-sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-4500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
+sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-4500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; kill -0 $P 2>/dev/null || break; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
 B='format!("start {} {}", n + 7, names(&s))'
 # app NAME EXPRESSION PATTERN: what `text` in the program gives
 app() { printf '%s\n' "${a/"$B"/$2}" > $A; printf '%-52s' "$1"; sees "$3" || bad=1; }

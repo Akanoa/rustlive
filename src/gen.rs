@@ -1375,12 +1375,14 @@ fn ids(f: &Path, out: &mut HashSet<String>) { for l in std::fs::read_to_string(f
 /// Which build of each crate this program was made from: `zero2prod` to `-2bef89d49a43a4cb`.
 fn built(ws: &Ws, exe: &Path) -> HashMap<String, String> {
     use std::os::unix::fs::MetadataExt;
-    let (args, deps) = (ws.out.join("args"), ws.out.join("target/debug/deps"));
+    let (args, debug) = (ws.out.join("args"), ws.out.join("target/debug"));
     let main = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_");
     let names = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok()?))).collect::<Vec<_>>();
     // Cargo gives it a plain name with a hard link.
     let same = std::fs::metadata(exe).ok().map(|m| (m.dev(), m.ino()));
-    let linked = names(&deps).into_iter().find(|(n, m)| n.starts_with(&format!("{main}-")) && !n.contains('.') && Some((m.dev(), m.ino())) == same).map(|x| x.0[main.len()..].to_string());
+    let linked = names(&debug.join("deps")).into_iter().find(|(n, m)| n.starts_with(&format!("{main}-")) && !n.contains('.') && Some((m.dev(), m.ino())) == same).map(|x| x.0[main.len()..].to_string());
+    // Since cargo 1.100, in `build/<package>/<hash>/out`.
+    let linked = linked.or_else(|| names(&debug.join("build")).iter().flat_map(|p| names(&debug.join("build").join(&p.0)).into_iter().map(|u| (debug.join("build").join(&p.0).join(&u.0).join("out"), u.0))).find(|(d, _)| names(d).iter().any(|(_, m)| Some((m.dev(), m.ino())) == same)).map(|x| format!("-{}", x.1)));
     let Some(x) = linked.filter(|x| args.join(format!("bin-{main}{x}")).exists()).or_else(|| names(&args).into_iter().filter(|x| x.0.starts_with(&format!("bin-{main}-"))).max_by_key(|x| x.1.modified().ok()).map(|x| x.0[4 + main.len()..].to_string())) else { return HashMap::new() };
     let mut todo = vec![args.join(format!("bin-{main}{x}"))];
     let mut out = HashMap::from([(format!("bin {main}"), x)]);
