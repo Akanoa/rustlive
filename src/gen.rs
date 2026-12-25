@@ -232,6 +232,19 @@ fn fn_norm(t: &Type) -> String { let Type::BareFn(f) = t else { return String::n
 fn formatter(t: &Type) -> bool { matches!(t, Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "Formatter") }
 /// The call, with a real `Formatter` for the argument that needs one.
 fn with_formatter<'a>(ts: impl Iterator<Item = &'a Type>, run: String) -> String { match ts.enumerate().find(|t| formatter(t.1)) { Some((i, _)) => format!("rt::formatting(&a{i}, |f| {run})?"), None => run } }
+/// `next` of a `&mut I` is that of the `I`.
+fn direct_next(c: &Call) -> Option<Call> {
+    fn inner(t: &str) -> Option<&str> { let t = t.strip_prefix('&')?; let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t }; t.strip_prefix("mut ") }
+    let of = inner(c.path.strip_prefix('<')?.strip_suffix(" as std::iter::Iterator>::next")?)?;
+    let mut d = c.clone();
+    d.path = format!("<{of} as std::iter::Iterator>::next"); d.params = vec![inner(c.params.first()?)?.to_string()];
+    Some(d)
+}
+/// Without any `&str`: those are copied, and then borrow nothing.
+fn no_text(t: &Type) -> Type {
+    struct S; impl syn::visit_mut::VisitMut for S { fn visit_type_mut(&mut self, t: &mut Type) { if matches!(t, Type::Reference(r) if r.lifetime.is_none() && r.mutability.is_none() && txt(&r.elem) == "str") { *t = syn::parse_quote!(u8); } syn::visit_mut::visit_type_mut(self, t); } }
+    let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut S, &mut t); t
+}
 /// `T` in `impl Iterator<Item = T>` or `dyn DoubleEndedIterator<Item = T>`.
 fn iter_item<'a>(l: impl IntoIterator<Item = &'a syn::TypeParamBound>) -> Option<Type> {
     l.into_iter().find_map(|b| { let syn::TypeParamBound::Trait(t) = b else { return None }; let s = t.path.segments.last()?; if !matches!(s.ident.to_string().as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator") { return None; } let syn::PathArguments::AngleBracketed(a) = &s.arguments else { return None }; a.args.iter().find_map(|a| if let syn::GenericArgument::AssocType(a) = a { (a.ident == "Item").then(|| a.ty.clone()) } else { None }) })
@@ -604,6 +617,7 @@ impl Gen {
         let mut statics: HashMap<String, HashSet<&str>> = HashMap::new();
         for c in &self.calls { if c.params.is_empty() { statics.entry(two_plain(&c.path)).or_default().insert(&c.ret); } }
         for c in &self.calls {
+            let direct = direct_next(c); let c = direct.as_ref().unwrap_or(c);
             let n = Names { top: self.top.clone(), generics: self.generics(&c.file, c.line), alias: &self.alias };
             let fname = last_seg(&c.path);
             if fname == "write_fmt" {
@@ -649,7 +663,7 @@ impl Gen {
                     let item = if matches!(fname, "filter" | "take_while" | "skip_while" | "inspect" | "find" | "max_by_key" | "min_by_key") { let t = item.trim_start_matches('&'); if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t } } else { item };
                     let me = &c.params[0];
                     let next = Call { file: c.file.clone(), line: c.line, col: c.col, params: vec![format!("&mut {me}")], ret: format!("std::option::Option<{item}>"), path: format!("<{me} as std::iter::Iterator>::next") };
-                    if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
+                    let next = direct_next(&next).unwrap_or(next); if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
                 }
             }
             if let Some(l) = self.shim(c, &n, &id, method) { self.places.borrow_mut().push((self.file(&c.file), c.line, l.id.clone())); if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
@@ -1017,7 +1031,7 @@ impl Gen {
     fn params(&self, f: &FnE) -> Option<Vec<(String, Type)>> {
         let me = f.imp.as_ref().map(|i| i.0.clone()).or_else(|| f.of_trait.as_ref().map(|_| syn::parse_quote!(Self)));
         f.sig.inputs.iter().enumerate().map(|(k, a)| match a {
-            FnArg::Receiver(r) if r.colon_token.is_none() => { let t = me.clone()?; Some(("self".into(), match (&r.reference, &r.mutability) { (None, _) => t, (_, None) => syn::parse_quote!(&#t), _ => syn::parse_quote!(&mut #t) })) }
+            FnArg::Receiver(r) if r.colon_token.is_none() => { let t = me.clone()?; let l = r.reference.as_ref().and_then(|r| r.1.as_ref()); Some(("self".into(), match (&r.reference, &r.mutability) { (None, _) => t, (_, None) => syn::parse_quote!(&#l #t), _ => syn::parse_quote!(&#l mut #t) })) }
             FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias(&f.scope, &t.ty))),
             _ => None,
         }).collect()
@@ -1070,7 +1084,7 @@ impl Gen {
         if txt(&ret).contains("impl ") && (txt(&ret).contains("Iterator") || ps.iter().any(|(_, t)| txt(t).contains('&') || self.borrows(f, t))) { return None; }
         let free = |t: &Type| matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(true, |l| l.ident == "_"));
         // Without names, the result's lifetime is that of `self`, or of the only reference there is.
-        let from = if !self.elides(f, &ret) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
+        let from = if !self.elides(f, &no_text(&ret)) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
         for (i, (_, t)) in ps.iter().enumerate() {
             // With a lifetime that has a name it may end up in another argument.
             let long = if matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(false, |l| l.ident != "_")) { For::Ever } else if tie && (all || from == Some(i)) { For::Result } else { For::Call };
