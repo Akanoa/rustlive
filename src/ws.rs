@@ -275,7 +275,7 @@ impl Ws {
         let mut job = self.job(if check { "check" } else { "keep" }, dir);
         // Our part is not in any `Cargo.toml`.
         job.add = vec!["--extern".into(), format!("rustlive={}", lib.display())];
-        for d in deps { job.add.extend(["-L".into(), format!("dependency={}", d.display())]); }
+        for d in deps { job.add.extend(["-L".into(), d]); }
         // A patch may need what the app does not use, but not a second copy of the data that goes with it.
         job.whole = crate::patch::HERE;
         job.ready(&self.out, &format!("rustc-{}-{id}", job.mode))
@@ -283,8 +283,8 @@ impl Ws {
     /// The part of rustlive that runs inside of your app: the library, the folders with
     /// what it depends on, and a name for this version of it. Built once for every
     /// version of Rust, not for every project.
-    fn runtime(&self) -> Res<(PathBuf, Vec<PathBuf>, String)> {
-        static DONE: std::sync::Mutex<Option<(PathBuf, Vec<PathBuf>, String)>> = std::sync::Mutex::new(None);
+    fn runtime(&self) -> Res<(PathBuf, Vec<String>, String)> {
+        static DONE: std::sync::Mutex<Option<(PathBuf, Vec<String>, String)>> = std::sync::Mutex::new(None);
         let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(d) = &*done { return Ok(d.clone()); }
         let ask = |a: &[&str]| Command::new("rustc").current_dir(&self.root).args(a).output().map(|o| text(&o.stdout).trim().to_string()).map_err(|e| format!("rustc: {e}"));
@@ -292,7 +292,7 @@ impl Ws {
         let dir = me.join("target/runtime").join(format!("{:08x}", hash(&ask(&["-vV"])?) as u32));
         if !dir.exists() { eprintln!("[rustlive] building the part that goes into apps, once for this version of Rust"); }
         // Your project may use another version than the one that is the default here.
-        let rustc = PathBuf::from(ask(&["--print", "sysroot"])?).join("bin/rustc");
+        let rustc = PathBuf::from(ask(&["--print", "sysroot"])?).join("bin").join(exe("rustc"));
         let mut c = Command::new("cargo");
         c.current_dir(me).args(["build", "--lib", "--no-default-features", "--features", "live", "--profile", "live", "--message-format=json-render-diagnostics", "--quiet"]).env("CARGO_TARGET_DIR", &dir).env("RUSTC_BOOTSTRAP", "rustlive"); // for this crate only
         for v in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "RUSTC_WORKSPACE_WRAPPER"] { c.env_remove(v); }
@@ -304,7 +304,9 @@ impl Ws {
             let l: Vec<PathBuf> = j["filenames"].as_array().into_iter().flatten().filter_map(|f| f.as_str().filter(|f| f.ends_with(".rlib") || f.ends_with(".rmeta")).map(PathBuf::from)).collect();
             if j["target"]["name"] == "rustlive" { lib = l.iter().find(|f| f.extension().map_or(false, |e| e == "rlib")).cloned(); }
             // Where that is depends on the version of cargo.
-            for d in l.iter().filter_map(|f| f.parent()) { if !deps.iter().any(|x| x == d) { deps.push(d.to_path_buf()); } }
+            for d in l.iter().filter_map(|f| Some(format!("dependency={}", f.parent()?.display()))) { if !deps.contains(&d) { deps.push(d); } }
+            // Libraries that are not Rust, for the linker: on Windows there is one.
+            for d in j["linked_paths"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) { if !deps.iter().any(|x| x == d) { deps.push(d.into()); } }
         }
         let Some(lib) = lib else { return Err(format!("rustlive itself does not compile:\n{}", text(&r.stderr))) };
         let id = format!("{:08x}", hash(&crate::stamp_text(crate::stamp(&lib).unwrap())) as u32);
@@ -314,9 +316,6 @@ impl Ws {
     }
 }
 
-/// `cargo check` would check every library, and `cargo build` build them after that.
-/// So we always say `build`, and this script lets rustc stop after the types when it
-/// comes to the crates `names`. Cargo gets an empty file for what it expects to find.
 /// The version of what is between cargo and rustc: with another one, all is built again.
 const VERSION: &str = concat!(include_str!("ws.rs"), include_str!("wrap.rs"));
 pub fn exe(name: &str) -> String { format!("{name}{}", std::env::consts::EXE_SUFFIX) }

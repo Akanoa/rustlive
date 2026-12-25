@@ -83,6 +83,9 @@ fn run(j: &Job, a: Vec<OsString>) -> Result<i32, String> {
         if kind == "bin" && j.whole { a.push("-Clink-arg=-Wl,--no-gc-sections".into()); }
         return exec(&a, &env);
     }
+    // `cargo check` would check every library, and `cargo build` build them after that. So we
+    // always say `build`, and here rustc stops after the types when it comes to a crate that
+    // can be edited. Cargo gets an empty file for what it expects to find.
     let emit = if own { "metadata" } else { "metadata,link" };
     for i in 0..a.len() {
         if a[i].starts_with("--emit=") && a[i].contains("link") { a[i] = format!("--emit=dep-info,{emit}"); }
