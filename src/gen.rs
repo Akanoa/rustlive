@@ -1422,6 +1422,9 @@ impl Kept {
         let mut libs = vec![];
         let std = Command::new("rustc").args(["--print", "target-libdir"]).output().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).map_err(|e| e.to_string())?;
         dirs.push(std);
+        // Since cargo 1.100, every library has a folder, and `-L` does not name them all.
+        let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        for p in list(&ws.out.join("target/debug/build")) { for u in list(&p) { let d = u.join("out"); if d.is_dir() && !dirs.contains(&d) { dirs.push(d); } } }
         for d in dirs { for e in std::fs::read_dir(&d).into_iter().flatten().flatten() { let p = e.path(); if p.extension().map_or(false, |x| x == "rlib") { libs.push(p); } } }
         let env = std::fs::read_to_string(dir.join(format!("env-{}{x}", if u.lib { &u.name } else { &main }))).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Ok(Kept { args, env, lib, libs })

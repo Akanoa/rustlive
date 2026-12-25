@@ -6,6 +6,8 @@ set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/er
 trap 'printf "%s\n" "$O" > $F; kill -9 -- -$P 2>/dev/null' EXIT
 patches() { [ "$(uname -sm)" = "Linux x86_64" ]; }
 bad=0
+# Built again, the program starts to count again.
+patches && K="[1-9]" || K="[0-9]"
 # sees PATTERN: waits until the program prints it
 sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; kill -0 $P 2>/dev/null || break; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
 # edit NAME EXPRESSION PATTERN [ITEMS that are new in the file]
@@ -13,9 +15,9 @@ edit() { printf '%s\n' "$4" "${O/'format!("start {}", secret(&Known { a: n }))'/
 printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1
 edit "only the text"                          'format!("one {n}")'                                                      '^one 7'
 edit "a call that nobody made before"         'format!("add {}", counter::add())'                                       '^add 1[1-9][0-9]'
-edit "another one, that sees the same number" 'format!("look {}", counter::look())'                                     '^look 1[1-9][0-9]'
-edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                '^here 5[1-9][0-9]'
-edit "and another one"                        'format!("mine {}", counter::here::look())'                               '^mine 5[1-9][0-9]'
+edit "another one, that sees the same number" 'format!("look {}", counter::look())'                                     "^look 1$K[0-9]"
+edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                '^here 5[0-9][0-9]'
+edit "and another one"                        'format!("mine {}", counter::here::look())'                               "^mine 5$K[0-9]"
 edit "what the interpreter cannot do"         'format!("wide {}", (1u128 << 100) + secret(&Known { a: n }) as u128)'     '^wide 1267650600228229401496703205390'
 edit "something new for a thread"             'std::thread::spawn(move || format!("spawned {n}")).join().unwrap()'       '^spawned 7'
 N='#[derive(Debug)] struct New { a: u32 }'; H='fn new(a: u32) -> New { New { a } }'

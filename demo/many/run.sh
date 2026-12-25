@@ -34,7 +34,7 @@ no_rebuild 0
 g2=${g/'pub struct Item { pub name'/'pub struct Item { pub size: u32, pub name'}; g2=${g2/'Item { name: name.to_string()'/'Item { size: 77, name: name.to_string()'}
 printf '%s\n' "$g2" > $G; sleep .3; : > target/seen.txt; n=$(wc -l < target/out.txt)
 app "a new field in a type that all of them know"    'format!("size {}", s.iter().next().unwrap().size)' '^size 77'
-tail -n +$n target/out.txt | grep -v '^pay 100$\|^size 77$' | sort | uniq -c | head -3 | grep . && { echo "  the old program printed this"; bad=1; }
+tail -n +$n target/out.txt | grep -Ev '^(pay 100|size 77)$' | sort | uniq -c | head -3 | grep . && { echo "  the old program printed this"; bad=1; }
 [ "$(grep -c "^thread .* panicked" target/err.txt)" -le 1 ] || { echo "  something panicked"; grep -A2 panicked target/err.txt; bad=1; }
 no_rebuild 1
 k=$(grep -c "new version after" target/err.txt); printf '%s\n# changed\n' "$t" > $T; printf '%-52s' "a Cargo.toml"; for i in $(seq 6000); do [ "$(grep -c "new version after" target/err.txt)" -gt $k ] && { echo "rebuilt"; break; }; sleep .01; done; sees "^size 77" > /dev/null || bad=1
