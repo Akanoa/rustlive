@@ -28,6 +28,9 @@ pub trait Conv: Sized {
 pub trait App: Sized + 'static {
     /// Our name for it.
     const KEY: &'static str;
+    /// The crate it is from. To code of another one, it is a type like those of any
+    /// library: that crate's program does not know what its fields mean.
+    fn me() -> &'static Me;
     /// Fields as they are in memory.
     fn view(&self) -> V;
     fn store(&mut self, v: &V) -> Option<bool>;
@@ -62,14 +65,14 @@ impl Conv for String {
 /// Stands in for a type that has no name (a query row, a closure's type, a type
 /// parameter) wherever compiled code only passes it along.
 #[derive(Clone)]
-pub struct Dyn(pub V);
+pub struct Dyn(pub V, usize);
 unsafe impl Send for Dyn {} // see `OneThread`
 unsafe impl Sync for Dyn {}
-impl Dyn { fn text(&self, debug: bool) -> String { let p = current(); let mut s = String::new(); let mut i = In::new(p.clone(), Rc::new(Auto::default())); if debug || i.show(&self.0, &mut s).is_err() { s = format!("{:?}", crate::eval::Dbg(&self.0, &p)); } s } }
+impl Dyn { fn text(&self, debug: bool) -> String { let _in = within(self.1); let p = current(); let mut s = String::new(); let mut i = In::new(p.clone(), Rc::new(Auto::default())); if debug || i.show(&self.0, &mut s).is_err() { s = format!("{:?}", crate::eval::Dbg(&self.0, &p)); } s } }
 impl std::fmt::Display for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.text(false)) } }
 impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.text(true)) } }
 impl std::error::Error for Dyn {}
-impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v)) } fn ok(_: &V) -> bool { true } }
+impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } }
 
 pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())) }, v => str_of(v) } }
 pub fn str_ok(v: &V) -> bool { match v { V::Str(_) | V::S(_) => true, V::Ext(x) => x.find::<String>().is_some(), _ => false } }
@@ -387,7 +390,7 @@ pub mod probe {
     pub trait PlainN<X> { fn plain_(&self) -> Option<Plain<X>> { None } }
     impl<X> PlainN<X> for &P<X> {}
     pub trait MineY<X> { fn mine_(&self) -> Option<Mine<X>>; }
-    impl<X: App> MineY<X> for P<X> { fn mine_(&self) -> Option<Mine<X>> { Some(Mine { key: X::KEY, view: X::view, store: X::store, build: X::build, copy: X::copy }) } }
+    impl<X: App> MineY<X> for P<X> { fn mine_(&self) -> Option<Mine<X>> { if X::me().0.load(Acquire) != cur() { return None; } Some(Mine { key: X::KEY, view: X::view, store: X::store, build: X::build, copy: X::copy }) } }
     pub trait MineN<X> { fn mine_(&self) -> Option<Mine<X>> { None } }
     impl<X> MineN<X> for &P<X> {}
 
@@ -484,7 +487,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => {{ use $crate::rt::probe::*; le
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -514,25 +517,43 @@ fn last_two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)
 
 // ---- the program in memory, one copy per thread ----
 
-pub struct Setup { pub src: &'static str, pub base: &'static str, pub register: fn(&mut Reg), /** Runs a task without letting it change threads, if this runtime would. */ pub stay: Option<fn(Task)> }
-static SETUP: OnceLock<Setup> = OnceLock::new();
+pub struct Setup { /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, pub register: fn(&mut Reg), /** Runs a task without letting it change threads, if this runtime would. */ pub stay: Option<fn(Task)> }
+/// A crate that can be edited, with its own program, types and functions: `lib::Config`
+/// is something else in every crate.
+struct Unit { setup: Setup, /** The edited functions as of some generation, so that threads which never reach one of them do not have to load the program. */ hot: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> }
+static APPS: std::sync::RwLock<Vec<&'static Unit>> = std::sync::RwLock::new(vec![]);
+/// Every crate has one of these, and its generated code hands it to us.
+pub struct Me(std::sync::atomic::AtomicUsize);
+impl Me {
+    pub const fn new() -> Me { Me(std::sync::atomic::AtomicUsize::new(0)) }
+    pub fn set(&self, i: usize) { self.0.store(i, Release) }
+}
+thread_local!(static CUR: Cell<usize> = const { Cell::new(0) });
+/// While this lives, "the program" is that of this crate.
+struct Within(usize);
+fn within(i: usize) -> Within { Within(CUR.with(|c| c.replace(i))) }
+impl Drop for Within { fn drop(&mut self) { CUR.with(|c| c.set(self.0)) } }
+fn cur() -> usize { CUR.with(|c| c.get()) }
+fn app() -> &'static Unit { APPS.read().unwrap()[cur()] }
+/// How to call a function of this crate in messages.
+fn full(key: &str) -> String { let n = app().setup.name; if n.is_empty() { key.into() } else { format!("{n}::{}", key.trim_start_matches("lib::").trim_start_matches("main::")) } }
 static GEN: AtomicU64 = AtomicU64::new(0);
 static EDITS: AtomicU64 = AtomicU64::new(0);
-/// The edited functions as of some generation, so that threads which never reach
-/// one of them do not have to load the program.
-static HOT: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> = std::sync::RwLock::new((0, std::collections::BTreeSet::new()));
 struct Live { gen: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
-    static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
-    static REG: RefCell<Option<(usize, Rc<Reg>)>> = const { RefCell::new(None) };
+    static LIVE: RefCell<Vec<Option<Live>>> = const { RefCell::new(vec![]) };
+    static REG: RefCell<Vec<Option<(usize, Rc<Reg>)>>> = const { RefCell::new(vec![]) };
 }
+/// What this thread has for the current crate.
+fn mine<X>(l: &mut Vec<Option<X>>) -> &mut Option<X> { let i = cur(); if l.len() <= i { l.resize_with(i + 1, || None); } &mut l[i] }
 fn reg() -> Rc<Reg> {
     REG.with(|r| {
         let (mut r, n) = (r.borrow_mut(), COUNT.load(Acquire));
+        let r = mine(&mut r);
         if let Some((k, g)) = &*r { if *k == n { return g.clone(); } }
-        let mut g = Reg::default();
-        (SETUP.get().unwrap().register)(&mut g);
-        for f in &PATCHES.lock().unwrap()[..n] { f(&mut g); }
+        let mut g = Reg { me: cur(), ..Reg::default() };
+        (app().setup.register)(&mut g);
+        for (i, f) in &PATCHES.lock().unwrap()[..n] { if *i == cur() { f(&mut g); } }
         let g = Rc::new(g);
         *r = Some((n, g.clone()));
         g
@@ -545,7 +566,7 @@ fn reg() -> Rc<Reg> {
 #[no_mangle]
 #[used]
 pub static __rustlive_anchor: u8 = 1;
-static PATCHES: std::sync::Mutex<Vec<fn(&mut Reg)>> = std::sync::Mutex::new(vec![]);
+static PATCHES: std::sync::Mutex<Vec<(usize, fn(&mut Reg))>> = std::sync::Mutex::new(vec![]);
 /// The last edit, as in `EDITS`, that rustc looked at in the background.
 static ASKED: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The state of the source, as in `GEN`, that rustc did not compile.
@@ -564,21 +585,21 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     // Another thread may have asked for the same while we waited.
     let n = COUNT.load(Acquire);
     if n > had { return true; }
-    let this = (GEN.load(Relaxed), format!("{what} {}", whole.join(" ")));
+    let this = (GEN.load(Relaxed), format!("{} {what} {}", cur(), whole.join(" ")));
     if *one == this { return false; }
     let t = std::time::Instant::now();
-    if !what.is_empty() { say(if whole.is_empty() { format!("new to the running app, compiling it: {what}") } else { format!("compiling {}: {what}", whole.join(", ")) }); }
+    if !what.is_empty() { say(if whole.is_empty() { format!("new to the running app, compiling it: {what}") } else { format!("compiling {}: {what}", whole.iter().map(|k| full(k)).collect::<Vec<_>>().join(", ")) }); }
     let (ask, answer) = (dir.join("ask"), dir.join("answer"));
     let _ = std::fs::remove_file(&answer);
     let new = dir.join("ask.new");
-    if std::fs::write(&new, format!("{} {}{}\n{}", &raw const __rustlive_anchor as usize, if what.is_empty() { "maybe" } else { "now" }, PATCHES.lock().unwrap().iter().map(|f| format!(" {}", *f as usize)).collect::<String>(), whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
+    if std::fs::write(&new, format!("{} {} {}{}\n{}", if app().setup.name.is_empty() { "-" } else { app().setup.name }, &raw const __rustlive_anchor as usize, if what.is_empty() { "maybe" } else { "now" }, PATCHES.lock().unwrap().iter().map(|f| format!(" {}", f.1 as usize)).collect::<String>(), whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
     let r = loop {
         if let Ok(s) = std::fs::read_to_string(&answer) { break s; }
         if t.elapsed().as_secs() > 120 { return false; }
         std::thread::sleep(std::time::Duration::from_millis(1));
     };
     match r.strip_prefix("ok ").ok_or_else(|| r.clone()).and_then(|f| load(Path::new(f))) {
-        Ok(f) => { PATCHES.lock().unwrap().push(f); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
+        Ok(f) => { PATCHES.lock().unwrap().push((cur(), f)); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
         Err(e) => {
             if e.starts_with(crate::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else if !what.is_empty() { say(format!("not possible while running: {e}")); }
             *one = this;
@@ -611,25 +632,30 @@ fn say_once(what: &str, more: &str) {
     if s.1.insert(what.into()) { say(format!("{what}{more}")); }
 }
 
-pub fn init(s: Setup) {
-    if SETUP.set(s).is_err() { return; }
-    let s = SETUP.get().unwrap();
-    if std::env::var_os("LIVE").is_some() { GEN.store(1, Relaxed); }
+/// Every crate does this when one of its functions is called for the first time.
+pub fn init(me: &'static Me, s: Setup) {
+    let a: &'static Unit = Box::leak(Box::new(Unit { setup: s, hot: Default::default() }));
+    let i = { let mut l = APPS.write().unwrap(); l.push(a); l.len() - 1 };
+    me.set(i);
+    let _in = within(i);
+    if std::env::var_os("LIVE").is_some() { GEN.fetch_max(1, Relaxed); }
     // Edits made since the build count too, even if the app was not running. A short
     // program may be over soon, so look before anything runs. Times and sizes are
     // enough for files that nobody touched.
-    let (src, base) = (PathBuf::from(s.src), base());
+    let (src, base) = (PathBuf::from(a.setup.src), base());
     let l = list(&src);
-    let mut seen: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
     let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
-    let same = |f: &PathBuf| { let r = f.strip_prefix(&src).unwrap(); stamp(f).map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || std::fs::read(f).ok() == std::fs::read(base.join(r)).ok() };
-    if !l.iter().all(same) { GEN.fetch_add(1, Relaxed); }
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            let now: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
-            if now != seen { seen = now; EDITS.fetch_add(1, Relaxed); GEN.fetch_add(1, Relaxed); }
-        }
+    let seen: Vec<(PathBuf, Option<Stamp>)> = l.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect();
+    let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); s.map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || std::fs::read(f).ok() == std::fs::read(base.join(r)).ok() };
+    if !seen.iter().all(same) { GEN.fetch_add(1, Relaxed); }
+    static FILES: std::sync::Mutex<Vec<(PathBuf, Option<Stamp>)>> = std::sync::Mutex::new(vec![]);
+    FILES.lock().unwrap().extend(seen);
+    if i > 0 { return; }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let mut new = false;
+        for (f, s) in FILES.lock().unwrap().iter_mut() { let n = stamp(f); if n != *s { *s = n; new = true; } }
+        if new { EDITS.fetch_add(1, Relaxed); GEN.fetch_add(1, Relaxed); }
     });
     // What an edit needs, new compiled code or even a new version of the app, takes a
     // while. So look at it right away, not when somebody calls the function.
@@ -640,24 +666,25 @@ pub fn init(s: Setup) {
             let g = GEN.load(Relaxed);
             if g == last { continue; }
             last = g;
-            let more = std::panic::catch_unwind(|| {
+            let edit = EDITS.load(Relaxed);
+            let all = APPS.read().unwrap().len();
+            let mut more = false;
+            for i in 0..all { let _in = within(i); more |= std::panic::catch_unwind(|| {
                 // It runs already. Now ask rustc, which sees more: a call that has a wrapper,
                 // but not for these types, or code that does not compile.
                 let p = current();
                 let l: Vec<&str> = p.fns.iter().filter(|f| f.live.get() && !f.over.get() && f.built.is_some()).map(|f| f.key.as_str()).collect();
-                let edit = EDITS.load(Relaxed);
-                let new = !l.is_empty() && patch("", COUNT.load(Acquire), &l);
-                ASKED.store(edit, Release);
-                new
-            });
+                !l.is_empty() && patch("", COUNT.load(Acquire), &l)
+            }).unwrap_or(false); }
+            ASKED.store(edit, Release);
             // Every thread looks again at what the last edit changed.
-            if more.unwrap_or(false) && GEN.compare_exchange(last, last + 1, Relaxed, Relaxed).is_ok() { last += 1; let _ = std::panic::catch_unwind(current); }
+            if more && GEN.compare_exchange(last, last + 1, Relaxed, Relaxed).is_ok() { last += 1; for i in 0..all { let _in = within(i); let _ = std::panic::catch_unwind(current); } }
         }
     }); }
 }
 fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).collect() }
 fn start() -> Live {
-    let s = SETUP.get().unwrap();
+    let s = &app().setup;
     let (base, reg) = (base(), reg());
     let mut p = Prog::new();
     p.provided = provided(&reg);
@@ -680,14 +707,15 @@ fn start() -> Live {
         // Test mode: interpret everything that can be, edited or not.
         let (mut yes, mut no) = (0, vec![]);
         let skip = std::env::var("LIVE_SKIP").unwrap_or_default();
-        for i in 0..p.fns.len() { let f = &p.fns[i]; if p.is_test(&f.module) || skip.split(',').any(|s| s == f.key) { continue; } match check(&p, i, &reg) { Ok(()) => { f.live.set(true); yes += 1; } Err(e) => no.push(format!("{}: {e}", f.key)) } }
+        for i in 0..p.fns.len() { let f = &p.fns[i]; if p.is_test(&f.module) || skip.split(',').any(|s| s == f.key || s == full(&f.key)) { continue; } match check(&p, i, &reg) { Ok(()) => { f.live.set(true); yes += 1; } Err(e) => no.push(format!("{}: {e}", f.key)) } }
         if std::env::var_os("LIVE_LOG").is_some() { say(format!("{yes} functions interpreted, {} stay compiled:\n  {}", no.len(), no.join("\n  "))); }
     }
     // LIVE=only:some::function pretends that this one was edited.
     if let Some(k) = std::env::var("LIVE").ok().and_then(|v| v.strip_prefix("only:").map(String::from)) {
+        let k = if s.name.is_empty() { k } else { p.fns.iter().map(|f| f.key.clone()).find(|x| full(x) == k).unwrap_or_default() };
         if let Some(&i) = p.fnames.get(&k) { match check(&p, i as usize, &reg) { Ok(()) => p.fns[i as usize].live.set(true), Err(e) => { eprintln!("[live] {k}: refused: {e}"); std::process::exit(9); } } }
     }
-    if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{k}"); } std::process::exit(0); }
+    if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
     Live { gen: 0, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
@@ -726,12 +754,12 @@ fn sync(l: &mut Live) {
         let Some(&i) = p.fnames.get(&k) else { continue };
         let f = &p.fns[i as usize];
         // Undoing an edit brings the compiled version back.
-        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say_once(&format!("{k}: back to the compiled version"), ""); continue; }
+        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say_once(&format!("{}: back to the compiled version", full(&k)), ""); continue; }
         f.over.set(false);
-        if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{k}: new version compiled"), ""); continue; }
+        if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{}: new version compiled", full(&k)), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
-        match r { Ok(()) => { f.live.set(true); say_once(&format!("{k}: updated"), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
-            Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{k}: {e}")); } } }
+        match r { Ok(()) => { f.live.set(true); say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
+            Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
     for s in p.stale.drain(..) { why.push(format!("type {s} changed")); }
     if !why.is_empty() {
@@ -740,7 +768,7 @@ fn sync(l: &mut Live) {
 }
 /// Which version of what is new in its module.
 fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
-    let src = PathBuf::from(SETUP.get().unwrap().src);
+    let src = PathBuf::from(app().setup.src);
     // The file with the longest name that fits: `a::b` may be in a file of `a`.
     let Some((file, m)) = text.keys().map(|p| (p, module(&src, p))).filter(|x| f.module == x.1 || f.module.strip_prefix(&x.1).map_or(false, |r| r.starts_with("::"))).max_by_key(|x| x.1.len()) else { return 0 };
     let built = std::fs::read_to_string(base().join(file.strip_prefix(&src).unwrap())).unwrap_or_default();
@@ -758,34 +786,40 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
     g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v).map(|x| Some(x.2)).ok_or(e)
 }
 /// The source as it was built.
-fn base() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(SETUP.get().unwrap().base), PathBuf::from) }
+fn base() -> PathBuf { let s = &app().setup; std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(s.base), PathBuf::from).join(s.at).join("src") }
 /// The program as of now.
-pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = l.get_or_insert_with(start); sync(l); l.prog.clone() } Err(_) => panic!("rustlive is still loading") }) }
+pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = mine(&mut l).get_or_insert_with(start); sync(l); l.prog.clone() } Err(_) => panic!("rustlive is still loading") }) }
 /// Asked by every compiled function on entry. Costs one atomic load until something is edited.
 #[inline]
-pub fn live(key: &'static str) -> bool { GEN.load(Relaxed) != 0 && is_live(key) }
+pub fn live(me: &'static Me, key: &'static str) -> bool { GEN.load(Relaxed) != 0 && is_live(me, key) }
 #[cold]
-fn is_live(key: &str) -> bool {
-    { let h = HOT.read().unwrap(); if h.0 == GEN.load(Relaxed) && !h.1.contains(key) { return false; } }
+fn is_live(me: &'static Me, key: &str) -> bool {
+    let _in = within(me.0.load(Acquire));
+    let app = app();
+    { let h = app.hot.read().unwrap(); if h.0 == GEN.load(Relaxed) && !h.1.contains(key) { return false; } }
     let p = current();
-    LIVE.with(|l| if let Some(l) = &*l.borrow() { let mut h = HOT.write().unwrap(); if h.0 < l.gen { *h = (l.gen, p.fns.iter().filter(|f| f.live.get()).map(|f| f.key.clone()).collect()); } });
+    LIVE.with(|l| if let Some(l) = mine(&mut l.borrow_mut()) { let mut h = app.hot.write().unwrap(); if h.0 < l.gen { *h = (l.gen, p.fns.iter().filter(|f| f.live.get()).map(|f| f.key.clone()).collect()); } });
     p.fnames.get(key).map_or(false, |i| p.fns[*i as usize].live.get())
 }
 
 // ---- running interpreted functions ----
 
-thread_local!(static ACTIVE: Cell<*mut In> = const { Cell::new(std::ptr::null_mut()) });
+// Interpreters that are waiting for compiled code, and their crates.
+thread_local!(static ACTIVE: RefCell<Vec<(usize, *mut In)>> = const { RefCell::new(vec![]) });
 /// Compiled code runs an interpreted closure, during a call made by the interpreter.
-pub fn callback<X>(f: &V, a: Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
-    let i = ACTIVE.with(|c| c.get());
-    assert!(!i.is_null(), "rustlive: an interpreted closure outlived the call it was made for");
+/// The closure is code of crate `me`, whoever calls it.
+pub fn callback<X>(me: &'static Me, f: &V, a: impl FnOnce() -> Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
+    let me = me.0.load(Acquire);
+    let i = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == me).map(|x| x.1)).expect("rustlive: an interpreted closure outlived the call it was made for");
+    let _in = within(me);
     // The interpreter below us on the stack is waiting for this very call.
+    let a = a();
     let r = lending(None, || unsafe { (*i).call_v(f, a) });
     back(finish("closure", r)).expect("rustlive: a closure returned a value of the wrong type")
 }
-struct Active(*mut In);
-impl Active { fn new(i: &mut In) -> Active { Active(ACTIVE.with(|c| c.replace(i))) } }
-impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.set(self.0)); } }
+struct Active;
+impl Active { fn new(i: &mut In) -> Active { ACTIVE.with(|c| c.borrow_mut().push((cur(), i))); Active } }
+impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.borrow_mut().pop()); } }
 #[derive(Default)]
 struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<String> }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
@@ -805,14 +839,14 @@ fn finish(key: &str, r: R) -> V {
                     let f = &p.fns[*i as usize];
                     f.live.set(false);
                     // The next call gets this version after all, compiled.
-                    let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| l.borrow().as_ref().map_or(0, |l| added(f, &l.text))));
+                    let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| mine(&mut l.borrow_mut()).as_ref().map_or(0, |l| added(f, &l.text))));
                     let there = |g: &Reg| g.over.iter().any(|x| x.0 == key && x.1 == v);
                     if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && (there(&reg()) || patch(&s, COUNT.load(Acquire), &[key])) {
-                        if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {key}: not supported: {s}. It is compiled now, try again"); }
+                        if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {}: not supported: {s}. It is compiled now, try again", full(key)); }
                     }
                 }
-                rebuild(&format!("{key}: not supported: {s}"));
-                panic!("rustlive: {key}: not supported: {s}")
+                rebuild(&format!("{}: not supported: {s}", full(key)));
+                panic!("rustlive: {}: not supported: {s}", full(key))
             }
             _ => panic!("rustlive: stray control flow"),
         },
@@ -823,8 +857,10 @@ fn settle(key: &str, lent: &[V], failed: bool) { for v in lent { if let V::Ext(x
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { finish(key, un(format!("the value it returned has an unexpected type{}", missed()))); unreachable!() }
 fn ran() { if let Some(f) = std::env::var_os("LIVE_RAN") { let _ = std::fs::write(f, ""); } }
-pub fn enter<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
+pub fn enter<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
+    let _in = within(me.0.load(Acquire));
     ran(); missed();
+    let a = args(a);
     let p = current();
     let id = p.fnames[key];
     let mut i = In::new(p, Rc::new(Auto::default())); i.live = true;
@@ -836,10 +872,13 @@ pub fn enter<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Option<X>)
 }
 /// The interpreter runs on its own stack. When it reaches `.await` on compiled
 /// code it hands us the future, we await it properly, and it carries on.
-pub fn enter_async<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Option<X>) -> OneThread<impl std::future::Future<Output = X>> {
+pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Vec<V>, back: impl FnOnce(V) -> Option<X>) -> OneThread<impl std::future::Future<Output = X>> {
+    let me = me.0.load(Acquire);
+    let _in = within(me);
     ran();
+    let a = args(a);
     OneThread(async move {
-        let p = current();
+        let p = { let _in = within(me); current() };
         let id = p.fnames[key];
         let mut co = Coroutine::with_stack(DefaultStack::new(16 << 20).expect("stack"), move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
             let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
@@ -851,7 +890,8 @@ pub fn enter_async<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Opti
             r
         });
         let mut input = None;
-        let r = loop { match co.resume(input) { CoroutineResult::Yield(f) => input = f.await, CoroutineResult::Return(r) => break r } };
+        let r = loop { let next = { let _in = within(me); co.resume(input) }; match next { CoroutineResult::Yield(f) => input = f.await, CoroutineResult::Return(r) => break r } };
+        let _in = within(me);
         back(finish(key, r)).unwrap_or_else(|| wrong(key))
     }, None)
 }
@@ -867,7 +907,7 @@ impl<F: std::future::Future> std::future::Future for OneThread<F> {
         let me = unsafe { self.get_unchecked_mut() };
         if me.1.is_none() {
             me.1 = Some(std::thread::current().id());
-            if let Some(stay) = SETUP.get().and_then(|s| s.stay) {
+            if let Some(stay) = APPS.read().unwrap().iter().find_map(|a| a.setup.stay) {
                 let mut out = None;
                 let f: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>> = Box::pin(async { out = Some(unsafe { std::pin::Pin::new_unchecked(&mut me.0) }.await) });
                 // `stay` either finishes the task before returning or drops it untouched.
@@ -890,7 +930,7 @@ impl Host for Auto {
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) }
     fn missing(&self, what: &str) -> bool {
-        let had = REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0));
+        let had = REG.with(|r| mine(&mut r.borrow_mut()).as_ref().map_or(0, |r| r.0));
         // rustc looked at this edit already. There is no wrapper that would do.
         if ASKED.load(Acquire) == EDITS.load(Relaxed) && COUNT.load(Acquire) == had { return false; }
         patch(&format!("uses {what}"), had, &[])

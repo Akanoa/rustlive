@@ -1,6 +1,6 @@
 //! rustlive: a small Rust interpreter that swaps in only the functions that
 //! changed, and can call into compiled code through `Host`. See README.md.
-pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod value;
+pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod value; #[cfg(feature = "cli")] pub mod ws;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 

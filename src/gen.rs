@@ -7,7 +7,8 @@
 //! The crate's own sources are never touched.
 use crate::eval::M;
 use crate::prog::{ty_name, FnE, Prog};
-use crate::{files, module, parse, BROKEN};
+use crate::ws::{rustc_version, Unit, Ws};
+use crate::{files, module, parse};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -18,8 +19,8 @@ use syn::{Lifetime, TypePath, TypeReference};
 use syn::{Fields, FnArg, GenericParam, Item, ReturnType, Signature, Type, Visibility};
 
 pub struct Summary { pub fns: usize, pub entry: usize, pub types: usize, pub calls: usize, pub consts: usize, pub dropped: usize }
-type Res<X> = Result<X, String>;
-fn io<X>(r: std::io::Result<X>, what: &Path) -> Res<X> { r.map_err(|e| format!("{}: {e}", what.display())) }
+pub type Res<X> = Result<X, String>;
+pub fn io<X>(r: std::io::Result<X>, what: &Path) -> Res<X> { r.map_err(|e| format!("{}: {e}", what.display())) }
 
 // ---- reading rustc's dump ----
 
@@ -616,7 +617,7 @@ impl Gen {
                 let list = ps.iter().enumerate().map(|(k, p)| format!("x{k}: {}", p.1)).collect::<Vec<_>>().join(", ");
                 let vals = ps.iter().enumerate().map(|(k, p)| to_v(&p.0, &format!("x{k}"))).collect::<Vec<_>>().join(", ");
                 pre += &format!("let a{i} = a.next()?;"); fit.push(format!("matches!(&a[{i}], V::Clo(_) | V::FnP(_) | V::Ctor(..))"));
-                e.push(format!("move |{list}| rt::callback(&a{i}, vec![{vals}], |v| {})", from_v(&t(r, false)?, "v")?));
+                e.push(format!("move |{list}| rt::callback(&crate::__live::ME, &a{i}, || vec![{vals}], |v| {})", from_v(&t(r, false)?, "v")?));
                 continue;
             }
             let (s, x) = arg(p, i, "a.next()?", if leak || keep { For::Ever } else if tie { For::Result } else { For::Call })?; pre += &s; e.push(x); fit.push(fits(p, &format!("&a[{i}]"), false)?); }
@@ -663,7 +664,7 @@ impl Gen {
             let _ = write!(from, "{cfg}{i} => {}, ", made.map_or("None".into(), |fs| format!("Some({v} {{ {fs} }})")));
         }
         let copy = by_ref(from.clone());
-        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn view(&self) -> V {{ match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields({key:?}, v) else {{ return rt::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
+        Some(Line { id: if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl rt::App for {whole} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields({key:?}, v) else {{ return rt::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts({key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
     }
 
     /// `#[derive(Default)]` is compiled code.
@@ -978,12 +979,15 @@ impl Gen {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
             let (k, _) = (&f.key, how);
             let b = f.sig.inputs.iter().nth(1).and_then(|a| if let FnArg::Typed(t) = a { if let syn::Pat::Ident(i) = &*t.pat { Some(i.ident.to_string()) } else { None } } else { None })?;
-            return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}) {{ use ::rustlive::{{rt, value::*}}; let s = string(\"\"); rt::enter({k:?}, rt::args(|| vec![{}, s.clone()]), |_| Some(())); return {b}.write_str(&rt::str_arg(&s).unwrap()); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
+            return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}) {{ use ::rustlive::{{rt, value::*}}; let s = string(\"\"); rt::enter(&crate::__live::ME, {k:?}, || vec![{}, s.clone()], |_| Some(())); return {b}.write_str(&rt::str_arg(&s).unwrap()); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
         }
         if !self.known(f) { return None; }
-        let mut a = vec![];
+        let (mut a, mut before) = (vec![], String::new());
         for (n, t) in self.params(f)? {
             let t = Self::this(f, &t);
+            // A parameter called `data` would lose against our own `data`.
+            let mine = |n: &str| ["fn", "const", "static"].iter().any(|k| include_str!("value.rs").lines().any(|l| l.strip_prefix("pub ").and_then(|l| l.strip_prefix(k)).and_then(|l| l.strip_prefix(' ')).and_then(|l| l.strip_prefix(n)).map_or(false, |r| r.starts_with(['(', '<', ':']))));
+            let n = if mine(&n) { let _ = write!(before, "let __{n} = {n}; "); format!("__{n}") } else { n };
             a.push(match &t {
                 Type::Reference(r) => {
                     let (e, mu) = (&*r.elem, r.mutability.is_some());
@@ -1003,7 +1007,7 @@ impl Gen {
         let (a, k) = (a.join(", "), &f.key);
         // What it returns may borrow from what it was given.
         let l = if self.borrows(f, &ret) { (format!("unsafe {{ rt::recast::<{}, _>(", forever(&ret)), ") }") } else { (String::new(), "") };
-        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async({k:?}, rt::args(|| vec![{a}]), |v| {conv}); return {}f.await{}; }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ use ::rustlive::{{rt, value::*}}; return {}rt::enter({k:?}, rt::args(|| vec![{a}]), |v| {conv}){}; }}", l.0, l.1) }, alt: None })
+        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; return {}rt::enter(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}){}; }} }}", l.0, l.1) }, alt: None })
     }
     /// May contain a lifetime, written or not: `Token` can be short for `Token<'src>`.
     fn borrows(&self, f: &FnE, t: &Type) -> bool {
@@ -1098,7 +1102,11 @@ impl Gen {
         true
     }
 
-    fn write(&mut self, app: &Path, base: &Path, bad: &HashSet<String>) -> Res<Summary> {
+    fn write(&mut self, ws: &Ws, u: &Unit, app: &Path, bad: &HashSet<String>) -> Res<Summary> {
+        let app = &app.join(&u.at);
+        // What is left over from an earlier time would count as part of the app.
+        let mut wrote: HashSet<PathBuf> = HashSet::new();
+        let mut put = |p: &Path, s: &str| { wrote.insert(p.into()); put(p, s) };
         let dropped = bad.iter().filter(|b| b.starts_with("type ")).map(|b| strip(&b[5..])).collect::<Vec<_>>();
         for d in dropped { if self.types.remove(&d) { self.cache = None; } }
         // A type we cannot rebuild from its fields is not one we can take apart.
@@ -1156,21 +1164,24 @@ impl Gen {
                 let p = app.join("src/__live").join(format!("in_{}.rs", m.replace("::", "_")));
                 put(&p, &format!("use super::*;\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{ty}pub(crate) fn register(r: &mut Reg) {{\n{f}}}\n"))?;
                 let _ = write!(s, "\n#[allow(warnings, clippy::all)]\n#[path = {p:?}]\npub(crate) mod __live_here;\n"); }
-            if matches!(m.as_str(), "lib" | "main") { s += "\n#[allow(warnings, clippy::all)]\npub(crate) mod __live;\n"; }
+            if matches!(m.as_str(), "lib" | "main") { s += "\n// Public, or a patch could not share it with the app.\n#[allow(warnings, clippy::all)]\n#[doc(hidden)]\npub mod __live;\n"; }
             // This copy is full of generated code; warnings about it help nobody.
             if matches!(m.as_str(), "lib" | "main") && !s.starts_with("#!/") { s.insert_str(0, "#![allow(warnings)] "); }
             put(&app.join("src").join(file.strip_prefix(&self.root).unwrap()), &s)?;
         }
         let mut extra = String::new();
         let uses = |s: &str| self.src.values().any(|t| t.contains(s));
-        let toml = std::fs::read_to_string(app.join("Cargo.toml")).unwrap_or_default();
-        if toml.contains("postgres") && (uses("query!") || uses("query_as!") || uses("query_scalar!")) {
+        let toml = ws.toml(u);
+        // The settings may be in the workspace, but the crate has to use it.
+        let own = std::fs::read_to_string(ws.root.join(&u.at).join("Cargo.toml")).unwrap_or_default();
+        let has = |dep: &str| own.lines().map(|l| l.trim_start()).any(|l| l.strip_prefix(dep).map_or(false, |r| r.starts_with([' ', '=', '.'])) || l == format!("[dependencies.{dep}]"));
+        if has("sqlx") && toml.contains("postgres") && (uses("query!") || uses("query_as!") || uses("query_scalar!")) {
             let mut a = include_str!("../adapters/sqlx_postgres.rs").to_string();
-            for (dep, tag) in [("uuid", "//uuid "), ("chrono", "//chrono "), ("serde_json", "//json ")] { let on = toml.lines().any(|l| l.trim_start().starts_with(dep)) && (dep != "serde_json" || toml.contains("\"json\"") && toml.contains("sqlx/json")); if on { a = a.replace(tag, ""); } }
+            for (dep, tag) in [("uuid", "//uuid "), ("chrono", "//chrono "), ("serde_json", "//json ")] { let on = has(dep) && (dep != "serde_json" || toml.contains("\"json\"") && toml.contains("sqlx/json")); if on { a = a.replace(tag, ""); } }
             put(&app.join("src/__live/sqlx_postgres.rs"), &a)?;
             extra += "mod sqlx_postgres;\n"; reg += "sqlx_postgres::register(r);\n";
         }
-        let multi = toml.contains("tokio") && (toml.contains("rt-multi-thread") || toml.contains("\"full\""));
+        let multi = has("tokio") && (toml.contains("rt-multi-thread") || toml.contains("\"full\""));
         let stay = if multi { "Some(|f| if let Ok(h) = ::tokio::runtime::Handle::try_current() { if h.runtime_flavor() == ::tokio::runtime::RuntimeFlavor::MultiThread { ::tokio::task::block_in_place(|| h.block_on(f)); } })" } else { "None" };
         let mut help = BTreeMap::new();
         let mut reg = self.share("", &reg, bad, &mut help);
@@ -1183,8 +1194,10 @@ impl Gen {
         let mut parts = vec![String::new(); small(help.len())];
         for (n, l) in help { let k = place(&n, parts.len()); parts[k] += &l.replacen("*/ fn ", "*/ pub(super) fn ", 1); }
         for (k, l) in parts.into_iter().enumerate() { put(&app.join(format!("src/__live/help_{k}.rs")), &format!("use super::*;\n{l}"))?; let _ = write!(extra, "mod help_{k};\nuse help_{k}::*;\n"); }
-        put(&app.join("src/__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub(crate) fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(rt::Setup {{ src: {:?}, base: {:?}, register, stay: {stay} }})); rt::live(k) }}\n", self.root_src, base.with_file_name("base").join("src")))
-            .map(|_| sum)
+        put(&app.join("src/__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(&ME, rt::Setup {{ name: {:?}, at: {:?}, src: {:?}, base: {:?}, register, stay: {stay} }})); rt::live(&ME, k) }}\npub static ME: rt::Me = rt::Me::new();\n", ws.title(u), u.at, self.root_src, ws.out.join("base")))?;
+        let mut l = vec![]; files(&app.join("src/__live"), &mut l);
+        for f in l { if !wrote.contains(&f) { let _ = std::fs::remove_file(f); } }
+        Ok(sum)
     }
 }
 /// Type parameters replaced by what they stand for.
@@ -1221,227 +1234,40 @@ fn widen(l: &[Item], top: bool, all: bool, uses: bool, out: &mut Vec<(usize, Str
         }
     }
 }
-fn put(p: &Path, s: &str) -> Res<()> { if std::fs::read_to_string(p).map_or(false, |o| o == s) { return Ok(()); } io(std::fs::create_dir_all(p.parent().unwrap()), p)?; io(std::fs::write(p, s), p) }
+pub fn put(p: &Path, s: &str) -> Res<()> { if std::fs::read_to_string(p).map_or(false, |o| o == s) { return Ok(()); } io(std::fs::create_dir_all(p.parent().unwrap()), p)?; io(std::fs::write(p, s), p) }
 
 // ---- the whole thing ----
 
-fn mirror(krate: &Path, to: &Path) -> Res<()> {
-    io(std::fs::create_dir_all(to), to)?;
-    for e in io(std::fs::read_dir(krate), krate)?.flatten() {
-        let n = e.file_name();
-        let d = to.join(&n);
-        // Cargo finds the settings of the project, which is around the copy. Twice the
-        // same flags would be other flags, and all libraries would be built again.
-        if n == ".cargo" { let _ = std::fs::remove_file(&d); continue; }
-        if matches!(n.to_str(), Some("target" | ".git" | "src" | "Cargo.toml" | "Cargo.lock")) { continue; }
-        if d.symlink_metadata().is_err() { io(std::os::unix::fs::symlink(e.path(), &d), &d)?; }
-    }
-    let lock = krate.join("Cargo.lock");
-    if lock.exists() { put(&to.join("Cargo.lock"), &io(std::fs::read_to_string(&lock), &lock)?)?; }
-    Ok(())
-}
-/// Same manifest, with relative paths made absolute. Not one dependency more: then
-/// the libraries are the same as those that plain cargo builds.
-fn manifest(krate: &Path) -> Res<String> {
-    let mut s = io(std::fs::read_to_string(krate.join("Cargo.toml")), krate)?;
-    if s.contains("workspace = true") { return Err("this crate inherits settings from a workspace, which rustlive does not support yet".into()); }
-    let mut k = 0;
-    while let Some(i) = s[k..].find("path = \"") {
-        let i = k + i + 8; let e = i + s[i..].find('"').ok_or("Cargo.toml: a path without an end")?;
-        let abs = krate.join(&s[i..e]);
-        // Not `path = "src/lib.rs"`, which is the copy's own.
-        if s[i..e].starts_with("..") || abs.join("Cargo.toml").exists() { let abs = abs.canonicalize().unwrap_or(abs); s.replace_range(i..e, &abs.to_string_lossy()); }
-        k = i;
-    }
-    if !s.contains("[workspace]") { s += "\n[workspace]\n"; }
-    Ok(s)
-}
-
 /// And if there is no need for a patch, or nothing it could have.
 pub const NOTHING: &str = "nothing that could be added";
-type Found = (Vec<Call>, Vec<Konst>, Vec<Named>, Closures);
-/// Every type in the current source, from rustc. It compiles a copy of the app just
-/// far enough to know, and tells us only about functions that changed since the last
-/// time. What it said about the others is in `dump`. Gives back the copy as well.
-fn look(krate: &Path, out: &Path) -> Res<(PathBuf, Found)> {
-    let (next, dump, new) = (out.join("next"), out.join("dump"), out.join("dump-new"));
-    let src = next.join("src");
-    let texts = |src: &Path| { let mut l = vec![]; if src.exists() { files(src, &mut l); } l.into_iter().map(|f| (format!("src/{}", f.strip_prefix(src).unwrap().display()), std::fs::read_to_string(&f).unwrap_or_default())).collect::<HashMap<String, String>>() };
-    let old = texts(&src);
-    let _ = std::fs::remove_dir_all(&src); let _ = std::fs::remove_dir_all(&new);
-    mirror(krate, &next)?; copy(&krate.join("src"), &src)?;
-    put(&next.join("Cargo.toml"), &manifest(krate)?)?;
-    share(krate, out)?;
-    let wrap = out.join("rustc-dump.sh");
-    let (words, vars) = (out.join("types.args"), out.join("types.env"));
-    let _ = std::fs::create_dir_all(out);
-    script(&wrap, &format!("{TYPES}printf '%s\\n' \"$@\" > '{}'; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{}'\nexport RUSTC_BOOTSTRAP=1\nset -- \"$@\" -Zdump-mir=built -Zdump-mir-dir=\"$RUSTLIVE_DUMP\" -Zmir-include-spans=yes -Ztrim-diagnostic-paths=no -Zdump-mir-exclude-pass-number=yes\n{EMPTY}", words.display(), vars.display()))?;
-    // Says that `dump` is complete and belongs to what rustc remembers.
-    let (mark, id) = (out.join("dump.txt"), format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version()));
-    let whole = std::fs::read_to_string(&mark).map_or(true, |m| m != id) || old.is_empty();
-    let _ = std::fs::remove_file(&mark);
-    // The same folder as for the app: the libraries are then there only once.
-    let check = out.join("target");
-    if whole { let _ = std::fs::remove_dir_all(&dump); let _ = std::fs::remove_dir_all(check.join("debug/incremental")); }
-    // Cargo needs as long as rustc, only to find out that it has to call rustc. If
-    // nothing changed but the source, the command is the same as the last time. With an
-    // error, cargo has the last word.
-    let same = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); for f in ["Cargo.toml", "Cargo.lock", "../rustc-dump.sh"] { std::fs::read(next.join(f)).unwrap_or_default().hash(&mut h); } format!("{:x}", h.finish()) };
-    let same_mark = out.join("types.txt");
-    let lines = |f: &Path| std::fs::read_to_string(f).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>();
-    let alone = !whole && !krate.join("build.rs").exists() && !std::fs::read_to_string(next.join("Cargo.toml")).unwrap_or_default().contains("path = \"/") && std::fs::read_to_string(&same_mark).map_or(false, |s| s == same);
-    let quick = alone && Command::new(&wrap).args(lines(&words)).envs(lines(&vars).iter().filter_map(|l| l.split_once('='))).env("RUSTLIVE_DUMP", &new).current_dir(&next).output().map_or(false, |r| r.status.success());
-    if !quick {
-    let _ = std::fs::remove_file(&same_mark);
-    let r = Command::new("cargo").current_dir(&next).args(["build", if krate.join("src/lib.rs").exists() { "--lib" } else { "--bins" }]).env("RUSTC_WORKSPACE_WRAPPER", &wrap).env("RUSTLIVE_DUMP", &new).env("CARGO_INCREMENTAL", "1").env("CARGO_TARGET_DIR", &check).output().map_err(|e| e.to_string())?;
-    if !r.status.success() {
-        // rustc still remembers what last compiled, so we do too.
-        let _ = std::fs::remove_dir_all(&src);
-        for (f, t) in &old { put(&next.join(f), t)?; }
-        if !whole { put(&mark, &id)?; }
-        return Err(format!("{BROKEN}:\n{}", String::from_utf8_lossy(&r.stderr)));
-    }
-    put(&same_mark, &same)?;
-    }
-    let now = texts(&src);
-    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    if !whole {
-        // Functions that are gone, or stand somewhere else now.
-        let changed: HashMap<&str, (Vec<&str>, Vec<&str>)> = old.iter().filter(|(f, t)| now.get(*f) != Some(t)).map(|(f, t)| (f.as_str(), (t.lines().collect(), now.get(f).map_or(vec![], |t| t.lines().collect())))).collect();
-        if !changed.is_empty() { for f in list(&dump) {
-            let t = std::fs::read_to_string(&f).unwrap_or_default();
-            let moved = t.match_indices("src/").filter_map(|(i, _)| { let mut p = t[i..].split(':'); let file = p.next()?; let (a, b) = changed.get(file)?; let (l, _, m) = (p.next()?.trim().parse::<usize>().ok()?, p.next()?, p.next()?.trim().parse::<usize>().ok()?); Some((l..=m.max(l)).any(|l| a.get(l - 1) != b.get(l - 1))) }).any(|x| x);
-            if moved { let _ = std::fs::remove_file(f); }
-        } }
-    }
-    io(std::fs::create_dir_all(&dump), &dump)?;
-    for f in list(&new) { io(std::fs::rename(&f, dump.join(f.file_name().unwrap())), &f)?; }
-    let found = read_dump(&dump)?;
-    put(&mark, &id)?;
-    Ok((next, found))
-}
-fn script(p: &Path, s: &str) -> Res<()> { use std::os::unix::fs::PermissionsExt; put(p, s)?; io(std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)), p) }
-/// `cargo check` would check every library, and `cargo build` build them after that.
-/// So we always say `build`, and this script lets rustc stop after the types when it
-/// comes to the app itself. Cargo gets an empty file for what it expects to find.
-const TYPES: &str = r#"#!/bin/sh
-# Generated by rustlive: rustc, but the app itself is only checked.
-n=; t=; d=; x=; p=
-for a in "$@"; do case "$p" in --crate-name) n=$a;; --crate-type) t=$a;; --out-dir) d=$a;; -C) case "$a" in extra-filename=*) x=${a#*=};; esac;; esac; p=$a; done
-case "$n" in build_script_*) exec "$@";; esac
-i=$#; while [ $i -gt 0 ]; do a=$1; shift; case "$a" in --emit=*link*) a=--emit=dep-info,metadata;; esac; set -- "$@" "$a"; i=$((i-1)); done
-"#;
-const EMPTY: &str = r#""$@" || exit
-case "$t" in bin) f=$d/$n$x;; *) f=$d/lib$n$x.rlib;; esac
-rm -f "$f"; : > "$f"
-"#;
-/// Cargo builds the generated copy through this script. It adds our part, which is
-/// not in `Cargo.toml`, and remembers how the app was compiled, so that `patch` can
-/// add to it. With `check`, only to see what rustc says. The debug information of the
-/// app is only what a backtrace needs: all of it would be most of the size.
-pub fn keeper(krate: &Path, out: &Path, check: bool) -> Res<PathBuf> {
-    let (lib, deps, id) = runtime(krate)?;
-    let add = format!("set -- \"$@\" --extern 'rustlive={}' -L 'dependency={}'\n", lib.display(), deps.display());
-    // Cargo builds the app again if the name of the script changes, and only then.
-    let (p, dir) = (out.join(format!("rustc-{}-{id}.sh", if check { "check" } else { "keep" })), out.join("args"));
-    io(std::fs::create_dir_all(&dir), &dir)?;
-    // Scripts of versions before this one.
-    for e in std::fs::read_dir(out).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, |n| n.starts_with("rustc-") && n.ends_with(".sh") && n != "rustc-dump.sh" && !n.contains(&id)) { let _ = std::fs::remove_file(e.path()); } }
-    if check { script(&p, &format!("{TYPES}{add}{EMPTY}"))?; return Ok(p); }
-    script(&p, &format!("#!/bin/sh\n# Generated by rustlive: rustc, remembering how the app was compiled.\nn=; t=; p=\nfor a in \"$@\"; do case \"$p\" in --crate-name) n=$a;; --crate-type) t=$a;; esac; p=$a; done\ncase \"$n\" in build_script_*) exec \"$@\";; esac\n{add}case \" $* \" in *\" debuginfo=2 \"*) set -- \"$@\" -Cdebuginfo=line-tables-only;; esac\ncase \"$t $*\" in lib*emit=*link*|bin*emit=*link*) printf '%s\\n' \"$@\" > '{0}'/\"$t-$n\"; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{0}'/\"env-$n\";; esac\n{1}exec \"$@\"\n", dir.display(),
-        // A patch may need what the app does not use, but not a second copy of the data that goes with it.
-        if crate::patch::HERE { "[ \"$t\" = bin ] && exec \"$@\" -Clink-arg=-Wl,--no-gc-sections\n" } else { "" }))?;
-    Ok(p)
-}
-/// The part of rustlive that runs inside of your app: the library, the folder with
-/// what it depends on, and a name for this version of it. Built once for every
-/// version of Rust, not for every project.
-fn runtime(krate: &Path) -> Res<(PathBuf, PathBuf, String)> {
-    static DONE: std::sync::Mutex<Option<(PathBuf, PathBuf, String)>> = std::sync::Mutex::new(None);
-    let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(d) = &*done { return Ok(d.clone()); }
-    use std::hash::{Hash, Hasher};
-    let ask = |a: &[&str]| Command::new("rustc").current_dir(krate).args(a).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).map_err(|e| format!("rustc: {e}"));
-    let name = |s: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| { let mut h = std::collections::hash_map::DefaultHasher::new(); s(&mut h); format!("{:08x}", h.finish() as u32) };
-    let (me, version) = (Path::new(env!("CARGO_MANIFEST_DIR")), ask(&["-vV"])?);
-    let dir = me.join("target/runtime").join(name(&|h| version.hash(h)));
-    if !dir.exists() { eprintln!("[rustlive] building the part that goes into apps, once for this version of Rust"); }
-    // Your project may use another version than the one that is the default here.
-    let rustc = PathBuf::from(ask(&["--print", "sysroot"])?).join("bin/rustc");
-    let mut c = Command::new("cargo");
-    c.current_dir(me).args(["build", "--lib", "--no-default-features", "--profile", "live", "--message-format=json-render-diagnostics", "--quiet"]).env("CARGO_TARGET_DIR", &dir);
-    for v in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "RUSTC_WORKSPACE_WRAPPER"] { c.env_remove(v); }
-    if rustc.exists() { c.env("RUSTC", rustc); }
-    let r = c.output().map_err(|e| e.to_string())?;
-    let lib = String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| { let j: serde_json::Value = serde_json::from_str(l).ok()?; if j["target"]["name"] != "rustlive" { return None; } j["filenames"].as_array()?.iter().find_map(|f| f.as_str().filter(|f| f.ends_with(".rlib")).map(PathBuf::from)) }).last();
-    let Some(lib) = lib else { return Err(format!("rustlive itself does not compile:\n{}", String::from_utf8_lossy(&r.stderr))) };
-    let id = name(&|h| crate::stamp_text(crate::stamp(&lib).unwrap()).hash(h));
-    let d = (lib, dir.join("live/deps"), id);
-    *done = Some(d.clone());
-    Ok(d)
-}
-/// The libraries that plain cargo already built for this project are the ones we
-/// need. Hard links to them take neither time nor space.
-fn share(krate: &Path, out: &Path) -> Res<()> {
-    use std::hash::{Hash, Hasher};
-    let (to, mut h) = (out.join("target"), std::collections::hash_map::DefaultHasher::new());
-    (std::fs::read(krate.join("Cargo.lock")).unwrap_or_default(), rustc_version()).hash(&mut h);
-    let (mark, id) = (to.join("shared.txt"), format!("1 {:x}\n", h.finish()));
-    let old = std::fs::read_to_string(&mark).unwrap_or_default();
-    if old == id { return Ok(()); }
-    // Made by a version that built everything by itself, for a different set of libraries.
-    if old.is_empty() && to.exists() { eprintln!("[rustlive] starting over, with the libraries of plain cargo"); io(std::fs::remove_dir_all(&to), &to)?; }
-    io(std::fs::create_dir_all(&to), &to)?;
-    let r = Command::new("cargo").current_dir(krate).args(["metadata", "--no-deps", "--format-version=1"]).output().map_err(|e| e.to_string())?;
-    let j: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap_or_default();
-    if let Some(from) = j["target_directory"].as_str().map(|d| Path::new(d).join("debug")).filter(|d| d.join("deps").exists()) {
-        // Not the app itself: ours is another, and the link would keep the old one alive.
-        let mine: Vec<String> = j["packages"].as_array().into_iter().flatten().flat_map(|p| std::iter::once(&p["name"]).chain(p["targets"].as_array().into_iter().flatten().map(|t| &t["name"]))).filter_map(|n| n.as_str()).flat_map(|n| [n.to_string(), n.replace('-', "_"), format!("lib{}", n.replace('-', "_"))]).collect();
-        let theirs = |n: &str| !mine.iter().any(|m| n.strip_prefix(m.as_str()).map_or(false, |r| r.starts_with('-') && r[1..].bytes().take_while(|b| b.is_ascii_hexdigit()).count() == 16 && r.as_bytes().get(17).map_or(true, |c| *c == b'.')));
-        // The list of what is done comes first. If cargo is at work right now, what is
-        // on the list was there before.
-        for d in [".fingerprint", "build", "deps"] { for e in std::fs::read_dir(from.join(d)).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, theirs) { link(&e.path(), &to.join("debug").join(d).join(e.file_name())); } } }
-    }
-    put(&mark, &id)
-}
-/// Small files are copied, because cargo writes into some of them. One that cannot be
-/// linked is left out: cargo then builds that library again.
-fn link(from: &Path, to: &Path) {
-    let Ok(m) = std::fs::symlink_metadata(from) else { return };
-    if m.is_dir() { let _ = std::fs::create_dir_all(to); for e in std::fs::read_dir(from).into_iter().flatten().flatten() { link(&e.path(), &to.join(e.file_name())); } return; }
-    if to.symlink_metadata().is_ok() { return; }
-    if let Some(p) = to.parent() { let _ = std::fs::create_dir_all(p); }
-    if m.len() > 1 << 16 || m.is_symlink() { let _ = std::fs::hard_link(from, to); return; }
-    // With its time: cargo compares them.
-    if std::fs::copy(from, to).is_ok() { if let (Ok(t), Ok(f)) = (m.modified(), std::fs::File::options().write(true).open(to)) { let _ = f.set_modified(t); } }
-}
 /// What the code uses now and the running app has no compiled code for, as a
 /// library that the app can load, and the functions `whole` in their new version.
 /// `maybe`: only those that use something that cannot have a wrapper. `before`: where
 /// the earlier ones are in memory.
-pub fn patch(krate: &Path, app: &Running, anchor: u64, before: &[u64], whole: &[&str], maybe: bool, verbose: bool) -> Res<PathBuf> {
+pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whole: &[&str], maybe: bool, verbose: bool) -> Res<PathBuf> {
     if !crate::patch::HERE { return Err("only on x86-64 Linux".into()); }
     let n = before.len();
-    let krate = io(krate.canonicalize(), krate)?;
     let t = std::time::Instant::now();
     let step = |what: &str| if verbose { eprintln!("[time] {what}: at {:.2} s", t.elapsed().as_secs_f64()) };
-    let (out, exe) = (krate.join("target/rustlive"), &app.exe);
+    let (out, exe) = (&ws.out, &app.exe);
     let dir = out.join("patch");
-    let (next, found) = look(&krate, &out)?;
+    let next = ws.look()?.join(&u.at);
+    let found = read_dump(&ws.memory(u).join("dump"))?;
     step("types");
-    let mut g = Gen::new(&next.join("src"), krate.join("src"), found)?;
-    g.alias = aliases(&next, &out);
+    let mut g = Gen::new(&next.join("src"), ws.src(u), found)?;
+    g.alias = aliases(ws, u, &next);
+    let base = &app.base.join(&u.at).join("src");
     // Building it again replaces the libraries. What fits those does not fit the app.
     if let Some((f, _)) = app.libs.iter().find(|(f, s)| crate::stamp(f) != *s) { return Err(format!("the app was built again since: {}", f.file_name().unwrap_or_default().to_string_lossy())); }
-    let mut have = app.have.clone();
-    for i in 0..n { ids(&dir.join(format!("{i}.rs")), &mut have); }
+    let mut have = app.have.get(&u.name).cloned().unwrap_or_default();
+    for i in 0..n { let f = dir.join(format!("{i}.rs")); if std::fs::read_to_string(&f).map_or(false, |t| t.starts_with(&format!("// {}\n", u.name))) { ids(&f, &mut have); } }
     let mut lines = vec![]; g.shims(&mut lines);
-    let mut bad: HashSet<String> = std::fs::read_to_string(out.join("rejected.txt")).unwrap_or_default().lines().skip(1).map(String::from).collect();
-    let args = Kept::read(&out.join("args"), exe)?;
+    let mut bad: HashSet<String> = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default().lines().skip(1).map(String::from).collect();
+    let args = Kept::read(ws, u, exe)?;
     // The app does not have the types that are new, so nothing outside can name them.
     let mut fresh: HashSet<String> = HashSet::new();
     for (f, now) in &g.src {
-        let built = std::fs::read_to_string(app.base.join(f.strip_prefix(&g.root).unwrap_or(f))).unwrap_or_default();
+        let built = std::fs::read_to_string(base.join(f.strip_prefix(&g.root).unwrap_or(f))).unwrap_or_default();
         if built != *now { fresh.extend(crate::prog::added(&built, now, "").0.iter().filter_map(|i| match i { Item::Struct(x) => Some(x.ident.to_string()), Item::Enum(x) => Some(x.ident.to_string()), _ => None })); }
     }
     if !fresh.is_empty() { for l in &lines { let mut l = Some(l); while let Some(x) = l { if x.code.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| fresh.contains(w)) { bad.insert(x.id.clone()); } l = x.alt.as_deref(); } } }
@@ -1470,12 +1296,12 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, before: &[u64], whole: &[
             if maybe && !stuck(f, &bad) { continue; }
             let id = format!("over {}", f.key);
             // Written once, when it turns out that we need it.
-            if overs[k].is_none() { overs[k] = Some(args.lib.as_ref().and_then(|l| g.over(f, l, &bad, &app.base)).map(|t| put(&dir.join(format!("{n}_over_{k}.rs")), &format!("//L:{id}\n{t}")).map(|_| id.clone())).transpose()?); }
+            if overs[k].is_none() { overs[k] = Some(args.lib.as_ref().and_then(|l| g.over(f, l, &bad, base)).map(|t| put(&dir.join(format!("{n}_over_{k}.rs")), &format!("//L:{id}\n{t}")).map(|_| id.clone())).transpose()?); }
             if overs[k] == Some(Some(id.clone())) && !bad.contains(&id) { count += 1; let _ = write!(mods, "#[path = \"{n}_over_{k}.rs\"]\nmod over_{k};\n"); let _ = write!(text, "over_{k}::register(r);\n"); if stuck(f, &bad) { let _ = write!(text, "{{ let l = r.over.last().unwrap(); let s = (l.0, l.1); r.stuck.push(s); }}\n"); } } }
         if count == 0 { return Err(NOTHING.into()); }
         let mut help = BTreeMap::new();
         let text = g.share("", &text, &bad, &mut help);
-        let mut all = format!("#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{mods}{}#[no_mangle]\npub fn rustlive_patch(r: &mut Reg) {{\n{text}}}\n", help.into_values().collect::<String>());
+        let mut all = format!("// {}\n#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\nmod __live {{ pub static ME: ::rustlive::rt::Me = ::rustlive::rt::Me::new(); }}\n{mods}{}#[unsafe(no_mangle)]\npub fn rustlive_patch(r: &mut Reg) {{\n__live::ME.set(r.me);\n{text}}}\n", u.name, help.into_values().collect::<String>());
         if let Some(l) = &args.lib { all = outside(&all, l); }
         put(&src, &all)?;
         let r = Command::new("rustc").envs(args.env.iter().cloned()).env("RUSTC_BOOTSTRAP", "1").args(["--crate-name", "rustlive_patch", "--crate-type", "lib", "--emit=obj", "--error-format=json", "-Ccodegen-units=1", "-Cdebuginfo=0", "-Zshare-generics=no"]).arg(format!("-Cmetadata=patch{n}")).args(&args.args).arg(&src).arg("-o").arg(&obj).output().map_err(|e| e.to_string())?;
@@ -1504,34 +1330,30 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, before: &[u64], whole: &[
     Err("too many of the new calls do not compile".into())
 }
 /// Gets ready for patches to the app that just started.
-pub fn warm(krate: &Path, exe: &Path) { if crate::patch::HERE { if let Ok(k) = Kept::read(&krate.join("target/rustlive/args"), exe) { crate::patch::index(exe, &k.libs); } } }
+pub fn warm(ws: &Ws, exe: &Path) { if crate::patch::HERE { if let Ok(k) = Kept::read(ws, ws.main(), exe) { crate::patch::index(exe, &k.libs); } } }
 /// The app as it was built and started.
-pub struct Running { exe: PathBuf, /** The source as it was built. */ base: PathBuf, /** The wrappers it has. */ have: HashSet<String>, /** What we compile against. */ libs: Vec<(PathBuf, Option<crate::Stamp>)> }
+pub struct Running { exe: PathBuf, /** The source as it was built. */ base: PathBuf, /** The wrappers that each crate has. */ have: HashMap<String, HashSet<String>>, /** What we compile against. */ libs: Vec<(PathBuf, Option<crate::Stamp>)> }
 impl Running {
-    pub fn new(krate: &Path, base: &str, exe: &Path) -> Running {
-        let out = krate.canonicalize().unwrap_or(krate.into()).join("target/rustlive");
-        let (mut have, mut l) = (HashSet::new(), vec![]);
-        files(&out.join("app/src/__live"), &mut l);
-        for f in l { ids(&f, &mut have); }
-        let kept = Kept::read(&out.join("args"), exe).map(|k| k.args).unwrap_or_default();
-        // Only the app's own library can change under us.
-        let libs = kept.iter().filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&out) && p.is_file()).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
-        Running { exe: exe.into(), base: out.join(base).join("src"), have, libs }
+    pub fn new(ws: &Ws, base: &str, exe: &Path) -> Running {
+        let have = ws.units.iter().map(|u| { let (mut have, mut l) = (HashSet::new(), vec![]); files(&ws.out.join("app").join(&u.at).join("src/__live"), &mut l); for f in l { ids(&f, &mut have); } (u.name.clone(), have) }).collect();
+        // Only the app's own libraries can change under us.
+        let libs = ws.units.iter().filter_map(|u| Kept::read(ws, u, exe).ok()).flat_map(|k| k.args).filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&ws.out) && p.is_file()).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
+        Running { exe: exe.into(), base: ws.out.join(base), have, libs }
     }
 }
 fn ids(f: &Path, out: &mut HashSet<String>) { for l in std::fs::read_to_string(f).unwrap_or_default().lines() { if let Some((id, _)) = l.strip_prefix("/*L:").and_then(|l| l.split_once("*/")) { out.insert(id.into()); } } }
 /// How the app was compiled: options for rustc, and the libraries it consists of.
 struct Kept { args: Vec<String>, env: Vec<(String, String)>, lib: Option<String>, libs: Vec<PathBuf> }
 impl Kept {
-    fn read(dir: &Path, exe: &Path) -> Res<Kept> {
-        let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_");
-        let load = |f: &Path| std::fs::read_to_string(f).map(|s| s.lines().map(String::from).collect::<Vec<_>>());
-        let bin = dir.join(format!("bin-{name}"));
-        let mut all = io(load(&bin), &bin)?;
-        let libs: Vec<String> = io(std::fs::read_dir(dir), dir)?.flatten().filter_map(|e| e.file_name().to_str()?.strip_prefix("lib-").map(String::from)).collect();
-        // The library next to it, if this program uses it.
-        let lib = libs.into_iter().find(|l| all.iter().any(|a| a.starts_with(&format!("{l}="))));
-        if let Some(l) = &lib { all.extend(load(&dir.join(format!("lib-{l}"))).unwrap_or_default()); }
+    fn read(ws: &Ws, u: &Unit, exe: &Path) -> Res<Kept> {
+        let dir = ws.out.join("args");
+        let load = |f: &str| { let f = dir.join(f); io(std::fs::read_to_string(&f), &f).map(|s| s.lines().map(String::from).collect::<Vec<_>>()) };
+        let mut all = if u.lib { load(&format!("lib-{}", u.name))? } else { load(&format!("bin-{}", exe.file_name().and_then(|n| n.to_str()).unwrap_or("").replace('-', "_")))? };
+        // The crate itself, which is a library to the patch.
+        let after = |what: &str| all.windows(2).filter(|w| w[0] == what).map(|w| w[1].clone()).collect::<Vec<_>>();
+        let id = after("-C").iter().find_map(|a| a.strip_prefix("extra-filename=").map(String::from)).unwrap_or_default();
+        if let (true, Some(d)) = (u.lib, after("--out-dir").first()) { all.extend(["--extern".into(), format!("{0}={d}/lib{0}{id}.rlib", u.name)]); }
+        let lib = u.lib.then(|| u.name.clone());
         let (mut args, mut seen, mut dirs) = (vec![], HashSet::new(), vec![]);
         let mut it = all.iter();
         while let Some(a) = it.next() {
@@ -1544,7 +1366,7 @@ impl Kept {
         let std = Command::new("rustc").args(["--print", "target-libdir"]).output().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim())).map_err(|e| e.to_string())?;
         dirs.push(std);
         for d in dirs { for e in std::fs::read_dir(&d).into_iter().flatten().flatten() { let p = e.path(); if p.extension().map_or(false, |x| x == "rlib") { libs.push(p); } } }
-        let env = std::fs::read_to_string(dir.join(format!("env-{}", lib.as_ref().unwrap_or(&name)))).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let env = std::fs::read_to_string(dir.join(format!("env-{}", u.name))).unwrap_or_default().lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Ok(Kept { args, env, lib, libs })
     }
 }
@@ -1552,84 +1374,103 @@ impl Kept {
 /// The label of a line stays as it is, or its errors would not be recognized.
 fn outside(s: &str, lib: &str) -> String {
     let to = format!("::{lib}::");
-    s.split_inclusive('\n').map(|l| { let (id, code) = if l.starts_with("/*L:") { l.split_at(l.find("*/").map_or(0, |i| i + 2)) } else { ("", l) }; format!("{id}{}", code.replace("crate ::", "crate::").replace("crate::", &to)) }).collect()
+    s.split_inclusive('\n').map(|l| { let (id, code) = if l.starts_with("/*L:") { l.split_at(l.find("*/").map_or(0, |i| i + 2)) } else { ("", l) }; format!("{id}{}", code.replace("crate ::", "crate::").replace("crate::", &to).replace(&format!("{to}__live::ME"), "crate::__live::ME")) }).collect()
 }
 const NARROW: [&str; 2] = ["!public imports", "!everything public"];
 /// With `build`, the app is built as well.
 /// `base` is the name of the folder for a copy of the source as it was built.
-pub fn generate(krate: &Path, base: &str, build: bool, verbose: bool) -> Res<Summary> {
-    let krate = io(krate.canonicalize(), krate)?;
+pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary> {
     let clock = std::cell::Cell::new(std::time::Instant::now());
     let step = |what: &str| { if verbose { eprintln!("[time] {what}: {:.2} s", clock.get().elapsed().as_secs_f64()); } clock.set(std::time::Instant::now()); };
-    let out = krate.join("target/rustlive");
-    let (base, app) = (out.join(base), out.join("app"));
+    let (base, app) = (ws.out.join(base), ws.out.join("app"));
     // Taken before the copy: what changes after this moment counts as an edit.
-    let stamps = { let src = krate.join("src"); let mut l = vec![]; files(&src, &mut l); l.iter().filter_map(|f| Some(format!("{}\t{}\n", f.strip_prefix(&src).ok()?.display(), crate::stamp_text(crate::stamp(f)?)))).collect::<String>() };
+    let stamps: Vec<String> = ws.units.iter().map(|u| { let src = ws.src(u); let mut l = vec![]; files(&src, &mut l); l.iter().filter_map(|f| Some(format!("{}\t{}\n", f.strip_prefix(&src).ok()?.display(), crate::stamp_text(crate::stamp(f)?)))).collect() }).collect();
     // 1. Ask rustc for types.
-    let (next, found) = look(&krate, &out)?;
+    let next = ws.look()?;
     step("asking rustc for types");
-    let _ = std::fs::remove_dir_all(base.join("src")); let _ = std::fs::remove_dir_all(app.join("src"));
-    mirror(&krate, &app)?;
-    copy(&next.join("src"), &base.join("src"))?; copy(&next.join("src"), &app.join("src"))?;
-    put(&base.join("stamps.txt"), &stamps)?;
-    put(&app.join("Cargo.toml"), &manifest(&krate)?)?;
+    ws.tree(&app)?;
     // Without a lock file of your own, both copies still have to agree.
-    if !krate.join("Cargo.lock").exists() { let _ = std::fs::copy(next.join("Cargo.lock"), app.join("Cargo.lock")); }
-    let lib = krate.join("src/lib.rs").exists();
-    step("copying");
-    let mut g = Gen::new(&base.join("src"), krate.join("src"), found)?;
-    g.alias = aliases(&next, &out);
-    g.verbose = verbose;
+    if !ws.root.join("Cargo.lock").exists() { let _ = std::fs::copy(next.join("Cargo.lock"), app.join("Cargo.lock")); }
+    let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
+    struct Part { g: Gen, /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, /** Something was rejected since we last wrote it. */ stale: bool }
+    let mut parts = vec![];
+    for (u, stamps) in ws.units.iter().zip(&stamps) {
+        let (from, base) = (next.join(&u.at).join("src"), base.join(&u.at));
+        crate::ws::follow(&from, &base.join("src"), |_| true)?;
+        put(&base.join("stamps.txt"), stamps)?;
+        let mut g = Gen::new(&base.join("src"), ws.src(u), read_dump(&ws.memory(u).join("dump"))?)?;
+        g.alias = aliases(ws, u, &next);
+        g.verbose = verbose;
+        // Files that get something added are written later.
+        let ours: HashSet<PathBuf> = g.src.keys().map(|f| from.join(f.strip_prefix(&g.root).unwrap())).collect();
+        crate::ws::follow(&from, &app.join(&u.at).join("src"), |f| !ours.contains(f))?;
+        let old = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default();
+        let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
+        parts.push(Part { g, bad, sum: None, stale: true });
+    }
     step("parsing and names");
     // 2 and 3. Write, check, drop what rustc rejects, repeat.
-    // What rustc rejected last time it will reject again: start from there.
-    let memory = out.join("rejected.txt");
-    let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
-    let old = std::fs::read_to_string(&memory).unwrap_or_default();
-    let mut bad: HashSet<String> = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
-    for round in 0..40 {
+    for round in 0..60 {
         let t = std::time::Instant::now();
-        g.report.borrow_mut().clear();
-        let sum = g.write(&app, &base, &bad)?;
+        for (u, p) in ws.units.iter().zip(&mut parts) { if p.stale { p.g.report.borrow_mut().clear(); p.sum = Some(p.g.write(ws, u, &app, &p.bad)?); p.stale = false; } }
         let wrote = t.elapsed();
         step("writing wrappers");
         let mut c = Command::new("cargo");
         // With an error, rustc stops before it compiles anything. So this costs no more
         // than a check, and the last round is the build.
-        c.args(["build", "--message-format=json"]).env("RUSTC_WORKSPACE_WRAPPER", keeper(&krate, &out, !build)?);
-        if !build { c.arg(if lib { "--lib" } else { "--bins" }); }
-        let r = c.current_dir(&app).env("CARGO_TARGET_DIR", out.join("target")).output().map_err(|e| e.to_string())?;
+        c.args(["build", "--message-format=json"]).env("RUSTC_WORKSPACE_WRAPPER", ws.keeper(!build)?);
+        if !build { c.arg(if ws.main().lib { "--lib" } else { "--bins" }); }
+        let r = c.current_dir(app.join(&ws.main().at)).env("CARGO_TARGET_DIR", ws.out.join("target")).output().map_err(|e| e.to_string())?;
         step("checking wrappers");
-        if r.status.success() { for (k, w) in g.report.borrow().iter() { eprintln!("not live: {k}: {w}"); } let mut l: Vec<&str> = bad.iter().map(|s| s.as_str()).collect(); l.sort(); put(&memory, &format!("{stamp}\n{}\n", l.join("\n")))?; return Ok(sum); }
-        let (n, mut first) = (bad.len(), String::new());
+        if r.status.success() {
+            let mut sum = Summary { fns: 0, entry: 0, types: 0, calls: 0, consts: 0, dropped: 0 };
+            for (u, p) in ws.units.iter().zip(&parts) {
+                for (k, w) in p.g.report.borrow().iter() { eprintln!("not live: {}{k}: {w}", match ws.title(u) { t if t.is_empty() => t, t => t + "::" }); }
+                let mut l: Vec<&str> = p.bad.iter().map(|s| s.as_str()).collect(); l.sort();
+                put(&ws.memory(u).join("rejected.txt"), &format!("{stamp}\n{}\n", l.join("\n")))?;
+                let s = p.sum.as_ref().unwrap();
+                sum.fns += s.fns; sum.entry += s.entry; sum.types += s.types; sum.calls += s.calls; sum.consts += s.consts; sum.dropped += s.dropped;
+            }
+            return Ok(sum);
+        }
+        // Errors in lines that are not ours, by crate.
+        let mut first: BTreeMap<usize, String> = BTreeMap::new();
+        let mut news = false;
         for l in String::from_utf8_lossy(&r.stdout).lines() {
             let Ok(j) = serde_json::from_str::<serde_json::Value>(l) else { continue };
             let m = &j["message"];
             if m["level"] != "error" { continue; }
+            let dir = Path::new(j["manifest_path"].as_str().unwrap_or("")).parent().and_then(|d| d.strip_prefix(&app).ok().map(|d| d.to_path_buf())).unwrap_or_default();
+            let k = ws.units.iter().position(|u| u.at == dir).unwrap_or(ws.units.len() - 1);
+            let bad = &mut parts[k].bad;
             let mut ids = HashSet::new();
             blame(m, &app, &mut ids);
             let text = m["rendered"].as_str().unwrap_or("");
-            if ids.is_empty() { if first.is_empty() && !text.contains("aborting due to") { first = text.into(); } continue; }
+            if ids.is_empty() { if !text.contains("aborting due to") { first.entry(k).or_insert_with(|| text.into()); } continue; }
             if verbose { for i in &ids { if !bad.contains(i) { eprintln!("dropped {i}\n  {}", text.lines().take(if std::env::var("LIVE_LOG").map_or(false, |v| v == "2") { 40 } else { 2 }).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join(" ")); } } }
+            let n = bad.len();
             // Other ways to write the call only help against these.
             if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().map(|i| format!("!{i}"))); }
             bad.extend(ids);
+            if bad.len() != n { parts[k].stale = true; news = true; }
         }
-        if verbose { eprintln!("round {round}: {} dropped so far (writing {:.1} s, rustc {:.1} s)", bad.len(), wrote.as_secs_f64(), (t.elapsed() - wrote).as_secs_f64()); }
-        // Making everything public can give errors of its own. Patches can do less without.
-        if bad.len() == n && lib { if let Some(x) = NARROW.iter().find(|x| !bad.contains(**x)) { if verbose { eprintln!("{x} does not work here: {first}"); } bad.insert(x.to_string()); continue; } }
-        if bad.len() == n { return Err(format!("generated code does not compile:\n{first}\n{}", if first.is_empty() { String::from_utf8_lossy(&r.stderr).into_owned() } else { String::new() })); }
+        if verbose { eprintln!("round {round}: {} dropped so far (writing {:.1} s, rustc {:.1} s)", parts.iter().map(|p| p.bad.len()).sum::<usize>(), wrote.as_secs_f64(), (t.elapsed() - wrote).as_secs_f64()); }
+        if news { continue; }
+        // Making everything public can give errors of its own, also in crates that use
+        // this one. Patches can do less without.
+        if let Some((k, text)) = first.iter().next() {
+            for i in (0..=*k).rev().filter(|i| ws.units[*i].lib) { if let Some(x) = NARROW.iter().find(|x| !parts[i].bad.contains(**x)) { if verbose { eprintln!("{x} does not work in {}: {text}", ws.units[i].name); } parts[i].bad.insert(x.to_string()); parts[i].stale = true; news = true; break; } }
+        }
+        if !news { return Err(format!("generated code does not compile:\n{}", first.into_values().next().unwrap_or_else(|| String::from_utf8_lossy(&r.stderr).into_owned()))); }
     }
-    Err("gave up after 40 rounds".into())
+    Err("gave up after 60 rounds".into())
 }
 /// `pub use sqlx_postgres::{self as postgres}` in crate `sqlx`: rustc prints the
 /// private name, we need the public one.
-fn aliases(app: &Path, out: &Path) -> HashMap<(String, String), String> {
+fn aliases(ws: &Ws, u: &Unit, app: &Path) -> HashMap<(String, String), String> {
     // Only the choice of dependencies changes this, and it takes a while.
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for f in ["Cargo.toml", "Cargo.lock"] { std::fs::read(app.join(f)).unwrap_or_default().hash(&mut h); }
-    let (memory, id) = (out.join("names.txt"), format!("{:x} {}", h.finish(), env!("CARGO_PKG_VERSION")));
+    let (memory, id) = (ws.out.join("names.txt"), format!("{:x} {}", crate::ws::hash(&(ws.units.iter().map(|u| ws.toml(u)).collect::<Vec<_>>(), std::fs::read(ws.root.join("Cargo.lock")).unwrap_or_default())), env!("CARGO_PKG_VERSION")));
+    let _ = u;
     if let Some(l) = std::fs::read_to_string(&memory).ok().and_then(|s| s.strip_prefix(&id).map(String::from)) { return l.lines().filter_map(|l| { let mut p = l.split(' '); Some(((p.next()?.into(), p.next()?.into()), p.next()?.into())) }).collect(); }
     let l = find_aliases(app);
     if !l.is_empty() { let _ = put(&memory, &format!("{id}\n{}", l.iter().map(|((a, b), c)| format!("{a} {b} {c}\n")).collect::<String>())); }
@@ -1657,14 +1498,12 @@ fn find_aliases(app: &Path) -> HashMap<(String, String), String> {
     }
     out
 }
-fn rustc_version() -> String { Command::new("rustc").arg("-V").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
-fn copy(a: &Path, b: &Path) -> Res<()> { io(std::fs::create_dir_all(b), b)?; for e in io(std::fs::read_dir(a), a)?.flatten() { let (p, q) = (e.path(), b.join(e.file_name())); if p.is_dir() { copy(&p, &q)?; } else { io(std::fs::copy(&p, &q), &p)?; } } Ok(()) }
 /// Which generated lines does this compiler message point at?
 fn blame(m: &serde_json::Value, app: &Path, out: &mut HashSet<String>) {
     fn at(s: &serde_json::Value, app: &Path, out: &mut HashSet<String>) {
         if let (Some(f), Some(n)) = (s["file_name"].as_str(), s["line_start"].as_u64()) {
             if f.contains("/patch/") && f.contains("_over_") { if let Some(id) = std::fs::read_to_string(f).unwrap_or_default().lines().next().and_then(|l| l.strip_prefix("//L:")) { out.insert(id.to_string()); } }
-            else if f.starts_with("src/") || f.contains("/target/rustlive/") { if let Some(l) = std::fs::read_to_string(app.join(f)).unwrap_or_default().lines().nth(n as usize - 1) { if let Some((id, _)) = l.strip_prefix("/*L:").and_then(|r| r.split_once("*/")) { out.insert(id.to_string()); } } }
+            else if !f.starts_with('/') || f.contains("/target/rustlive/") { if let Some(l) = std::fs::read_to_string(app.join(f)).unwrap_or_default().lines().nth(n as usize - 1) { if let Some((id, _)) = l.strip_prefix("/*L:").and_then(|r| r.split_once("*/")) { out.insert(id.to_string()); } } }
         }
         if s["expansion"].is_object() { at(&s["expansion"]["span"], app, out); }
     }

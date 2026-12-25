@@ -579,11 +579,11 @@ impl In {
                     FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
-            N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; str_of(&v).unwrap().to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
+            N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
             N::AssertEq(a, b, eq, m) => {
                 let (x, y) = (self.evd(a)?, self.evd(b)?);
                 if self.eq(&x, &y)? != *eq {
-                    let m = match m { Some(m) => { let v = self.ev(m)?; format!(": {}", str_of(&v).unwrap()) } None => String::new() };
+                    let m = match m { Some(m) => { let v = self.ev(m)?; format!(": {}", self.txt(&v)?) } None => String::new() };
                     return pn(format!("assertion `left {} right` failed{m}\n  left: {:?}\n right: {:?}", if *eq { "==" } else { "!=" }, Dbg(&x, &self.p), Dbg(&y, &self.p)));
                 }
                 V::Unit

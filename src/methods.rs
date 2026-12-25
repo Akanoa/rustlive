@@ -124,6 +124,8 @@ impl In {
         if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
+    /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
+    fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
     fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
     fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }
@@ -187,14 +189,14 @@ impl In {
         if let V::S(b) = r {
             match m {
                 M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.borrow_mut().push(c); return Ok(Some(V::Unit)); }
-                M::push_str | M::write_str => { let t = str_of(&self.d(a.remove(0))).unwrap(); b.borrow_mut().push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
+                M::push_str | M::write_str => { let t = self.txt(&self.d(a.remove(0)))?; b.borrow_mut().push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
                 M::pop => return Ok(Some(opt(b.borrow_mut().pop().map(V::Char)))),
                 M::clear => { b.borrow_mut().clear(); return Ok(Some(V::Unit)); }
                 M::len => return Ok(Some(us(b.borrow().len()))),
                 M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
                 M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
                 M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.borrow_mut().truncate(i as usize); return Ok(Some(V::Unit)); }
-                M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.borrow_mut().push(c), x => b.borrow_mut().push_str(&str_of(&x).unwrap()) } } return Ok(Some(V::Unit)); }
+                M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.borrow_mut().push(c), x => b.borrow_mut().push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
                 _ => {}
             }
         }
@@ -222,10 +224,10 @@ impl In {
             M::strip_prefix => match str_of(&a[0]) { Some(q) => opt(s.strip_prefix(&*q).map(sstr)), None => match s.chars().next() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[c.len_utf8()..])), _ => none() } },
             M::strip_suffix => match str_of(&a[0]) { Some(q) => opt(s.strip_suffix(&*q).map(sstr)), None => match s.chars().next_back() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[..s.len() - c.len_utf8()])), _ => none() } },
             M::split_once => opt(self.matches(&s, &a[0])?.first().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))), M::rsplit_once => opt(self.matches(&s, &a[0])?.last().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))),
-            M::replace => { let ms = self.matches(&s, &a[0])?; let q = str_of(&a[1]).unwrap(); let mut o = String::new(); let mut p = 0; for (x, y) in ms { o += &s[p..x]; o += &q; p = y; } o += &s[p..]; string(o) }
+            M::replace => { let ms = self.matches(&s, &a[0])?; let q = self.txt(&a[1])?; let mut o = String::new(); let mut p = 0; for (x, y) in ms { o += &s[p..x]; o += &q; p = y; } o += &s[p..]; string(o) }
             M::to_uppercase => string(s.to_uppercase()), M::to_lowercase => string(s.to_lowercase()), M::to_ascii_uppercase => string(s.to_ascii_uppercase()), M::to_ascii_lowercase => string(s.to_ascii_lowercase()),
             M::repeat => { let V::Int(n, _) = a[0] else { return un("repeat") }; string(s.repeat(n as usize)) }
-            M::eq_ignore_ascii_case => V::Bool(s.eq_ignore_ascii_case(&str_of(&a[0]).unwrap())),
+            M::eq_ignore_ascii_case => V::Bool(s.eq_ignore_ascii_case(&self.txt(&a[0])?)),
             M::get => { let V::Range(r) = &a[0] else { return un("get") }; opt(self.bounds(r, s.len()).ok().and_then(|(x, y)| s.get(x..y)).map(sstr)) }
             M::parse => {
                 let t = h.map(|h| if ty_name(h) == "Result" { generic(h, 0).map(ty_name).unwrap_or_default() } else { ty_name(h) }).unwrap_or_default();
@@ -275,7 +277,7 @@ impl In {
             }
             M::dedup => { v.v.borrow_mut().dedup_by(|x, y| cmp_v(x, y).is_eq()); V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
             M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }
-            M::join => { let sep = str_of(&a[0]).unwrap(); let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
+            M::join => { let sep = self.txt(&a[0])?; let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
             M::concat => { let xs = v.v.borrow(); if xs.iter().all(|x| str_of(x).is_some()) { string(xs.iter().filter_map(str_of).map(|s| s.to_string()).collect::<String>()) } else { arr(xs.iter().flat_map(|x| if let V::A(a) = x { a.v.borrow().clone() } else { vec![] }).collect()) } }
             M::windows => { let k = n(&a[0]); it(It::Own(v.v.borrow().windows(k).map(|w| arr(w.to_vec())).collect())) } M::chunks => { let k = n(&a[0]); it(It::Own(v.v.borrow().chunks(k).map(|w| arr(w.to_vec())).collect())) }
             M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }
@@ -317,7 +319,7 @@ impl In {
         Ok(Some(match m {
             M::is_some | M::is_ok => V::Bool(good), M::is_none | M::is_err => V::Bool(!good), M::is_some_and => V::Bool(good && self.test(&a[0], x)?),
             M::unwrap => if good { x } else if o { return pn("called `Option::unwrap()` on a `None` value") } else { return pn(format!("called `Result::unwrap()` on an `Err` value: {:?}", Dbg(&x, &self.p))) },
-            M::expect => if good { x } else { let s = str_of(&a[0]).unwrap(); return pn(if o { s.to_string() } else { format!("{s}: {:?}", Dbg(&x, &self.p)) }) },
+            M::expect => if good { x } else { let s = self.txt(&a[0])?; return pn(if o { s.to_string() } else { format!("{s}: {:?}", Dbg(&x, &self.p)) }) },
             M::unwrap_err | M::expect_err => if !good { x } else { return pn("called `Result::unwrap_err()` on an `Ok` value") },
             M::unwrap_or => if good { x } else { a.remove(0) }, M::unwrap_or_else => if good { x } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
             M::unwrap_or_default => if good { x } else { match h { Some(h) => self.default(h)?, None => return un("unwrap_or_default() with no known type") } },

@@ -414,7 +414,10 @@ impl Prog {
         let mut l: Vec<&str> = match at { Some(m) if fixed => vec![m], Some(m) => self.around(m).collect(), None => vec!["lib", "main"] };
         if at.is_none() { if let Some(i) = self.fnames.get(&rest) { return Some(*i); } }
         if fixed && at.is_some() && at != Some(module) { l.push(at.unwrap()); }
-        if let Some(i) = l.into_iter().find_map(see) { return Some(i); }
+        // `use std::fs;` says what `fs::copy` is, even if there is a `fs::copy` further up.
+        if !fixed && matches!(segs[k].as_str(), "std" | "core" | "alloc") { return None; }
+        let other = |m: &str| self.uses.get(m).and_then(|u| u.get(&segs[k])).map_or(false, |u| { let first = u.split("::").next().unwrap(); u.contains("::") && !matches!(first, "crate" | "self" | "super") && !self.mods.contains(first) && !self.mods.contains(&format!("{m}::{first}")) });
+        for m in l { if let Some(i) = see(m) { return Some(i); } if !fixed && other(m) { return None; } }
         let prev = segs.len().checked_sub(2).map(|i| segs[i].as_str()).filter(|p| !matches!(*p, "self" | "super" | "crate"));
         // Not found where Rust would look, maybe because of a macro or a glob: only if there is just one.
         let l: Vec<u32> = self.fsimple.get(last)?.iter().filter(|i| prev.map_or(true, |p| self.fns[**i as usize].module.split("::").any(|s| s == p))).copied().collect();
