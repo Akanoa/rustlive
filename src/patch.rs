@@ -26,7 +26,7 @@ enum Kind { /** Used here, defined elsewhere. */ Missing, Code, Data, /** Data t
 #[derive(Clone, Copy)]
 struct Sym { name: usize, at: u64, kind: Kind, /** The section it is in. */ sec: usize, /** Not known outside its file. */ local: bool }
 /// The symbols of an executable or an object file, and what refers to them.
-struct Elf { names: Vec<u8>, syms: Vec<Sym>, /** Where the file lists them. */ at: u64, titles: Vec<u8>, secs: Vec<u8>, /** Where the thread data of an executable starts, from the thread's own address. */ thread: u64 }
+struct Elf { names: Vec<u8>, syms: Vec<Sym>, /** Where the file lists them. */ at: u64, titles: Vec<u8>, /** Where the list of sections is. */ heads: u64, secs: Vec<u8>, /** Where the thread data of an executable starts, from the thread's own address. */ thread: u64 }
 fn upto(b: &[u8]) -> &[u8] { &b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())] }
 impl Elf {
     fn read(p: &mut Part) -> Res<Elf> {
@@ -40,7 +40,7 @@ impl Elf {
         let l = p.read(num(&h, 0x20, 8), num(&h, 0x38, 2) * 56)?;
         // The way every linker for x86-64 computes it.
         let thread = l.chunks_exact(56).find(|l| num(l, 0, 4) == 7).map_or(0, |l| { let (at, size, align) = (num(l, 16, 8), num(l, 40, 8), num(l, 48, 8).max(1)); 0u64.wrapping_sub(size).wrapping_sub(0u64.wrapping_sub(at).wrapping_sub(size) & (align - 1)) });
-        let mut e = Elf { names: vec![], syms: vec![], at: 0, titles: vec![], secs, thread };
+        let mut e = Elf { names: vec![], syms: vec![], at: 0, titles: vec![], heads: at, secs, thread };
         let i = num(&h, 0x3e, 2) as usize;
         e.titles = e.section(p, if i == 0xffff { e.sec(0, 0x28, 4) as usize } else { i })?;
         let tab = (0..e.count()).find(|i| e.sec(*i, 4, 4) == 2).ok_or(bad)?;
@@ -69,15 +69,15 @@ impl Elf {
     fn iter(&self) -> impl Iterator<Item = (&[u8], &Sym)> { self.syms.iter().filter(|s| s.name != 0).map(|s| (self.name(s), s)) }
 }
 /// An object file that becomes part of the patch.
-struct Obj { path: PathBuf, elf: Elf, /** By section: the symbols it refers to. */ uses: HashMap<usize, Vec<usize>> }
+struct Obj { path: PathBuf, elf: Elf, /** By section: the symbols it refers to, and whether they have to be close by. */ uses: HashMap<usize, Vec<(usize, bool)>> }
 /// Every object that handles panics has this, and shares it with the others.
 const PANIC: &[u8] = b"DW.ref.";
 impl Obj {
     fn read(path: PathBuf) -> Res<Obj> {
         let mut p = Part::open(&path, 0)?;
         let elf = Elf::read(&mut p)?;
-        let mut uses: HashMap<usize, Vec<usize>> = HashMap::new();
-        for i in 0..elf.count() { if elf.sec(i, 4, 4) == 4 { let l = elf.section(&mut p, i)?; uses.entry(elf.sec(i, 0x2c, 4) as usize).or_default().extend(l.chunks_exact(24).map(|r| num(r, 12, 4) as usize)); } }
+        let mut uses: HashMap<usize, Vec<(usize, bool)>> = HashMap::new();
+        for i in 0..elf.count() { if elf.sec(i, 4, 4) == 4 { let l = elf.section(&mut p, i)?; uses.entry(elf.sec(i, 0x2c, 4) as usize).or_default().extend(l.chunks_exact(24).map(|r| (num(r, 12, 4) as usize, num(r, 8, 4) == 2))); } }
         Ok(Obj { path, elf, uses })
     }
 }
@@ -119,49 +119,61 @@ fn own(o: &Path) -> Res<()> {
     for i in l { b[i..i + THREAD.len()].copy_from_slice(THREAD.as_bytes()); }
     io(std::fs::write(o, b), o)
 }
+/// Every library has these for itself.
+const OURS: [&[u8]; 5] = [b"_DYNAMIC", b"_GLOBAL_OFFSET_TABLE_", b"_TLS_MODULE_BASE_", b"rustlive_patch", THREAD.as_bytes()];
 /// Turns `obj` into a library for the app that runs `exe`, which has the symbol
 /// `__rustlive_anchor` at address `anchor`. What the app has is used, always: two
-/// copies of a counter or a setting would be a bug that nobody finds.
-pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -> Res<()> {
+/// copies of a counter or a setting would be a bug that nobody finds. The same goes
+/// for `before`: earlier patches, and where their `rustlive_patch` is.
+pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, before: &[(PathBuf, u64)], out: &Path) -> Res<()> {
     let elf = Elf::read(&mut Part::open(exe, 0)?)?;
-    let mut app: HashMap<&[u8], &Sym> = HashMap::with_capacity(elf.syms.len());
+    let mut app: HashMap<&[u8], (Sym, u64)> = HashMap::with_capacity(elf.syms.len());
+    let base = anchor.wrapping_sub(elf.iter().find(|s| s.0 == b"__rustlive_anchor" && s.1.kind != Kind::Missing).ok_or("the app has no symbol table")?.1.at);
     for (n, s) in elf.iter() {
         // Imported by the app, say from libc: the loader finds these for us too.
         let n = if s.kind == Kind::Missing { n.split(|c| *c == b'@').next().unwrap() } else { n };
-        let e = app.entry(n).or_insert(s); if e.kind == Kind::Missing { *e = s; }
+        let e = app.entry(n).or_insert((*s, base)); if e.0.kind == Kind::Missing { *e = (*s, base); }
     }
-    let has = |n: &[u8]| app.get(n).filter(|s| s.kind != Kind::Missing);
-    let base = anchor.wrapping_sub(has(b"__rustlive_anchor").ok_or("the app has no symbol table")?.at);
-    let (mut code, mut data, mut local, mut real) = (String::from(".text\n"), String::new(), String::new(), String::new());
+    let older = before.iter().map(|(f, at)| Ok((Elf::read(&mut Part::open(f, 0)?)?, *at))).collect::<Res<Vec<_>>>()?;
+    for (e, at) in &older {
+        let base = at.wrapping_sub(e.iter().find(|s| s.0 == b"rustlive_patch").ok_or("an earlier patch has no symbol table")?.1.at);
+        // Not its stand-ins for what the app has: those are in the app already.
+        for (n, s) in e.iter() { if s.kind != Kind::Missing && !OURS.contains(&n) && !n.starts_with(b".L") { app.entry(n).and_modify(|e| if e.0.kind == Kind::Missing { *e = (*s, base) }).or_insert((*s, base)); } }
+    }
+    let has = |n: &[u8]| app.get(n).map(|s| s.0).filter(|s| s.kind != Kind::Missing);
+    let (mut stubs, mut keep): (Vec<Vec<u8>>, std::collections::BTreeSet<Vec<u8>>) = Default::default();
     own(obj)?;
     let mut objs = vec![Obj::read(obj.into())?];
     let first = objs[0].elf.iter().find(|s| s.0 == b"rustlive_patch").ok_or("no code")?.1.sec;
     let (mut todo, mut seen) = (vec![(0, first)], HashSet::new());
-    let (mut want, mut asked, mut stand): (HashSet<Vec<u8>>, HashSet<Vec<u8>>, HashSet<Vec<u8>>) = Default::default();
+    let (mut want, mut asked, mut stand, mut copies): (HashSet<Vec<u8>>, HashSet<Vec<u8>>, HashSet<Vec<u8>>, HashSet<Vec<u8>>) = Default::default();
     // Members by where they are, and what the objects so far define for others.
     let (mut taken, mut defs): (HashMap<(PathBuf, u64), usize>, HashMap<Vec<u8>, (usize, usize)>) = Default::default();
     // How panics pass through a function is said in a place that nothing refers to.
-    let panics = |k: usize, o: &Obj, todo: &mut Vec<(usize, usize)>| for i in 0..o.elf.count() { if o.elf.title(i) == b".eh_frame" { for s in o.uses.get(&i).into_iter().flatten() { let s = &o.elf.syms[*s]; if !matches!(s.kind, Kind::Code | Kind::Missing) { todo.push((k, s.sec)); } } } };
+    let panics = |k: usize, o: &Obj, todo: &mut Vec<(usize, usize)>| for i in 0..o.elf.count() { if o.elf.title(i) == b".eh_frame" { for s in o.uses.get(&i).into_iter().flatten() { let s = &o.elf.syms[s.0]; if !matches!(s.kind, Kind::Code | Kind::Missing) { todo.push((k, s.sec)); } } } };
     panics(0, &objs[0], &mut todo);
     loop {
         while let Some((k, sec)) = todo.pop() {
             if !seen.insert((k, sec)) { continue; }
-            for s in objs[k].uses.get(&sec).into_iter().flatten() {
+            // Data that can change, which only its own file can reach: the next patch may
+            // need any of the functions that do.
+            let (e, o) = (&objs[k].elf, &objs[k]);
+            if k > 0 && e.sec(sec, 8, 8) & 1 != 0 && !e.fixed(sec) && !e.title(sec).starts_with(b".data.DW.ref") {
+                for (c, _) in o.uses.iter().filter(|(c, l)| e.sec(**c, 8, 8) & 4 != 0 && l.iter().any(|s| e.syms[s.0].sec == sec && e.syms[s.0].kind != Kind::Missing)) {
+                    for s in e.syms.iter().filter(|s| s.sec == *c && s.name != 0 && !s.local) { keep.insert(e.name(s).to_vec()); }
+                    todo.push((k, *c));
+                }
+            }
+            for (s, near) in objs[k].uses.get(&sec).into_iter().flatten() {
                 let s = &objs[k].elf.syms[*s];
                 if s.kind != Kind::Missing { todo.push((k, s.sec)); continue; }
                 let n = objs[k].elf.name(s);
                 if n.is_empty() || n == THREAD.as_bytes() { continue; }
                 if let Some(d) = defs.get(n) { todo.push(*d); continue; }
+                // The app is too far away for this. A constant can just as well be a copy.
+                if *near && app.get(n).map_or(false, |s| s.0.kind == Kind::Data) && copies.insert(n.to_vec()) { want.insert(n.to_vec()); }
                 if !asked.insert(n.to_vec()) { continue; }
-                use std::fmt::Write;
-                let Some(s) = app.get(n) else { want.insert(n.to_vec()); continue };
-                let (n, at) = (text(n), base.wrapping_add(s.at));
-                match s.kind {
-                    Kind::Missing => {}
-                    Kind::Code => { let _ = writeln!(code, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@function\n\"{n}\": movabsq ${at:#x}, %r11\njmpq *%r11"); }
-                    Kind::Data | Kind::State => { let _ = writeln!(data, ".globl \"{n}\"\n.hidden \"{n}\"\n.set \"{n}\", {at:#x}"); }
-                    Kind::Thread => { stand.insert(n.clone().into_bytes()); let _ = writeln!(local, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@object\n.size \"{n}\",8\n\"{n}\": .zero 8"); let _ = writeln!(real, ".quad {:#x}", elf.thread.wrapping_add(s.at)); }
-                }
+                match app.get(n) { None => { want.insert(n.to_vec()); } Some(s) => if s.0.kind != Kind::Missing { stubs.push(n.to_vec()); } }
             }
         }
         if want.is_empty() { break; }
@@ -181,15 +193,34 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
                 let o = out.with_extension(format!("{k}.o"));
                 io(std::fs::write(&o, &b), &o)?;
                 // A definition of something the app has becomes a mention of the app's.
-                { let e = Elf::read(&mut Part::open(&o, 0)?)?; for (i, s) in e.syms.iter().enumerate() { if s.name != 0 && !s.local && s.kind != Kind::Missing && !e.name(s).starts_with(PANIC) && has(e.name(s)).is_some() { let i = e.at as usize + i * 24; b[i + 5..i + 16].fill(0); } } }
+                { let e = Elf::read(&mut Part::open(&o, 0)?)?; for (i, s) in e.syms.iter().enumerate() { if s.name != 0 && !s.local && !matches!(s.kind, Kind::Missing | Kind::Data) && !e.name(s).starts_with(PANIC) && has(e.name(s)).is_some() { let i = e.at as usize + i * 24; b[i + 5..i + 16].fill(0); } }
+                    // Code that runs at the start of a program: if the app has it, it did.
+                    for x in 0..e.count() { if e.title(x).starts_with(b".init_array") && e.iter().any(|(n, s)| s.sec == x && has(n).is_some()) { for y in (0..e.count()).filter(|y| *y == x || e.sec(*y, 4, 4) == 4 && e.sec(*y, 0x2c, 4) as usize == x) { let i = e.heads as usize + y * 64; b[i + 4..i + 8].fill(0); } } }
+                }
                 io(std::fs::write(&o, b), &o)?;
                 own(&o)?;
                 let o = Obj::read(o)?;
-                for (n, s) in o.elf.iter() { if !s.local && s.kind != Kind::Missing { defs.entry(n.to_vec()).or_insert((k, s.sec)); } }
+                for (n, s) in o.elf.iter() { if !s.local && s.kind != Kind::Missing { defs.entry(n.to_vec()).or_insert((k, s.sec)); if asked.contains(n) { todo.push((k, s.sec)); } } }
                 panics(k, &o, &mut todo);
                 objs.push(o); taken.insert((lib, at), k); k
             } };
             if let Some(d) = defs.get(&n).filter(|d| d.0 == k) { todo.push(*d); }
+        }
+    }
+    use std::fmt::Write;
+    let (mut code, mut data, mut local, mut real) = (String::from(".text\n"), String::new(), String::new(), String::new());
+    for n in stubs {
+        // A copy of something that never changes, from a member that came later.
+        if defs.contains_key(&n) { continue; }
+        let (s, base) = app[&n[..]];
+        let (n, at) = (text(&n), base.wrapping_add(s.at));
+        match s.kind {
+            Kind::Missing => {}
+            Kind::Code => { let _ = writeln!(code, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@function\n\"{n}\": movabsq ${at:#x}, %r11\njmpq *%r11"); }
+            Kind::Data | Kind::State => { let _ = writeln!(data, ".globl \"{n}\"\n.hidden \"{n}\"\n.set \"{n}\", {at:#x}"); }
+            // Only that of the app itself is in a place that we can tell.
+            Kind::Thread if !elf.iter().any(|x| x.0 == n.as_bytes()) => return Err(format!("`{n}` belongs to a thread, and came with an earlier patch")),
+            Kind::Thread => { stand.insert(n.clone().into_bytes()); let _ = writeln!(local, ".globl \"{n}\"\n.hidden \"{n}\"\n.type \"{n}\",@object\n.size \"{n}\",8\n\"{n}\": .zero 8"); let _ = writeln!(real, ".quad {:#x}", elf.thread.wrapping_add(s.at)); }
         }
     }
     let size = real.lines().count() * 8;
@@ -203,9 +234,9 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
     run(Command::new("cc").arg("-c").arg(&s).arg("-o").arg(&o))?;
     // The linker that comes with Rust, where there is one.
     let own = Command::new("rustc").args(["--print", "target-libdir"]).output().map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).with_file_name("bin").join("gcc-ld")).ok().filter(|p| p.exists());
-    run(Command::new("cc").args(own.iter().flat_map(|p| [format!("-B{}", p.display()), "-fuse-ld=lld".into()])).args(["-shared", "-nostdlib", "-Wl,--gc-sections", "-Wl,--no-relax"]).arg(format!("-Wl,--version-script={}", v.display())).args(objs.iter().map(|o| &o.path)).arg(&o).arg("-o").arg(out))?;
+    run(Command::new("cc").args(own.iter().flat_map(|p| [format!("-B{}", p.display()), "-fuse-ld=lld".into()])).args(["-shared", "-nostdlib", "-Wl,--gc-sections", "-Wl,--no-relax"]).arg(format!("-Wl,--version-script={}", v.display())).args(keep.iter().map(|n| format!("-Wl,-u,{}", text(n)))).args(objs.iter().map(|o| &o.path)).arg(&o).arg("-o").arg(out))?;
     let e = Elf::read(&mut Part::open(out, 0)?)?;
     if (0..e.count()).any(|i| e.sec(i, 0x20, 8) > 0 && (e.title(i).starts_with(b".init_array") || e.title(i).starts_with(b".ctors"))) { return Err("it has code that runs at the start of a program".into()); }
-    if let Some((n, _)) = e.iter().find(|(n, s)| matches!(s.kind, Kind::State | Kind::Thread) && !stand.contains(*n) && !n.starts_with(PANIC) && !matches!(*n, b"_DYNAMIC" | b"_GLOBAL_OFFSET_TABLE_" | b"_TLS_MODULE_BASE_") && has(n).is_some()) { return Err(format!("`{}` would exist twice", text(n))); }
+    if let Some((n, _)) = e.iter().find(|(n, s)| matches!(s.kind, Kind::State | Kind::Thread) && !stand.contains(*n) && !n.starts_with(PANIC) && !OURS.contains(n) && !n.starts_with(b".L") && has(n).is_some()) { return Err(format!("`{}` would exist twice", text(n))); }
     Ok(())
 }

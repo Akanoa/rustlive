@@ -1,0 +1,21 @@
+#!/bin/bash
+# Edits a running program, again and again, and looks at what it prints.
+shopt -u patsub_replacement 2>/dev/null
+cd "$(dirname "$0")"; F=src/lib.rs; O=$(cat $F); export RUSTFLAGS=
+set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/err.txt & P=$!
+trap 'printf "%s\n" "$O" > $F; kill -9 -- -$P 2>/dev/null' EXIT
+bad=0
+# sees PATTERN: waits until the program prints it
+sees() { local t=$(date +%s%N); for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( ($(date +%s%N)-t)/1000000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
+edit() { printf '%s\n' "${O/'format!("start {}", secret(&Known { a: n }))'/$2}" > $F; printf '%-44s' "$1"; sees "$3" || bad=1; }
+printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1
+edit "only the text"                          'format!("one {n}")'                                                      '^one 7'
+edit "a call that nobody made before"         'format!("add {}", counter::add())'                                       '^add 1[1-9][0-9]'
+edit "another one, that sees the same number" 'format!("look {}", counter::look())'                                     '^look 1[1-9][0-9]'
+edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                '^here 5[1-9][0-9]'
+edit "and another one"                        'format!("mine {}", counter::here::look())'                               '^mine 5[1-9][0-9]'
+edit "what the interpreter cannot do"         'format!("wide {}", (1u128 << 100) + secret(&Known { a: n }) as u128)'     '^wide 1267650600228229401496703205390'
+edit "something new for a thread"             'std::thread::spawn(move || format!("spawned {n}")).join().unwrap()'       '^spawned 7'
+[ "$(grep -c "building the new version" target/err.txt)" = 0 ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }
+printf '%s\n' "${O/'pub a: u32 }'/'pub a: u32, pub b: u8 }'}" | sed 's/start {}", secret(&Known { a: n })/size {}", std::mem::size_of::<Known>()/' > $F; printf '%-44s' "a type that compiled code knows"; sees "^size 8" || bad=1
+exit $bad

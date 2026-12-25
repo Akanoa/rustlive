@@ -7,3 +7,5 @@ $R test calc/src/main.rs
 # Everything that went wrong once: compiled by rustlive, then interpreted.
 rm -f tricky/target/rustlive/rejected.txt
 for m in "" all; do LIVE=$m; [ -z "$m" ] && unset LIVE || export LIVE; timeout 600 $R hybrid tricky test -- --nocapture > /tmp/tricky.r 2>&1; a=$(grep -c "^test .* ok$\|^ok$" /tmp/tricky.r); echo "tricky${m:+, interpreted}: $(grep -m1 "^test result" /tmp/tricky.r || tail -5 /tmp/tricky.r)"; grep -q "^hello a b$" /tmp/tricky.r || echo "tricky: what it prints got lost"; done
+# Edits a program while it runs.
+live/run.sh > /tmp/live.r 2>&1 && echo "live: ok" || { echo "live: DIFFERENT"; cat /tmp/live.r; }

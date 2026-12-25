@@ -24,6 +24,17 @@ pub mod inner {
     pub fn pick(n: i32) -> String { format!("inner, {}", crate::pick(n + 1)) }
 }
 
+/// `into` gives what the receiver wants, and nothing here says what `l` holds.
+pub fn turned(s: &str) -> (Vec<String>, std::path::PathBuf, std::ffi::OsString) {
+    let mut l = Vec::new();
+    let s = s.to_string();
+    l.push(s.clone().into());
+    let p: std::path::PathBuf = s.clone().into();
+    let o: std::ffi::OsString = s.into();
+    (l, p, o)
+}
+pub fn has(l: &[String], s: &str) -> bool { l.iter().any(|x| x == s) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,4 +43,5 @@ mod tests {
     #[test] fn variants_of_the_right_enum() { assert_eq!((kind_of("# x"), kind_of("low"), kind_of("x")), (Kind::Comment, Kind::Low, Kind::Word)); }
     #[test] fn borrowed_results() { assert_eq!((text(&parse("#hi")), text(&parse("word"))), ("hi", "word")); }
     #[test] fn paths_from_the_top() { assert_eq!(inner::pick(1), "inner, outer 2"); }
+    #[test] fn into_what_is_wanted() { let (l, p, o) = turned("a"); assert!(has(&l, "a")); assert_eq!((l[0].as_str(), p.to_str(), o.to_str()), ("a", Some("a"), Some("a"))); }
 }

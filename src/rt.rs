@@ -569,7 +569,7 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     let (ask, answer) = (dir.join("ask"), dir.join("answer"));
     let _ = std::fs::remove_file(&answer);
     let new = dir.join("ask.new");
-    if std::fs::write(&new, format!("{n} {} {}\n{}", &raw const __rustlive_anchor as usize, if what.is_empty() { "maybe" } else { "now" }, whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
+    if std::fs::write(&new, format!("{} {}{}\n{}", &raw const __rustlive_anchor as usize, if what.is_empty() { "maybe" } else { "now" }, PATCHES.lock().unwrap().iter().map(|f| format!(" {}", *f as usize)).collect::<String>(), whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
     let r = loop {
         if let Ok(s) = std::fs::read_to_string(&answer) { break s; }
         if t.elapsed().as_secs() > 120 { return false; }
