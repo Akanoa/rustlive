@@ -24,8 +24,10 @@ impl In {
             V::Ext(ref x) if x.opens() && x.vt.key.is_empty() => { let v = self.d(v); return self.to_it(v, mutp); }
             V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.name(), "next").is_some() => It::Dyn(v),
             V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.name(), "into_iter").is_some() => { let f = self.p.method(x.vt.name(), "into_iter").unwrap(); let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); }
+            // `&*x`, where `x` has a `Deref` of its own.
+            V::Ext(ref x) if !x.vt.key.is_empty() && x.open().is_some_and(|o| matches!(&o, V::D(d) if self.deref_fn(d.tid).is_some())) => { let Some(V::D(d)) = x.open() else { unreachable!() }; let g = if mutp { self.deref_mut_fn(d.tid) } else { None }.or(self.deref_fn(d.tid)).unwrap(); let t = self.call(g, vec![v.clone()])?; return self.to_it(t, mutp); }
             V::Ext(_) => { let h = self.host.clone(); match h.method(self, &v, "into_iter", &mut vec![], None) { Some(r) => { let r = r?; if let V::Ext(_) = &r { It::Dyn(r) } else { return self.to_it(r, mutp); } } None => It::Dyn(v) } }
-            V::D(ref d) => { let n = self.p.types[d.tid as usize].key.clone(); if self.p.method(&n, "next").is_none() { if let Some(f) = self.p.method(&n, "into_iter") { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } } It::Dyn(v) }
+            V::D(ref d) => { let n = self.p.types[d.tid as usize].key.clone(); if self.p.method(&n, "next").is_none() { if let Some(f) = self.p.method(&n, "into_iter") { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } if let Some(f) = self.deref_fn(d.tid) { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } } It::Dyn(v) }
             _ => return un("iterating this value"),
         })
     }

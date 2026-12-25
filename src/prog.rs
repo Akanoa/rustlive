@@ -132,6 +132,8 @@ pub fn outline(src: &std::path::Path) -> String {
 #[derive(Default)]
 pub struct Prog {
     pub types: Vec<Ty>,
+    /// Some type here has a `DerefMut` of its own.
+    pub guards: bool,
     pub tnames: HashMap<String, u32>,
     pub fns: Vec<FnE>,
     pub fnames: HashMap<String, u32>,
@@ -710,6 +712,7 @@ impl Prog {
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
         if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } }
+        self.guards = self.types.iter().any(|t| t.traits.iter().any(|t| t == "DerefMut"));
         self.ways = self.types.iter().map(|t| {
             if t.src.is_none() && !t.kin { return 0; }
             let has = |n: &str| t.traits.iter().any(|t| t == n);

@@ -2,6 +2,10 @@
 fn leave(v: V) -> V { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } v }
 /// What is in it, moved out. It has to look unchanged until that is done.
 fn lift(d: &Data) -> Vec<V> { let l = d.f.borrow().clone(); l.into_iter().map(leave).collect() }
+/// Methods of the standard library that take `&mut self`, for what a type can point to.
+fn changes(name: &str) -> bool {
+    name.ends_with("_mut") || name.starts_with("sort") || name.starts_with("get_or_insert") || name.starts_with("make_ascii") || matches!(name, "push" | "push_str" | "push_back" | "push_front" | "pop" | "pop_back" | "pop_front" | "clear" | "insert" | "insert_str" | "remove" | "truncate" | "swap_remove" | "swap" | "extend" | "extend_from_slice" | "extend_from_within" | "append" | "dedup" | "dedup_by" | "dedup_by_key" | "reverse" | "drain" | "retain" | "resize" | "resize_with" | "reserve" | "shrink_to_fit" | "fill" | "fill_with" | "split_off" | "splice" | "entry" | "remove_entry" | "take" | "replace" | "copy_from_slice" | "clone_from_slice" | "rotate_left" | "rotate_right" | "next" | "next_back" | "write_str" | "write_fmt" | "write_all" | "write" | "flush" | "read_line" | "read_to_end" | "read_to_string")
+}
 impl In {
     fn method(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
         let r = self.method_in(r, m, name, an, h, cache)?;
@@ -26,7 +30,11 @@ impl In {
             }
         }
         if let V::D(d) = &r0 { if let Some(f) = self.deref_fn(d.tid) { let own = match m { M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp => true, M::to_string => self.p.fnames.contains_key(&format!("{}::fmt@Display", self.p.types[d.tid as usize].key)) || matches!(&me, V::Ext(x) if x.vt.display.is_some()), _ => false }; if !own {
-            let t = self.call(f, vec![me.clone()])?;
+            // What changes it goes through `DerefMut`. What `deref` gives is only to look at.
+            let shared = matches!(&me, V::Ext(x) if x.shared);
+            let g = if shared { None } else { self.deref_mut_fn(d.tid) };
+            let mut t = self.call(match g { Some(g) if changes(name) => g, _ => f }, vec![me.clone()])?;
+            if let (Some(g), false) = (g, changes(name)) { let n = self.type_name(&t); if self.p.method(&n, name).map_or(false, |i| matches!(self.p.fns[i as usize].sig.inputs.first(), Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_some())) { t = self.call(g, vec![me.clone()])?; } }
             if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, h, &Cell::new((u32::MAX, 0))); }
         } } }
         // `Vec` fast paths, no argument vector.
@@ -133,7 +141,8 @@ impl In {
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
     fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
-    fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
+    pub fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
+    pub fn deref_mut_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "DerefMut") { self.p.method(&t.key, "deref_mut") } else { None } }
     fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }
 
     fn int(&mut self, x: i64, t: T, m: M, a: &[V]) -> R<Option<V>> {
