@@ -1,0 +1,11 @@
+# A program and nothing else: no library, and its source is not in `src`.
+[package]
+name = "solo-tool"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "solo"
+path = "crates/core/main.rs"
+
+[workspace]

@@ -25,7 +25,7 @@ all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
 $R hybrid many test > $T/many.r 2>&1; result many $T/many.r
 export LIVE_SKIP=app::same,app::code; all $R hybrid many test > $T/many.i 2>&1; result "many, interpreted" $T/many.i; unset LIVE_SKIP
 # Edits programs while they run.
-for d in live many; do $d/run.sh > $T/$d.l 2>&1 && echo "$d, edited: ok" || { wrong "$d, edited"; tail -60 $T/$d.l; tail -40 $d/target/err.txt; }; done
+for d in live many solo; do $d/run.sh > $T/$d.l 2>&1 && echo "$d, edited: ok" || { wrong "$d, edited"; tail -60 $T/$d.l; tail -40 $d/target/err.txt; }; done
 rm -rf $T
 [ $bad = 0 ] && echo "all is well" || echo "something is wrong"
 exit $bad

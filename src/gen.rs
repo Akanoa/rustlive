@@ -482,11 +482,11 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
 }
 
 impl Gen {
-    fn new(root: &Path, root_src: PathBuf, (calls, consts, futs, clos): (Vec<Call>, Vec<Konst>, Vec<Named>, Closures)) -> Res<Gen> {
+    fn new(root: &Path, root_src: PathBuf, u: &Unit, (calls, consts, futs, clos): (Vec<Call>, Vec<Konst>, Vec<Named>, Closures)) -> Res<Gen> {
         let mut p = Prog::new();
         let mut l = vec![]; files(root, &mut l);
         // With a library, main.rs is a separate crate that just uses it.
-        if root.join("lib.rs").exists() { l.retain(|f| *f != root.join("main.rs") && !f.starts_with(root.join("bin"))); }
+        if u.lib { l.retain(|f| (*f != root.join("main.rs") || u.alone.is_some()) && !f.starts_with(root.join("bin"))); }
         for f in &l { if let Some(t) = parse(f)? { p.scan(&module(root, f), &t); } }
         l.retain(|f| !p.is_dead(&module(root, f)));
         let mut src = HashMap::new();
@@ -507,19 +507,20 @@ impl Gen {
             let g: HashSet<String> = x.sig.generics.params.iter().chain(x.imp.iter().flat_map(|i| i.2.params.iter())).filter_map(|g| if let GenericParam::Type(t) = g { Some(t.ident.to_string()) } else { None }).collect();
             if !g.is_empty() { scopes.entry((*x.file).clone()).or_default().push((x.sig.fn_token.span.start().line, x.body.brace_token.span.close().end().line, g)); }
         }
-        let (lib, mut wide) = (root.join("lib.rs").exists(), BTreeMap::new());
-        for (file, text) in &src { let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(&items, *file == root.join("lib.rs"), all, uses, &mut l); ways.push(l); } wide.insert(file.clone(), ways); }
+        let (lib, mut wide) = (u.lib, BTreeMap::new());
+        for (file, text) in &src { let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(&items, *file == root.join(&u.top), all, uses, &mut l); ways.push(l); } wide.insert(file.clone(), ways); }
         Ok(Gen { p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
+    /// Where a file of the crate is, which rustc calls `src/a.rs`.
+    fn file(&self, f: &str) -> PathBuf { self.root.join(f.strip_prefix("src/").unwrap_or(f)) }
     fn generics(&self, file: &str, line: usize) -> HashSet<String> {
-        self.scopes.get(&self.root.parent().unwrap().join(file)).into_iter().flatten().filter(|s| s.0 <= line && line <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
+        self.scopes.get(&self.file(file)).into_iter().flatten().filter(|s| s.0 <= line && line <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
     }
     /// Wrappers for every distinct call into other crates.
     fn shims(&self, out: &mut Vec<Line>) -> (usize, usize) {
         let mut seen = BTreeSet::new();
         self.places.borrow_mut().clear();
-        let top = self.root.parent().unwrap();
-        let lines: HashMap<&str, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((f.strip_prefix(top).ok()?.to_str()?, t.lines().collect()))).collect();
+        let lines: HashMap<String, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((format!("src/{}", f.strip_prefix(&self.root).ok()?.to_str()?), t.lines().collect()))).collect();
         let (mut nc, mut nk) = (0, 0);
         // Constructors that give different types: `Arena::new()`.
         let two_plain = |p: &str| { let mut p = p.to_string(); while let Some(i) = p.find("::<") { let Some(e) = close(&p, i + 2) else { break }; p.replace_range(i..e, ""); } let mut s = p.rsplit("::"); let (a, b) = (s.next().unwrap_or("").to_string(), s.next().unwrap_or("").to_string()); format!("{b}::{a}") };
@@ -545,7 +546,7 @@ impl Gen {
             let ours = |p: &str| matches!(p, "Vec::new" | "String::new" | "HashMap::new" | "BTreeMap::new" | "HashSet::new" | "BTreeSet::new" | "VecDeque::new");
             let default = fname == "unwrap_or_default" || fname == "or_default";
             if default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1) {
-                let file = top.join(&c.file);
+                let file = self.file(&c.file);
                 let l = self.p.fns.iter().filter(|f| *f.file == file).find_map(|f| crate::lower::site_name(&f.key, &crate::lower::sites(&f.body), (c.line, c.col - 1))).and_then(|name| {
                     let t = syn::parse_str::<Type>(&clean(&c.ret, &n, false)?).ok()?;
                     // `or_default` gives a `&mut` to the new value.
@@ -568,7 +569,7 @@ impl Gen {
                     if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
                 }
             }
-            if let Some(l) = self.shim(c, &n, &id, method) { self.places.borrow_mut().push((top.join(&c.file), c.line, l.id.clone())); if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
+            if let Some(l) = self.shim(c, &n, &id, method) { self.places.borrow_mut().push((self.file(&c.file), c.line, l.id.clone())); if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
         }
         for f in &self.futs {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
@@ -585,7 +586,7 @@ impl Gen {
             let made = k.path.rsplit_once("::").map_or(false, |x| ["", "lib::", "main::"].iter().all(|r| { let n = format!("{r}{}", x.0); !self.p.mods.contains(&n) && self.p.tnames.get(&n).map_or(true, |i| self.p.types[*i as usize].src.is_none()) }));
             let ours = self.is_app(&k.path) && !made;
             // `Self::Red` means something else in every `impl`.
-            let id = match id.strip_prefix("Self::") { Some(n) => { let file = top.join(&k.file); let Some(i) = self.p.fns.iter().find(|f| *f.file == file && f.sig.fn_token.span.start().line <= k.line && k.line <= f.body.brace_token.span.close().end().line).and_then(|f| f.imp.as_ref()) else { continue }; format!("{}::{n}", ty_name(&i.0)) } _ => id };
+            let id = match id.strip_prefix("Self::") { Some(n) => { let file = self.file(&k.file); let Some(i) = self.p.fns.iter().find(|f| *f.file == file && f.sig.fn_token.span.start().line <= k.line && k.line <= f.body.brace_token.span.close().end().line).and_then(|f| f.imp.as_ref()) else { continue }; format!("{}::{n}", ty_name(&i.0)) } _ => id };
             if id.rsplit("::").next() != Some(last_seg(&k.path)) || ours { continue; }
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let (Some(t), Some(p)) = (clean(&k.ty, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()), clean(&k.path, &n, true)) else { continue };
@@ -597,7 +598,7 @@ impl Gen {
     }
     /// What code at this place means by `id`: see `Prog::outside`.
     fn outside(&self, file: &str, line: usize, id: &str) -> String {
-        let file = self.root.parent().unwrap().join(file);
+        let file = self.file(file);
         let scope = self.p.fns.iter().filter(|f| *f.file == file && f.sig.fn_token.span.start().line <= line && line <= f.body.brace_token.span.close().end().line).last().map_or_else(|| module(&self.root, &file), |f| f.scope.clone());
         self.p.outside(&scope, &id.split("::").map(String::from).collect::<Vec<_>>())
     }
@@ -1139,7 +1140,7 @@ impl Gen {
     }
 
     fn write(&mut self, ws: &Ws, u: &Unit, app: &Path, bad: &HashSet<String>) -> Res<Summary> {
-        let app = &app.join(&u.at);
+        let app = &u.code_in(app);
         // What is left over from an earlier time would count as part of the app.
         let mut wrote: HashSet<PathBuf> = HashSet::new();
         let mut put = |p: &Path, s: &str| { wrote.insert(p.into()); put(p, s) };
@@ -1173,7 +1174,7 @@ impl Gen {
             if self.verbose && (!self.plain(f) || self.entry(f).filter(ok).is_none()) { self.report.borrow_mut().insert(f.key.clone(), self.why(f, bad)); }
             if !self.plain(f) { continue; }
             if let Some(l) = self.native(f).and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
-            if let Some(l) = self.entry(f).filter(ok) { sum.entry += 1; let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((f.body.brace_token.span.open().byte_range().end, format!("\n{}", mark(&l)))); }
+            if let Some(l) = self.entry(f).filter(ok) { sum.entry += 1; let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((after_inner(&self.src[&*f.file], f.body.brace_token.span.open().byte_range().end), format!("\n{}", mark(&l)))); }
         }
         let way = NARROW.iter().filter(|n| bad.contains(**n)).count();
         for (file, l) in &self.wide { edits.entry(file.clone()).or_default().extend(l[way].iter().cloned()); }
@@ -1197,13 +1198,13 @@ impl Gen {
                 let (ty, f) = (self.share(&m, ty, bad, &mut help), self.share(&m, f, bad, &mut help));
                 let ty = help.into_values().collect::<String>() + &ty;
                 // In a file of its own, so that its lines stay where they are when yours move.
-                let p = app.join("src/__live").join(format!("in_{}.rs", m.replace("::", "_")));
+                let p = app.join("__live").join(format!("in_{}.rs", m.replace("::", "_")));
                 put(&p, &format!("use super::*;\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{ty}pub(crate) fn register(r: &mut Reg) {{\n{f}}}\n"))?;
                 let _ = write!(s, "\n#[allow(warnings, clippy::all)]\n#[path = {p:?}]\npub(crate) mod __live_here;\n"); }
-            if matches!(m.as_str(), "lib" | "main") { s += "\n// Public, or a patch could not share it with the app.\n#[allow(warnings, clippy::all)]\n#[doc(hidden)]\npub mod __live;\n"; }
+            if matches!(m.as_str(), "lib" | "main") { s += "\n// Public, or a patch could not share it with the app.\n#[allow(warnings, clippy::all)]\n#[doc(hidden)]\npub mod __live;\n"; if u.alone.is_some() { s += "#[doc(hidden)]\npub fn __live_main() -> impl ::std::process::Termination { main() }\n"; } }
             // This copy is full of generated code; warnings about it help nobody.
             if matches!(m.as_str(), "lib" | "main") && !s.starts_with("#!/") { s.insert_str(0, "#![allow(warnings)] "); }
-            put(&app.join("src").join(file.strip_prefix(&self.root).unwrap()), &s)?;
+            put(&app.join(file.strip_prefix(&self.root).unwrap()), &s)?;
         }
         let mut extra = String::new();
         let uses = |s: &str| self.src.values().any(|t| t.contains(s));
@@ -1214,7 +1215,7 @@ impl Gen {
         if has("sqlx") && toml.contains("postgres") && (uses("query!") || uses("query_as!") || uses("query_scalar!")) {
             let mut a = include_str!("../adapters/sqlx_postgres.rs").to_string();
             for (dep, tag) in [("uuid", "//uuid "), ("chrono", "//chrono "), ("serde_json", "//json ")] { let on = has(dep) && (dep != "serde_json" || toml.contains("\"json\"") && toml.contains("sqlx/json")); if on { a = a.replace(tag, ""); } }
-            put(&app.join("src/__live/sqlx_postgres.rs"), &a)?;
+            put(&app.join("__live/sqlx_postgres.rs"), &a)?;
             extra += "mod sqlx_postgres;\n"; reg += "sqlx_postgres::register(r);\n";
         }
         let multi = has("tokio") && (toml.contains("rt-multi-thread") || toml.contains("\"full\""));
@@ -1224,16 +1225,29 @@ impl Gen {
         for (k, mut l) in parts.into_iter().enumerate() {
             l.sort();
             let l = self.share("", &l.concat(), bad, &mut help);
-            put(&app.join(format!("src/__live/calls_{k}.rs")), &format!("use super::*;\npub(super) fn register(r: &mut Reg) {{\n{l}}}\n"))?;
+            put(&app.join(format!("__live/calls_{k}.rs")), &format!("use super::*;\npub(super) fn register(r: &mut Reg) {{\n{l}}}\n"))?;
             let _ = write!(extra, "mod calls_{k};\n"); let _ = write!(reg, "calls_{k}::register(r);\n");
         }
         let mut parts = vec![String::new(); small(help.len())];
         for (n, l) in help { let k = place(&n, parts.len()); parts[k] += &l.replacen("*/ fn ", "*/ pub(super) fn ", 1); }
-        for (k, l) in parts.into_iter().enumerate() { put(&app.join(format!("src/__live/help_{k}.rs")), &format!("use super::*;\n{l}"))?; let _ = write!(extra, "mod help_{k};\nuse help_{k}::*;\n"); }
-        put(&app.join("src/__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(&ME, rt::Setup {{ name: {:?}, at: {:?}, src: {:?}, base: {:?}, kin: &{:?}, register, stay: {stay} }})); rt::live(&ME, k) }}\npub static ME: rt::Me = rt::Me::new({:?});\n", ws.title(u), u.at, self.root_src, ws.out.join("base"), u.kin, u.name))?;
-        let mut l = vec![]; files(&app.join("src/__live"), &mut l);
+        for (k, l) in parts.into_iter().enumerate() { put(&app.join(format!("__live/help_{k}.rs")), &format!("use super::*;\n{l}"))?; let _ = write!(extra, "mod help_{k};\nuse help_{k}::*;\n"); }
+        put(&app.join("__live/mod.rs"), &format!("//! Generated by rustlive. Do not edit.\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{extra}fn register(r: &mut Reg) {{\n{reg}}}\n#[inline]\npub fn on(k: &'static str) -> bool {{ static S: ::std::sync::Once = ::std::sync::Once::new(); S.call_once(|| rt::init(&ME, rt::Setup {{ name: {:?}, at: {:?}, src: {:?}, base: {:?}, kin: &{:?}, register, stay: {stay} }})); rt::live(&ME, k) }}\npub static ME: rt::Me = rt::Me::new({:?});\n", ws.title(u), u.at, self.root_src, ws.out.join("base"), u.kin, u.name))?;
+        let mut l = vec![]; files(&app.join("__live"), &mut l);
         for f in l { if !wrote.contains(&f) { let _ = std::fs::remove_file(f); } }
         Ok(sum)
+    }
+}
+/// The first place in a function where code may stand: `#![allow(..)]` and `//!` come first.
+fn after_inner(s: &str, from: usize) -> usize {
+    let (mut at, mut i) = (from, from);
+    loop {
+        i += s[i..].len() - s[i..].trim_start().len();
+        let r = &s[i..];
+        let (n, inner) = if r.starts_with("//") { (r.find('\n').unwrap_or(r.len()), r.starts_with("//!")) }
+            else if r.starts_with("/*") { (r.find("*/").map_or(r.len(), |n| n + 2), r.starts_with("/*!")) }
+            else if r.starts_with("#![") { let (mut deep, mut text, mut n) = (0, false, r.len()); let mut b = r.bytes().enumerate(); while let Some((k, c)) = b.next() { match c { b'\\' if text => { b.next(); } b'"' => text = !text, b'[' if !text => deep += 1, b']' if !text => { deep -= 1; if deep == 0 { n = k + 1; break; } } _ => {} } } (n, true) }
+            else { return at };
+        i += n; if inner { at = i; }
     }
 }
 /// Type parameters replaced by what they stand for.
@@ -1287,11 +1301,11 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
     let step = |what: &str| if verbose { eprintln!("[time] {what}: at {:.2} s", t.elapsed().as_secs_f64()) };
     let (out, exe) = (&ws.out, &app.exe);
     let dir = out.join("patch");
-    let next = ws.look()?.join(&u.at);
+    let next = ws.look()?;
     let found = read_dump(&ws.memory(u).join("dump"))?;
     step("types");
-    let mut g = Gen::new(&next.join("src"), ws.src(u), found)?;
-    g.alias = aliases(ws, u, &next);
+    let mut g = Gen::new(&u.code_in(&next), ws.src(u), u, found)?;
+    g.alias = aliases(ws, u, &next.join(&u.at));
     g.kin = g.p.abroad(&outlines(u, &app.base.join("kin")));
     let base = &app.base.join(&u.at).join("src");
     // Building it again replaces the libraries. What fits those does not fit the app.
@@ -1372,7 +1386,7 @@ pub fn warm(ws: &Ws, exe: &Path) { if crate::patch::HERE { if let Ok(k) = Kept::
 pub struct Running { exe: PathBuf, /** The source as it was built. */ base: PathBuf, /** The wrappers that each crate has. */ have: HashMap<String, HashSet<String>>, /** What we compile against. */ libs: Vec<(PathBuf, Option<crate::Stamp>)> }
 impl Running {
     pub fn new(ws: &Ws, base: &str, exe: &Path) -> Running {
-        let have = ws.units.iter().map(|u| { let (mut have, mut l) = (HashSet::new(), vec![]); files(&ws.out.join("app").join(&u.at).join("src/__live"), &mut l); for f in l { ids(&f, &mut have); } (u.name.clone(), have) }).collect();
+        let have = ws.units.iter().map(|u| { let (mut have, mut l) = (HashSet::new(), vec![]); files(&u.code_in(&ws.out.join("app")).join("__live"), &mut l); for f in l { ids(&f, &mut have); } (u.name.clone(), have) }).collect();
         // Only the app's own libraries can change under us.
         let libs = ws.units.iter().filter_map(|u| Kept::read(ws, u, exe).ok()).flat_map(|k| k.args).filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&ws.out) && p.is_file()).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
         Running { exe: exe.into(), base: ws.out.join(base), have, libs }
@@ -1467,17 +1481,17 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     struct Part { g: Gen, /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, /** Something was rejected since we last wrote it. */ stale: bool }
     let (mut parts, kin) = (vec![], base.join("kin"));
     for (u, stamps) in ws.units.iter().zip(&stamps) {
-        let (from, base) = (next.join(&u.at).join("src"), base.join(&u.at));
+        let (from, base) = (u.code_in(&next), base.join(&u.at));
         crate::ws::follow(&from, &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
         if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src")))?; }
-        let mut g = Gen::new(&base.join("src"), ws.src(u), read_dump(&ws.memory(u).join("dump"))?)?;
+        let mut g = Gen::new(&base.join("src"), ws.src(u), u, read_dump(&ws.memory(u).join("dump"))?)?;
         g.alias = aliases(ws, u, &next);
         g.kin = g.p.abroad(&outlines(u, &kin));
         g.verbose = verbose;
         // Files that get something added are written later.
         let ours: HashSet<PathBuf> = g.src.keys().map(|f| from.join(f.strip_prefix(&g.root).unwrap())).collect();
-        crate::ws::follow(&from, &app.join(&u.at).join("src"), |f| !ours.contains(f))?;
+        crate::ws::follow(&from, &u.code_in(&app), |f| !ours.contains(f))?;
         let old = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default();
         let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
         parts.push(Part { g, bad, sum: None, stale: true });
@@ -1492,7 +1506,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         let mut c = Command::new("cargo");
         // With an error, rustc stops before it compiles anything. So this costs no more
         // than a check, and the last round is the build.
-        c.args(["build", "--message-format=json"]).env("RUSTC_WORKSPACE_WRAPPER", ws.keeper(!build)?);
+        c.args(["build", "--keep-going", "--message-format=json"]).env("RUSTC_WORKSPACE_WRAPPER", ws.keeper(!build)?);
         if !build { c.arg(if ws.main().lib { "--lib" } else { "--bins" }); }
         let r = c.current_dir(app.join(&ws.main().at)).env("CARGO_TARGET_DIR", ws.out.join("target")).output().map_err(|e| e.to_string())?;
         step("checking wrappers");

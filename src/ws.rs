@@ -8,7 +8,30 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A crate that can be edited.
-pub struct Unit { /** As rustc calls it. */ pub name: String, /** Its folder, from the workspace. */ pub at: PathBuf, /** Has a `src/lib.rs`. If not, it is a program. */ pub lib: bool, /** Other crates like this whose types it can know. */ pub kin: Vec<String> }
+pub struct Unit { /** As rustc calls it. */ pub name: String, /** Its folder, from the workspace. */ pub at: PathBuf, /** The folder of its source, from there: mostly `src`. */ pub code: PathBuf, /** The file it starts with in there. */ pub top: String, /** For rustc, it is a library. If not, it is a program. */ pub lib: bool, /** Only for us: it is this program, which has no library. */ pub alone: Option<String>, /** Other crates like this whose types it can know. */ pub kin: Vec<String> }
+/// The program, if its `main.rs` became a library.
+const MAIN: &str = "__live_main.rs";
+impl Unit {
+    /// Its source in a copy of the workspace.
+    pub fn code_in(&self, copy: &Path) -> PathBuf { copy.join(&self.at).join(&self.code) }
+    /// `Cargo.toml`, if its `main.rs` became a library.
+    fn as_library(&self, toml: String) -> String {
+        let Some(bin) = &self.alone else { return toml };
+        let l: Vec<&str> = toml.lines().collect();
+        let head = |l: &str| l.trim_start().starts_with('[');
+        let of = |l: &str, k: &str| l.split_once('=').filter(|x| x.0.trim() == k).map(|x| x.1.trim().trim_matches(['"', '\'']).to_string());
+        let mut out: Vec<String> = vec![]; let (mut i, mut found) = (0, false);
+        while i < l.len() {
+            let e = (i + 1..l.len()).find(|k| head(l[*k])).unwrap_or(l.len());
+            let ours = l[i].replace(' ', "").starts_with("[[bin]]") && l[i..e].iter().any(|x| of(x, "name").as_ref() == Some(bin));
+            for x in &l[i..e] { if !(ours && of(x, "path").is_some()) { out.push(x.to_string()); } if ours && *x == l[i] { out.push(format!("path = {MAIN:?}")); found = true; } }
+            i = e;
+        }
+        if !found { out.push(format!("\n[[bin]]\nname = {bin:?}\npath = {MAIN:?}")); }
+        out.push(format!("\n[lib]\nname = {:?}\npath = {:?}\n", self.name, self.code.join(&self.top)));
+        out.join("\n")
+    }
+}
 pub struct Ws {
     pub root: PathBuf,
     /// Everything of ours is in here.
@@ -61,13 +84,20 @@ impl Ws {
         for i in order {
             let p = &all[i];
             let at = p.dir.strip_prefix(&root).map(|p| p.to_path_buf());
-            let has = |kinds: &[&str], f: &str| p.targets.iter().find(|t| t.2 == p.dir.join("src").join(f) && t.1.iter().any(|k| kinds.contains(&&**k))).map(|t| t.0.replace('-', "_"));
+            // `src/lib.rs`, or the same in another folder.
+            let has = |kinds: &[&str], f: &str| { let mut l: Vec<_> = p.targets.iter().filter(|t| t.2.file_name().map_or(false, |n| n == f) && t.1.iter().any(|k| kinds.contains(&&**k))).filter_map(|t| Some((t.0.clone(), t.2.parent()?.strip_prefix(&p.dir).ok().filter(|d| !d.as_os_str().is_empty())?.to_path_buf()))).collect(); l.sort_by_key(|x| (x.1 != Path::new("src"), x.0 != p.name)); (!l.is_empty()).then(|| l.remove(0)) };
             let lib = has(&["lib", "rlib"], "lib.rs");
-            let no = if macros(p) { "it is a macro" } else if host.contains(&i) { "macros or build scripts use it" } else if at.is_err() { "it is outside of the workspace" } else if lib.is_none() && (i != main || has(&["bin"], "main.rs").is_none()) { "it has neither src/lib.rs nor src/main.rs" } else { "" };
+            let any_lib = p.targets.iter().any(|t| !t.1.iter().any(|k| matches!(&**k, "bin" | "test" | "example" | "bench" | "custom-build")));
+            let no = if macros(p) { "it is a macro" } else if host.contains(&i) { "macros or build scripts use it" } else if at.is_err() { "it is outside of the workspace" } else if lib.is_none() && (i != main || has(&["bin"], "main.rs").is_none()) { "its source starts neither with a lib.rs nor with a main.rs, in a folder of their own" } else { "" };
             if !no.is_empty() { if i == main { return Err(format!("{}: {no}", p.dir.display())); } others.push((p.dir.clone(), no.into())); continue; }
             let mut below = vec![]; walk(i, &normal, &mut below);
             let kin = units.iter().filter(|u: &&Unit| below.iter().any(|k| *k != i && all[*k].dir == root.join(&u.at))).map(|u| u.name.clone()).collect();
-            units.push(Unit { lib: lib.is_some(), name: lib.or_else(|| has(&["bin"], "main.rs")).unwrap(), at: at.unwrap(), kin });
+            let (is_lib, top) = (lib.is_some(), if lib.is_some() { "lib.rs" } else { "main.rs" });
+            let (name, code) = lib.or_else(|| has(&["bin"], "main.rs")).unwrap();
+            // A patch can share the types and functions of a library, but not of a program.
+            // So `main.rs` becomes one, and the program only calls its `main`.
+            let alone = (!any_lib && syn::parse_file(&read(&p.dir.join(&code).join(top))).map_or(false, |f| f.items.iter().any(|i| matches!(i, syn::Item::Fn(f) if f.sig.ident == "main")))).then(|| name.clone());
+            units.push(Unit { lib: is_lib || alone.is_some(), name: name.replace('-', "_"), at: at.unwrap(), code, top: top.into(), alone, kin });
         }
         let mine = all.iter().flat_map(|p| std::iter::once(&p.name).chain(p.targets.iter().map(|t| &t.0))).flat_map(|n| [n.clone(), n.replace('-', "_"), format!("lib{}", n.replace('-', "_"))]).collect();
         Ok(Ws { out: root.join("target/rustlive"), target: PathBuf::from(s(&j["target_directory"])), root, units, others, mine })
@@ -78,7 +108,7 @@ impl Ws {
     /// For messages: nothing if there is only one.
     pub fn title(&self, u: &Unit) -> String { if self.units.len() > 1 { u.name.clone() } else { String::new() } }
     pub fn unit(&self, name: &str) -> Option<&Unit> { self.units.iter().find(|u| u.name == name || self.units.len() == 1) }
-    pub fn src(&self, u: &Unit) -> PathBuf { self.root.join(&u.at).join("src") }
+    pub fn src(&self, u: &Unit) -> PathBuf { u.code_in(&self.root) }
     /// What we remember about this crate.
     pub fn memory(&self, u: &Unit) -> PathBuf { self.out.join("crates").join(&u.name) }
     /// The settings that count for this crate.
@@ -99,8 +129,9 @@ impl Ws {
             if from == self.root && !s.lines().any(|l| l.trim_start().starts_with("[workspace")) { s += "\n[workspace]\n"; }
             Ok(s)
         };
-        let ours: HashSet<PathBuf> = self.units.iter().map(|u| self.root.join(&u.at)).collect();
-        let above: HashSet<PathBuf> = ours.iter().flat_map(|d| d.ancestors().skip(1)).filter(|d| d.starts_with(&self.root)).map(|d| d.into()).collect();
+        let ours: HashMap<PathBuf, &Unit> = self.units.iter().map(|u| (self.root.join(&u.at), u)).collect();
+        let code: HashSet<PathBuf> = self.units.iter().map(|u| self.src(u)).collect();
+        let above: HashSet<PathBuf> = ours.keys().chain(&code).flat_map(|d| d.ancestors().skip(1)).filter(|d| d.starts_with(&self.root)).map(|d| d.into()).collect();
         let mut todo = vec![(self.root.clone(), to.to_path_buf())];
         while let Some((from, to)) = todo.pop() {
             if to.is_symlink() { let _ = std::fs::remove_file(&to); }
@@ -113,12 +144,13 @@ impl Ws {
                 // same flags would be other flags, and all libraries would be built again.
                 if top && n == ".cargo" { let _ = std::fs::remove_file(&d); continue; }
                 if top && matches!(n.to_str(), Some("target" | ".git" | "Cargo.lock")) { continue; }
-                if ours.contains(&from) && n == "src" { continue; }
-                if n == "Cargo.toml" && (top || ours.contains(&from)) { put(&d, &manifest(&from)?)?; continue; }
-                if ours.contains(&e.path()) || above.contains(&e.path()) { todo.push((e.path(), d)); continue; }
+                if code.contains(&e.path()) { continue; }
+                if n == "Cargo.toml" && (top || ours.contains_key(&from)) { let s = manifest(&from)?; put(&d, &match ours.get(&from) { Some(u) => u.as_library(s), None => s })?; continue; }
+                if ours.contains_key(&e.path()) || above.contains(&e.path()) { todo.push((e.path(), d)); continue; }
                 if d.symlink_metadata().is_err() { io(std::os::unix::fs::symlink(e.path(), &d), &d)?; }
             }
         }
+        for u in self.units.iter().filter(|u| u.alone.is_some()) { put(&to.join(&u.at).join(MAIN), &format!("// Generated by rustlive.\nextern crate {0};\nfn main() -> impl ::std::process::Termination {{ ::{0}::__live_main() }}\n", u.name))?; }
         let lock = self.root.join("Cargo.lock");
         if lock.exists() { put(&to.join("Cargo.lock"), &io(std::fs::read_to_string(&lock), &lock)?)?; }
         Ok(())
@@ -166,16 +198,16 @@ impl Ws {
         io(std::fs::create_dir_all(&new), &new)?;
         let names = self.units.iter().map(|u| u.name.clone()).collect::<Vec<_>>().join("|");
         let wrap = self.out.join("rustc-dump.sh");
-        script(&wrap, &format!("{}mkdir -p \"$RUSTLIVE_DUMP/$n\" '{1}'; printf '%s\\n' \"$@\" > '{1}'/\"$n.args\"; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{1}'/\"$n.env\"\nexport RUSTC_BOOTSTRAP=1\nset -- \"$@\" -Zdump-mir=built -Zdump-mir-dir=\"$RUSTLIVE_DUMP/$n\" -Zmir-include-spans=yes -Ztrim-diagnostic-paths=no -Zdump-mir-exclude-pass-number=yes\n{EMPTY}: > \"$RUSTLIVE_DUMP/$n/ok\"\n", types(&names), self.out.join("types").display()))?;
+        script(&wrap, &format!("{}{2}mkdir -p \"$RUSTLIVE_DUMP/$n\" '{1}'; printf '%s\\n' \"$@\" > '{1}'/\"$n.args\"; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{1}'/\"$n.env\"\nexport RUSTC_BOOTSTRAP=1\nset -- \"$@\" -Zdump-mir=built -Zdump-mir-dir=\"$RUSTLIVE_DUMP/$n\" -Zmir-include-spans=yes -Ztrim-diagnostic-paths=no -Zdump-mir-exclude-pass-number=yes\n{EMPTY}: > \"$RUSTLIVE_DUMP/$n/ok\"\n", types(&names), self.out.join("types").display(), self.bins()))?;
         let texts = |src: &Path| { let mut l = vec![]; if src.exists() { files(src, &mut l); } l.into_iter().map(|f| (format!("src/{}", f.strip_prefix(src).unwrap().display()), read(&f))).collect::<HashMap<String, String>>() };
         // Says that `dump` is complete and belongs to what rustc remembers.
         let id = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
         let mark = |u: &Unit| self.memory(u).join("dump.txt");
         let whole = self.units.iter().any(|u| read(&mark(u)) != id);
-        if whole { for u in &self.units { let _ = std::fs::remove_dir_all(self.memory(u).join("dump")); let _ = std::fs::remove_dir_all(next.join(&u.at).join("src")); } let _ = std::fs::remove_dir_all(self.out.join("target/debug/incremental")); }
-        let old: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&next.join(&u.at).join("src"))).collect();
-        for u in &self.units { let _ = std::fs::remove_file(mark(u)); follow(&self.src(u), &next.join(&u.at).join("src"), |_| true)?; }
-        let now: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&next.join(&u.at).join("src"))).collect();
+        if whole { for u in &self.units { let _ = std::fs::remove_dir_all(self.memory(u).join("dump")); let _ = std::fs::remove_dir_all(u.code_in(&next)); } let _ = std::fs::remove_dir_all(self.out.join("target/debug/incremental")); }
+        let old: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
+        for u in &self.units { let _ = std::fs::remove_file(mark(u)); follow(&self.src(u), &u.code_in(&next), |_| true)?; }
+        let now: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
         let changed: Vec<usize> = (0..self.units.len()).filter(|i| old[*i] != now[*i]).collect();
         // Cargo needs as long as rustc, only to find out that it has to call rustc. If
         // nothing changed but the source, the command is the same as the last time. With an
@@ -196,12 +228,12 @@ impl Ws {
         }
         let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
         for (i, u) in self.units.iter().enumerate() {
-            let (dump, new, src) = (self.memory(u).join("dump"), new.join(&u.name), next.join(&u.at).join("src"));
+            let (dump, new, src) = (self.memory(u).join("dump"), new.join(&u.name), u.code_in(&next));
             if error.is_some() && !new.join("ok").exists() {
                 // rustc still remembers what last compiled, so we do too.
                 if whole { continue; }
-                for (f, t) in &now[i] { match old[i].get(f) { Some(o) if o == t => {} Some(o) => put(&src.with_file_name(f), o)?, None => { let _ = std::fs::remove_file(src.with_file_name(f)); } } }
-                for (f, t) in &old[i] { if !now[i].contains_key(f) { put(&src.with_file_name(f), t)?; } }
+                for (f, t) in &now[i] { match old[i].get(f) { Some(o) if o == t => {} Some(o) => put(&src.join(&f[4..]), o)?, None => { let _ = std::fs::remove_file(src.join(&f[4..])); } } }
+                for (f, t) in &old[i] { if !now[i].contains_key(f) { put(&src.join(&f[4..]), t)?; } }
                 put(&mark(u), &id)?;
                 continue;
             }
@@ -213,7 +245,7 @@ impl Ws {
                 if moved { let _ = std::fs::remove_file(f); }
             } }
             io(std::fs::create_dir_all(&dump), &dump)?;
-            let at = if u.at.as_os_str().is_empty() { String::new() } else { format!("{}/src/", u.at.display()) };
+            let at = Some(format!("{}/", u.at.join(&u.code).display())).filter(|a| a != "src/").unwrap_or_default();
             for f in list(&new) {
                 if f.ends_with("ok") { continue; }
                 let to = dump.join(f.file_name().unwrap());
@@ -229,6 +261,8 @@ impl Ws {
     /// not in any `Cargo.toml`, and remembers how the app was compiled, so that `patch`
     /// can add to it. With `check`, only to see what rustc says. The debug information
     /// of the app is only what a backtrace needs: all of it would be most of the size.
+    /// Code of a program may ask for its name while it is compiled.
+    fn bins(&self) -> String { self.units.iter().filter_map(|u| Some(format!("[ \"$n\" = {} ] && export CARGO_BIN_NAME='{}'\n", u.name, u.alone.as_ref()?))).collect() }
     pub fn keeper(&self, check: bool) -> Res<PathBuf> {
         let (lib, deps, id) = self.runtime()?;
         // This file makes the scripts, so another version of it makes others.
@@ -243,10 +277,10 @@ impl Ws {
         // Nothing they built is of any use, and cargo never cleans up.
         if old { let _ = std::fs::remove_dir_all(&dir); io(std::fs::create_dir_all(&dir), &dir)?; let d = self.out.join("target/debug"); let _ = std::fs::remove_dir_all(d.join("incremental")); for m in &self.mine { let _ = std::fs::remove_dir_all(d.join("build").join(m)); } for e in std::fs::read_dir(d.join("deps")).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, |n| self.is_mine(n)) { let _ = std::fs::remove_file(e.path()); } } }
         let names = self.units.iter().map(|u| u.name.clone()).collect::<Vec<_>>().join("|");
-        if check { script(&p, &format!("{}{EMPTY}", types(&names).replace("#ADD\n", &add)))?; return Ok(p); }
-        script(&p, &format!("#!/bin/sh\n# Generated by rustlive: rustc, remembering how the app was compiled.\nn=; t=; x=; d=; p=\nfor a in \"$@\"; do case \"$p\" in --crate-name) n=$a;; --crate-type) t=$a;; --out-dir) d=${{a%/out}};; -C) case \"$a\" in extra-filename=*) x=${{a#*=}};; esac;; esac; p=$a; done\n[ -n \"$x\" ] || x=-${{d##*/}}\ncase \"$t-$n\" in proc-macro-*|*-build_script_*) exec \"$@\";; esac\n{add}case \" $* \" in *\" debuginfo=2 \"*) set -- \"$@\" -Cdebuginfo=line-tables-only -Ccodegen-units=4096 -Zshare-generics=no; export RUSTC_BOOTSTRAP=1;; esac\ncase \"$t $*\" in lib*emit=*link*|bin*emit=*link*) printf '%s\\n' \"$@\" > '{0}'/\"$t-$n$x\"; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{0}'/\"env-$n$x\";; esac\n{1}exec \"$@\"\n", dir.display(),
+        if check { script(&p, &format!("{}{EMPTY}", types(&names).replace("#ADD\n", &(self.bins() + &add))))?; return Ok(p); }
+        script(&p, &format!("#!/bin/sh\n# Generated by rustlive: rustc, remembering how the app was compiled.\nn=; t=; x=; d=; p=\nfor a in \"$@\"; do case \"$p\" in --crate-name) n=$a;; --crate-type) t=$a;; --out-dir) d=${{a%/out}};; -C) case \"$a\" in extra-filename=*) x=${{a#*=}};; esac;; esac; p=$a; done\n[ -n \"$x\" ] || x=-${{d##*/}}\ncase \"$t-$n\" in proc-macro-*|*-build_script_*) exec \"$@\";; esac\n{2}{add}{LINTS}case \" $* \" in *\" debuginfo=2 \"*) set -- \"$@\" -Cdebuginfo=line-tables-only -Ccodegen-units=4096 -Zshare-generics=no; export RUSTC_BOOTSTRAP=1;; esac\ncase \"$t $*\" in lib*emit=*link*|bin*emit=*link*) printf '%s\\n' \"$@\" > '{0}'/\"$t-$n$x\"; env | grep -E '^(CARGO|OUT_DIR=)' | grep -v '^CARGO_MAKEFLAGS=' > '{0}'/\"env-$n$x\";; esac\n{1}exec \"$@\"\n", dir.display(),
             // A patch may need what the app does not use, but not a second copy of the data that goes with it.
-            if crate::patch::HERE { "[ \"$t\" = bin ] && exec \"$@\" -Clink-arg=-Wl,--no-gc-sections\n" } else { "" }))?;
+            if crate::patch::HERE { "[ \"$t\" = bin ] && exec \"$@\" -Clink-arg=-Wl,--no-gc-sections\n" } else { "" }, self.bins()))?;
         Ok(p)
     }
     /// The part of rustlive that runs inside of your app: the library, the folders with
@@ -286,13 +320,16 @@ impl Ws {
 /// `cargo check` would check every library, and `cargo build` build them after that.
 /// So we always say `build`, and this script lets rustc stop after the types when it
 /// comes to the crates `names`. Cargo gets an empty file for what it expects to find.
-fn types(names: &str) -> String { TYPES.replace("#NAMES", names) }
+fn types(names: &str) -> String { TYPES.replace("#NAMES", names).replace("#LINTS\n", LINTS) }
+/// This copy is full of generated code, and a `#![deny(missing_docs)]` is not about that.
+const LINTS: &str = "case \" $* \" in *cap-lints*) ;; *) set -- \"$@\" --cap-lints=allow;; esac\n";
 const TYPES: &str = r#"#!/bin/sh
 # Generated by rustlive: rustc, but the app itself is only checked.
 n=; t=; d=; x=; p=
 for a in "$@"; do case "$p" in --crate-name) n=$a;; --crate-type) t=$a;; --out-dir) d=$a;; -C) case "$a" in extra-filename=*) x=${a#*=};; esac;; esac; p=$a; done
 case "$t-$n" in proc-macro-*|*-build_script_*) exec "$@";; esac
 #ADD
+#LINTS
 i=$#; p=; e=metadata
 case "$n" in #NAMES) ;; *) e=metadata,link;; esac
 while [ $i -gt 0 ]; do a=$1; shift

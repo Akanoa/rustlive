@@ -1,6 +1,11 @@
 //! What a function prints is part of what it does.
 use std::str::Chars;
 
+pub fn old_style(a: &str) -> usize { // the check has to come after these
+    //! Counts.
+    #![allow(deprecated)]
+    a.len() + 1
+}
 pub fn greet(names: &[&str]) { print!("hello"); for n in names { print!(" {n}"); } println!(); println!("done"); }
 
 /// An iterator of `std` in one of our structs.
@@ -23,4 +28,5 @@ mod tests {
     }
     /// `check.sh` looks for this in the output.
     #[test] fn printing() { greet(&["a", "b"]); }
+    #[test] fn inner_attributes() { assert_eq!(old_style("abc"), 4); }
 }
