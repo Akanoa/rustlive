@@ -9,6 +9,20 @@ use crate::rt::*;
 use crate::value::*;
 use std::ops::Deref;
 
+/// `TypeId::of` wants `X: 'static`, which a generic function cannot promise. When machine
+/// code is made, lifetimes are gone, and it holds for every type.
+trait Id { const I: std::any::TypeId; }
+impl<X> Id for X { default const I: std::any::TypeId = std::any::TypeId::of::<Id0>(); }
+struct Id0;
+/// An `impl` for a lifetime only is no special case to rustc. So this has a second condition,
+/// which is true for every type, but seen to be true only for a type that is known.
+trait Real { type Is; }
+impl<X> Real for X { default type Is = (); }
+trait Unit {}
+impl Unit for () {}
+impl<X: 'static> Id for X where <X as Real>::Is: Unit { const I: std::any::TypeId = std::any::TypeId::of::<X>(); }
+pub const fn id<X>() -> std::any::TypeId { <X as Id>::I }
+
 macro_rules! ask { ($q:ident: $ret:ty, [$($b:tt)*] |$($a:ident: $t:ty),*| $($r:ty)?, $e:expr) => {
     trait $q { const F: Option<$ret>; }
     impl<X> $q for X { default const F: Option<$ret> = None; }

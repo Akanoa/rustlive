@@ -92,7 +92,7 @@ impl Got {
 /// Tells types apart. Unlike `TypeId::of` it takes any type: how long its references live is
 /// not a part of the answer, and where that matters, generated code is made to say so.
 #[cfg(feature = "live")]
-pub const fn id_of<X>() -> TypeId { const { std::intrinsics::type_id::<X>() } }
+pub const fn id_of<X>() -> TypeId { crate::ask::id::<X>() }
 #[cfg(not(feature = "live"))]
 pub const fn id_of<X>() -> TypeId { TypeId::of::<()>() }
 /// What we know about a compiled type `T` at run time: `Known::VT`, for which rustc says
