@@ -17,12 +17,28 @@ pub trait Shape: Sized {
     fn from_v(v: V) -> Option<Self>;
     /// How to look into it.
     const TABLE: &'static Vt;
+    /// Could it become one?
+    fn fits(v: &V, by_ref: bool) -> bool;
+    /// For a `&X` or `&mut X` argument.
+    fn arg(v: V, mutable: bool) -> Option<Arg<Self>>;
 }
 impl<X> Shape for X {
     default fn to_v(x: X) -> V { Of::own(x) }
     default fn see(x: &X, sh: bool) -> V { Of::lend(x, sh) }
     default fn from_v(v: V) -> Option<X> { Of::take(v) }
     default const TABLE: &'static Vt = X::VT;
+    default fn fits(v: &V, by_ref: bool) -> bool {
+        // Of a list or a map only the whole of it is one of a kind.
+        if X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v { V::Ext(e) => e.vt.id == X::VT.id, V::A(_) | V::M(_) | V::D(_) => true, _ => false }; }
+        <X as Of>::fits(v, by_ref)
+    }
+    /// What the interpreter made is only good for that if nothing in it lives elsewhere: that
+    /// would be taken away from there.
+    default fn arg(v: V, mutable: bool) -> Option<Arg<X>> {
+        if !matches!(v, V::Ext(_)) && !whole(&v) { return None; }
+        if let (V::Ext(_), None) = (&v, <X as Of>::ptr_to(&v)) { return Of::copied(v.clone()).map(|x| Arg::Own(Some(x), v, Back::No)).filter(|_| !mutable); }
+        Of::arg_as(v, mutable, from, Shape::to_v)
+    }
 }
 /// For the types whose shape we know, whatever is in them.
 trait Look: Sized {
@@ -67,8 +83,17 @@ macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
     }
 } }
+/// A result that borrows: a copy if there can be one.
+pub fn copy<X>(x: &X) -> V { match Shape::see(x, true) { V::Ext(_) => Of::shared(x), v => v } }
 /// Maps are looked at through a copy of their keys.
-fn key<K>(k: &K) -> V { match Shape::see(k, true) { V::Ext(_) => Of::shared(k), v => v } }
+fn key<K>(k: &K) -> V { copy(k) }
+pub fn arg<X>(v: V, mutable: bool) -> Option<Arg<X>> { Shape::arg(v, mutable) }
+pub fn fits<X>(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) }
+fn whole(v: &V) -> bool {
+    match v { V::Ext(_) => false, V::A(a) => a.v.borrow().iter().all(whole), V::D(d) => d.f.borrow().iter().all(whole), V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
+}
+/// An argument that has to stay for good.
+pub fn stay<X>(a: Arg<X>) -> *mut X { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }
 map!([K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
 map!([K: Ord, X] BTreeMap<K, X>, K, X);
 set!([K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
@@ -89,8 +114,8 @@ impl<X, const N: usize> Look for [X; N] {
     fn store(x: &mut Self, v: &V) -> Option<bool> { let V::A(a) = v else { return None }; let a = a.v.borrow().clone(); if a.len() != N { return None; } let mut c = false; for (x, v) in x.iter_mut().zip(&a) { c |= Of::put(x, v, see, from)?; } Some(c) }
 }
 
-macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr) => {
-    impl<$($g)*> Shape for $t { fn to_v($x: $t) -> V { $to } fn see($y: &$t, $s: bool) -> V { $see } fn from_v($v: V) -> Option<$t> { $from } }
+macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr $(; $($more:tt)*)?) => {
+    impl<$($g)*> Shape for $t { fn to_v($x: $t) -> V { $to } fn see($y: &$t, $s: bool) -> V { $see } fn from_v($v: V) -> Option<$t> { $from } $($($more)*)? }
 } }
 other!([] (), |x| { let () = x; V::Unit }, |x, s| { let _ = (x, s); V::Unit }, |v| { let _ = v; Some(()) });
 other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::from_v(v).map(Box::new));
@@ -103,8 +128,13 @@ other!([X] std::ops::Range<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.s
 other!([X] std::ops::RangeInclusive<X>, |x| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::own(x) },
     |x, s| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, true).map(|x| x.0..=x.1)));
 // What a reference points to stays for good: nobody can tell how long it is needed.
-other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x, true) }, |v| at(v, false).map(|p| unsafe { &*p }));
-other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| Shape::see(&**x, s), |v| at(v, true).map(|p| unsafe { &mut *p }));
+other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x, true) }, |v| at(v, false).map(|p| unsafe { &*p });
+    // The interpreter has what it points to.
+    fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
+    fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::No)) });
+other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| Shape::see(&**x, s), |v| at(v, true).map(|p| unsafe { &mut *p });
+    fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
+    fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::Seen)) });
 impl<'a, X> Shape for &'a [X] {
     fn to_v(x: Self) -> V { list(x.iter(), true) }
     fn see(x: &Self, _: bool) -> V { there(x, true) }

@@ -33,6 +33,8 @@ pub type Native = fn(Vec<V>) -> Option<V>;
 pub trait Host {
     fn call(&self, _i: &mut In, _path: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
     fn method(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
+    /// A generic function of the app, compiled for the types of these values.
+    fn instance(&self, _key: &str, _a: &[V]) -> Option<R> { None }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
     /// There is no wrapper for this. Try to get one; `true` means look again.
@@ -46,7 +48,7 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
+pub struct In { /** The next call is one that compiled code sent us. */ pub direct: bool, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
@@ -75,7 +77,7 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 }
 
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { direct: false, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -88,6 +90,14 @@ impl In {
     pub fn call(&mut self, id: u32, args: Vec<V>) -> R { let nb = self.stack.len(); self.stack.extend(args); self.enter(id, nb) }
     /// Arguments are already on the stack from `nb` up.
     fn enter(&mut self, id: u32, nb: usize) -> R {
+        let f = &self.p.fns[id as usize];
+        // What `T` is, only its compiled version knows. If the function was edited, that one
+        // comes back to us, with the wrappers for this `T`.
+        if self.live && !std::mem::take(&mut self.direct) && crate::prog::is_generic(f) {
+            let a: Vec<V> = self.stack[nb..].iter().map(|v| self.strip(v.clone())).collect();
+            let h = self.host.clone();
+            if let Some(r) = h.instance(&f.key, &a) { self.stack.truncate(nb); return r; }
+        }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             let a = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();

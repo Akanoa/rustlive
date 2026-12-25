@@ -645,7 +645,8 @@ impl<'p> Lw<'p> {
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty"));
-        if self.p.provided.contains(&path) && !ours { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
+        // Somebody has a wrapper to put a closure or something else into a box. We need none.
+        if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
         match (t, f) {
             ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),

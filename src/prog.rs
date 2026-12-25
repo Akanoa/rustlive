@@ -55,6 +55,10 @@ pub fn idents(t: proc_macro2::TokenStream) -> Vec<String> {
     fn go(t: proc_macro2::TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, proc_macro2::TokenTree::Punct(p) if p.as_char() == '\''); match t { proc_macro2::TokenTree::Ident(i) if !was => out.push(i.to_string()), proc_macro2::TokenTree::Group(g) => go(g.stream(), out), _ => {} } } }
     let mut out = vec![]; go(t, &mut out); out
 }
+pub fn is_generic(f: &FnE) -> bool {
+    let of = |g: &Generics| g.params.iter().any(|p| !matches!(p, GenericParam::Lifetime(_)));
+    of(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| of(&i.2)) || f.sig.inputs.iter().any(|a| match a { FnArg::Typed(t) => match &*t.ty { Type::ImplTrait(_) => true, Type::Reference(r) => matches!(&*r.elem, Type::ImplTrait(_)), _ => false }, _ => false })
+}
 /// `T` of the function and of its `impl`.
 pub fn type_params(f: &FnE) -> Vec<String> {
     let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();

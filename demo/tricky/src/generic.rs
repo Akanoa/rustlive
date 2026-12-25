@@ -49,6 +49,31 @@ pub fn tables(s: &str) -> String {
 }
 fn inside<T: PartialOrd + Display>(r: &std::ops::Range<T>, i: std::ops::RangeInclusive<T>, x: T) -> String { format!("{} {} {}..{}", r.contains(&x), i.contains(&x), r.start, i.end()) }
 pub fn ranges() -> String { inside(&(1..4), 1..=4, 4) + &inside(&('a'..'c'), 'b'..='c', 'a') + &inside(&(1.0..2.5), 0.5..=1.0, 1.0) }
+/// The values do the work, and only rustc knows what they are: `S` can be `&mut &mut Names`.
+pub trait Sink { type Error: Display; fn begin(&mut self, n: usize) -> Result<bool, Self::Error>; fn line(&mut self, s: &str) -> Result<(), Self::Error>; fn done(&self) -> String; }
+impl<'a, S: Sink> Sink for &'a mut S { type Error = S::Error; fn begin(&mut self, n: usize) -> Result<bool, S::Error> { (**self).begin(n) } fn line(&mut self, s: &str) -> Result<(), S::Error> { (**self).line(s) } fn done(&self) -> String { (**self).done() } }
+#[derive(Default)] pub struct Names { l: Vec<String>, more: Option<Box<u32>> }
+impl Sink for Names { type Error = String; fn begin(&mut self, n: usize) -> Result<bool, String> { self.l.push(format!("begin {n}")); Ok(n > 0) } fn line(&mut self, s: &str) -> Result<(), String> { if s == "bad" { return Err("no".into()); } self.l.push(s.to_uppercase()); Ok(()) } fn done(&self) -> String { self.l.join(",") + &self.more.as_ref().map_or(0, |f| **f).to_string() } }
+pub struct Core<'s, S, W> { sink: S, out: W, text: &'s str, seen: HashMap<String, usize, std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>> }
+impl<'s, S: Sink, W: std::io::Write> Core<'s, S, W> {
+    fn new(text: &'s str, sink: S, out: W) -> Core<'s, S, W> { Core { sink, out, text, seen: Default::default() } }
+    fn begin(&mut self) -> Result<bool, S::Error> { self.sink.begin(self.text.len()) }
+    fn run(&mut self) -> Result<usize, S::Error> {
+        if !self.begin()? { return Ok(0); }
+        for l in self.text.lines() { self.one(l)?; }
+        Ok(self.seen.len())
+    }
+    fn one(&mut self, l: &str) -> Result<(), S::Error> { *self.seen.entry(l.to_string()).or_insert(0) += 1; self.sink.line(l)?; self.out.write_all(l.as_bytes()).unwrap(); let _ = self.out.flush(); Ok(()) }
+    fn finish(self) -> (S, W) { (self.sink, self.out) }
+}
+pub fn sinks() -> String {
+    let mut n = Names::default(); n.more = Some(Box::new(7));
+    let mut out = vec![];
+    let a = Core::new("x\ny\nx", &mut n, &mut out).run();
+    let b = { let mut m = &mut n; Core::new("z\nbad\nq", &mut m, std::io::sink()).run() };
+    let mut c = Core::new("", Names::default(), Vec::new()); let d = c.run(); let (s, w) = c.finish();
+    format!("{a:?} {b:?} {d:?} {} {} {} {}", n.done(), String::from_utf8(out).unwrap(), s.done(), w.len())
+}
 pub fn trees() -> String {
     let mut t: Tree<String, 3> = Tree::Node { l: vec![], pad: [0; 3] };
     t.grow(Tree::Leaf("x".into())); t.grow(Tree::Node { l: vec![Tree::Leaf("y".to_string())], pad: [9; 3] });
@@ -69,5 +94,6 @@ mod tests {
     #[test] fn t_tables() { assert_eq!(tables("own"), "6 Some(Alias { name: \"own\", to: 1 }) Some(3) 3 b1own1 none of 3 Ok(Alias { name: \"c\", to: 4 }) true Some(Alias { name: \"d\", to: 5 }) hidden5 13 3 5"); }
     #[test] fn t_trees() { assert_eq!(trees(), "3 true false Node { l: [Leaf(\"x\"), Node { l: [Leaf(\"y\")], pad: [9, 9, 9] }], pad: [2, 0, 0] } true false Node { l: [Leaf((1, 'a')), Leaf((2, 'b'))], pad: [1] }"); }
     #[test] fn t_ranges() { assert_eq!(ranges(), "false true 1..4true false a..ctrue true 1..1"); }
+    #[test] fn t_sinks() { assert_eq!(sinks(), "Ok(2) Err(\"no\") Ok(0) begin 5,X,Y,X,begin 7,Z7 xyx begin 00 0"); }
     #[test] fn t_small() { assert_eq!(small(), "a! b! c! \"str\" 1.5[1, 2] cSome(Alias { name: \"d\", to: 2 }) x Some(\"b\") Some(Alias { name: \"z\", to: 9 }) true false (\"s\", 1) [2, 3] [1] Alias { name: \"d\", to: 2 } Alias { name: \"c\", to: 1 } 2 2 ccc only 0 2"); }
 }
