@@ -29,7 +29,7 @@ fn bind(a: &mut PgArguments, v: &V) -> Result<(), String> {
             //chrono if let Some(t) = x.find::<::chrono::DateTime<::chrono::Utc>>() { return a.add(unsafe { *t }).map_err(|e| e.to_string()); }
             //chrono if let Some(t) = x.find::<::chrono::NaiveDate>() { return a.add(unsafe { *t }).map_err(|e| e.to_string()); }
             //json if let Some(t) = x.find::<::serde_json::Value>() { return a.add(unsafe { (*t).clone() }).map_err(|e| e.to_string()); }
-            if let Some(s) = rt::str_arg(v) { a.add(s.to_string()) } else { return Err(format!("{} as a query argument is not supported yet", x.vt.name)) }
+            if let Some(s) = rt::str_arg(v) { a.add(s.to_string()) } else { return Err(format!("{} as a query argument is not supported yet", x.vt.rust())) }
         }
         _ => return Err("this kind of query argument is not supported yet".into()),
     }.map_err(|e| e.to_string())
@@ -74,7 +74,7 @@ async fn go(c: &mut PgConnection, q: Query, how: How) -> Result<V, ::sqlx::Error
         for (i, (n, null)) in cols.iter().enumerate() { f.push(match (cell(r, i)?, null) { (v, true) => opt(v), (Some(v), false) => v, _ => return Err(::sqlx::Error::Protocol(format!("unexpected NULL in {n}"))) }); }
         out.push(match &q.shape {
             Shape::Scalar => f.remove(0),
-            Shape::Row => rt::map_v(cols.iter().map(|c| sstr(&c.0)).zip(f), false),
+            Shape::Row => rt::map_v(cols.iter().map(|c| sstr(&c.0)).zip(f).collect(), false),
             Shape::Of(t) => { let p = rt::current(); let id = rt::tid(t); let mut l = vec![]; for n in &p.types[id as usize].variants[0].fields { match cols.iter().position(|c| c.0 == *n) { Some(i) => l.push(f[i].clone()), None => return Err(::sqlx::Error::ColumnNotFound(n.clone())) } } data(id, 0, l) }
         });
     }

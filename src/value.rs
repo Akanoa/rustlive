@@ -71,14 +71,29 @@ pub enum V {
     PMap(Rc<(Rc<MapV>, V)>),
 }
 
-pub type Open = Box<dyn Fn(*const ()) -> V + Send + Sync>;
+// The machine code for this is made for every type again. Whatever does not depend on
+// the type is in functions of its own here, and there are no closures: each comes with
+// several functions that call it.
+pub type Open = unsafe fn(*const ()) -> V;
 /// Writes an opened value back. `None`: cannot. `Some(true)`: something changed.
-pub type Store = Box<dyn Fn(*mut (), &V) -> Option<bool> + Send + Sync>;
-/// What we know about a compiled type `T` at run time. Built by `vt!`, which asks
-/// the compiler which traits `T` implements.
+pub type Store = unsafe fn(*mut (), &V) -> Option<bool>;
+/// How to make a `T` from a value: with this `fn(V) -> Option<T>`, if there is one.
+#[derive(Clone, Copy)]
+pub struct How { pub plain: bool, pub from: Option<*const ()> }
+unsafe impl Send for How {}
+unsafe impl Sync for How {}
+/// What `take` and the like found for a `T`: nothing, a box that is ours now, or a place
+/// to read it from, which nobody else will.
+pub enum Got { No, Boxed(*mut ()), Read(*const ()) }
+impl Got {
+    #[inline(always)]
+    pub unsafe fn get<X>(self) -> Option<X> { match self { Got::No => None, Got::Boxed(p) => Some(*Box::from_raw(p as *mut X)), Got::Read(p) => Some(std::ptr::read(p as *const X)) } }
+}
+/// What we know about a compiled type `T` at run time: `Known::VT`, for which rustc says
+/// which traits `T` implements.
 pub struct Vt {
     pub id: TypeId,
-    pub name: &'static str,
+    pub ty: fn() -> &'static str,
     pub size: usize,
     pub align: usize,
     /// `T: Copy`
@@ -86,7 +101,7 @@ pub struct Vt {
     /// Our name for it, if it is one of the app's own types.
     pub key: &'static str,
     /// And the crate that calls it so.
-    pub me: Option<&'static crate::rt::Me>,
+    pub me: Option<fn() -> &'static crate::rt::Me>,
     pub drop: unsafe fn(*mut ()),
     pub clone: Option<unsafe fn(*const ()) -> *mut ()>,
     pub display: Option<unsafe fn(*const (), &mut String)>,
@@ -98,17 +113,19 @@ pub struct Vt {
     /// Look inside: fields as they are in memory, not copies.
     pub open: Option<Open>,
     pub store: Option<Store>,
-    pub assign: Option<Box<dyn Fn(*mut (), V) -> bool + Send + Sync>>,
+    pub assign: Option<(unsafe fn(*mut (), V, How) -> bool, How)>,
     /// For errors: what caused it.
     pub source: Option<unsafe fn(*const ()) -> V>,
     /// `T: Deref`, with what it points to.
-    pub deref: Option<(unsafe fn(*const ()) -> *const (), &'static Vt)>,
+    pub deref: Option<(unsafe fn(*const ()) -> *const (), fn() -> &'static Vt)>,
 }
 impl Vt {
+    /// What rustc calls it.
+    pub fn rust(&self) -> &'static str { (self.ty)() }
     /// What the program at hand calls it.
-    pub fn name(&self) -> &'static str { match self.me { Some(m) => m.name(self.key), None => self.key } }
+    pub fn name(&self) -> &'static str { match self.me { Some(m) => m().name(self.key), None => self.key } }
     /// A crate may get values of types it cannot know: not its own, not of a crate it uses.
-    fn known(&self) -> bool { self.me.map_or(true, |m| m.tid(self.key) != u32::MAX) }
+    fn known(&self) -> bool { self.me.map_or(true, |m| m().tid(self.key) != u32::MAX) }
 }
 /// Memory that belongs to us, freed when nothing points into it any more.
 struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, drop: unsafe fn(*mut ()) }
@@ -134,12 +151,12 @@ pub struct Ext {
 #[derive(Default)]
 pub struct Ctx { mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>> }
 /// What is lent while `f` runs belongs to nobody (`None`) or to these values.
-pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X {
-    struct Back(Option<Ctx>);
-    impl Drop for Back { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
-    let _b = Back(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() }))));
-    f()
-}
+#[inline(always)]
+pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X { let _b = lend_to(owner); f() }
+/// The same for as long as this lives.
+pub struct Lent(Option<Ctx>);
+impl Drop for Lent { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
+pub fn lend_to(owner: Option<Rc<Vec<V>>>) -> Lent { Lent(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() })))) }
 thread_local! {
     /// There have been values here for which it matters when they are dropped.
     pub static HELD: Cell<bool> = const { Cell::new(false) };
@@ -148,15 +165,18 @@ thread_local! {
     static MOVED: RefCell<std::collections::BTreeSet<usize>> = const { RefCell::new(std::collections::BTreeSet::new()) };
 }
 /// Was this place, or a part of it, moved out? Asking resets it: the caller writes a new value.
-pub fn vacant<X>(p: *const X) -> bool {
-    let (a, n) = (p as usize, std::mem::size_of::<X>());
+#[inline(always)]
+pub fn vacant<X>(p: *const X) -> bool { vacant_in(p as usize, std::mem::size_of::<X>()) }
+pub fn vacant_in(a: usize, n: usize) -> bool {
     MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<usize> = m.range(a..a + n.max(1)).copied().collect(); for x in &l { m.remove(x); } !l.is_empty() })
 }
 impl Drop for Ext { fn drop(&mut self) { if !self.shared && self.seen.borrow().is_some() && self.root.ptr_eq(&Weak::new()) && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && Rc::strong_count(m) > 1)) && !std::thread::panicking() { self.flush(); } } }
 impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), root, me: me.clone(), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
-    pub fn own<X: 'static>(x: X, vt: &'static Vt) -> V { Self::boxed(vt, Box::into_raw(Box::new(x)) as *mut (), CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
+    #[inline(always)]
+    pub fn own<X: 'static>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
+    pub fn owned(p: *mut (), vt: &'static Vt) -> V { Self::boxed(vt, p, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
         let (mem, root, up, owner) = CTX.with(|c| c.borrow().as_ref().map_or((None, Weak::new(), false, None), |c| (c.mem.clone(), c.root.clone(), c.shared, c.owner.clone())));
@@ -171,7 +191,9 @@ impl Ext {
     }
     pub fn addr(&self) -> *const () { self.ptr.get() }
     pub fn at(&self, p: *const (), id: TypeId) -> bool { self.ptr.get() as *const () == p && self.vt.id == id }
-    pub fn is<X: 'static>(&self) -> bool { self.vt.id == TypeId::of::<X>() && !self.ptr.get().is_null() }
+    #[inline(always)]
+    pub fn is<X: 'static>(&self) -> bool { self.is_a(TypeId::of::<X>()) }
+    pub fn is_a(&self, id: TypeId) -> bool { self.vt.id == id && !self.ptr.get().is_null() }
     /// The interpreter can look into it where it is.
     #[inline]
     pub fn opens(&self) -> bool { self.vt.open.is_some() }
@@ -179,23 +201,25 @@ impl Ext {
     pub fn keep(&self) { if let Some(m) = &self.mem { m.own.set(false); } self.keep_owners(); }
     fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.keep(); } } }
     /// By value: clones if the type can, otherwise moves it out.
-    pub fn take<X: 'static>(&self) -> Option<X> {
-        if !self.is::<X>() { return None; }
+    #[inline(always)]
+    pub fn take<X: 'static>(&self) -> Option<X> { unsafe { self.take_as(TypeId::of::<X>()).get() } }
+    pub fn take_as(&self, id: TypeId) -> Got {
+        if !self.is_a(id) { return Got::No; }
         self.sync();
         // From here on nobody knows how long it borrows from them.
         self.keep_owners();
         let p = self.ptr.get();
-        if let Some(c) = self.vt.clone { return Some(unsafe { *Box::from_raw(c(p) as *mut X) }); }
-        if self.shared { return None; }
+        if let Some(c) = self.vt.clone { return Got::Boxed(unsafe { c(p) }); }
+        if self.shared { return Got::No; }
         self.ptr.set(std::ptr::null_mut());
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
             // Out of a `Vec` or the like that has let go of it.
             MOVED.with(|m| m.borrow_mut().insert(p as usize));
-            return Some(unsafe { std::ptr::read(p as *mut X) });
+            return Got::Read(p);
         };
         m.own.set(false);
         // Others still point into it: leave the memory where it is.
-        if p == m.ptr.get() && Rc::strong_count(m) == 1 { Some(unsafe { *Box::from_raw(p as *mut X) }) } else { Some(unsafe { std::ptr::read(p as *mut X) }) }
+        if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
     /// `mem::take` and friends: the value gets a place of its own, and the old
     /// place waits for a new value.
@@ -208,34 +232,38 @@ impl Ext {
         Some(Self::boxed(self.vt, q, self.owner.clone()))
     }
     /// Pointer to `X`, following `Deref` like the compiler would.
-    pub fn find<X: 'static>(&self) -> Option<*mut X> {
+    #[inline(always)]
+    pub fn find<X: 'static>(&self) -> Option<*mut X> { match self.find_as(TypeId::of::<X>()) { Some(p) => Some(p as *mut X), None => None } }
+    pub fn find_as(&self, id: TypeId) -> Option<*mut ()> {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         if p.is_null() { return None; }
         loop {
-            if vt.id == TypeId::of::<X>() { self.sync(); return Some(p as *mut X); }
+            if vt.id == id { self.sync(); return Some(p as *mut ()); }
             let (f, next) = vt.deref.as_ref()?;
-            p = unsafe { f(p) }; vt = next;
+            p = unsafe { f(p) }; vt = next();
         }
     }
     /// `*name` where a `Token` is needed and `Name` derefs to one. Only copies come out of a `Deref`.
-    pub fn copy_out<X: 'static>(&self) -> Option<X> {
+    #[inline(always)]
+    pub fn copy_out<X: 'static>(&self) -> Option<X> { unsafe { self.copy_as(TypeId::of::<X>()).get() } }
+    pub fn copy_as(&self, id: TypeId) -> Got {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
-        if p.is_null() { return None; }
+        if p.is_null() { return Got::No; }
         self.sync();
-        while let Some((f, next)) = &vt.deref { p = unsafe { f(p) }; vt = next; if vt.id == TypeId::of::<X>() { return if vt.copy { Some(unsafe { std::ptr::read(p as *const X) }) } else { None }; } }
-        None
+        while let Some((f, next)) = &vt.deref { p = unsafe { f(p) }; vt = next(); if vt.id == id { return if vt.copy { Got::Read(p) } else { Got::No }; } }
+        Got::No
     }
     /// Where along the `Deref`s it can be looked into, e.g. `T` in `web::Form<T>`.
     fn level(&self) -> Option<(*const (), &'static Vt)> {
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         if p.is_null() { return None; }
-        loop { if vt.open.is_some() { return Some((p, vt)); } let (f, next) = vt.deref.as_ref()?; p = unsafe { f(p) }; vt = next; }
+        loop { if vt.open.is_some() { return Some((p, vt)); } let (f, next) = vt.deref.as_ref()?; p = unsafe { f(p) }; vt = next(); }
     }
     pub fn open(&self) -> Option<V> {
         if let Some(v) = &*self.seen.borrow() { return Some(v.clone()); }
         let (p, vt) = self.level()?;
         if !vt.known() { return None; }
-        let v = self.within(|| vt.open.as_ref().unwrap()(p));
+        let v = self.within(|| unsafe { vt.open.unwrap()(p) });
         *self.seen.borrow_mut() = Some(v.clone());
         Some(v)
     }
@@ -244,16 +272,16 @@ impl Ext {
         let p = self.ptr.get();
         if p.is_null() || self.opens() || !self.vt.key.is_empty() { return None; }
         let (f, next) = self.vt.deref.as_ref()?;
-        Some(self.within(|| Self::lend(unsafe { f(p) }, next, false)))
+        Some(self.within(|| Self::lend(unsafe { f(p) }, next(), false)))
     }
-    pub fn prim(&self) -> Option<V> { let f = self.vt.prim.as_ref()?; let p = self.ptr.get(); if p.is_null() { None } else { Some(f(p)) } }
+    pub fn prim(&self) -> Option<V> { let f = self.vt.prim?; let p = self.ptr.get(); if p.is_null() { None } else { Some(unsafe { f(p) }) } }
     /// `*self = v`
     pub fn put(&self, v: V) -> bool {
         if self.shared || self.ptr.get().is_null() { return false; }
         if !vacant_at(self.ptr.get() as usize, self.vt.size) { self.sync(); }
         let p = self.ptr.get();
         let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
-        let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| s(p, &v)).is_some() } else { self.vt.assign.as_ref().map_or(false, |a| a(p, v)) };
+        let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| unsafe { s(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
         self.refresh();
         ok
     }
@@ -264,7 +292,7 @@ impl Ext {
         let Some((p, vt)) = self.level() else { return Some(()) };
         let Some(s) = &vt.store else { return Some(()) };
         self.busy.set(true);
-        let r = self.within(|| s(p as *mut (), &v));
+        let r = self.within(|| unsafe { s(p as *mut (), &v) });
         self.busy.set(false);
         if r? { self.refresh(); for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
@@ -274,13 +302,13 @@ impl Ext {
         if self.shared { return; }
         let top = self.root.upgrade();
         let x = top.as_deref().unwrap_or(self);
-        if x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.name, crate::rt::missed()); }
+        if x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
     }
     /// The interpreter sees what compiled code changed.
     pub fn refresh(&self) {
         let Some(old) = self.seen.borrow().clone() else { return };
         let Some((p, vt)) = self.level() else { return };
-        graft(&old, self.within(|| vt.open.as_ref().unwrap()(p)));
+        graft(&old, self.within(|| unsafe { vt.open.unwrap()(p) }));
     }
     /// The memory behind it is about to go away.
     pub fn close(&self) { *self.seen.borrow_mut() = None; }
@@ -299,7 +327,7 @@ impl Ext {
         loop {
             if let Some(f) = if debug { vt.debug } else { vt.display } { unsafe { f(p, out) }; return true; }
             let Some((f, next)) = &vt.deref else { return false };
-            p = unsafe { f(p) }; vt = next;
+            p = unsafe { f(p) }; vt = next();
         }
     }
     pub fn source(&self) -> Option<V> { let p = self.ptr.get(); if p.is_null() { return None; } self.sync(); self.vt.source.map(|f| unsafe { f(p) }) }

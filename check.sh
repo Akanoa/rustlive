@@ -15,7 +15,7 @@ $R test calc/src/main.rs > $T/calc.t 2>&1; result "calc, its tests" $T/calc.t
 rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*/rejected.txt
 all() { LIVE=all "$@"; }
 $R hybrid tricky test -- --nocapture > $T/tricky.r 2>&1; result tricky $T/tricky.r
-all $R hybrid tricky test -- --nocapture > $T/tricky.i 2>&1; result "tricky, interpreted" $T/tricky.i
+export LIVE_SKIP=state::Shelf::put; all $R hybrid tricky test -- --nocapture > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
 for f in $T/tricky.r $T/tricky.i; do grep -q "^hello a b" $f || wrong "what tricky prints"; done
 # These have to be refused, with a message: never a wrong result without one.
 all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1

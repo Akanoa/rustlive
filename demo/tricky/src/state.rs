@@ -67,6 +67,24 @@ impl Counter {
     }
 }
 
+// Made by the interpreter, filled by compiled code: check.sh leaves `put` alone.
+struct Book { title: String, pages: Vec<u32>, mark: std::cell::Cell<u32> }
+struct Shelf { books: Vec<Book>, by: std::collections::HashMap<String, Book>, last: Option<Book> }
+impl Shelf {
+    fn put(&mut self, t: &str) {
+        let t = t.to_string();
+        let book = |n| Book { title: t.clone(), pages: vec![n], mark: std::cell::Cell::new(n) };
+        self.books.push(book(1)); self.by.insert(t.clone(), book(2)); self.last = Some(book(3));
+    }
+}
+fn shelf() -> String {
+    let mut s = Shelf { books: vec![], by: Default::default(), last: None };
+    s.put("a"); s.put("b");
+    s.books[0].pages.push(7);
+    s.put("c");
+    let last = s.last.as_ref().unwrap();
+    format!("{} {} {:?} {} {}{} {}", s.books.len(), s.books[1].title, s.books[0].pages, s.by["b"].pages[0], last.title, last.pages[0], s.books[2].mark.get())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,4 +118,5 @@ mod tests {
     #[test] fn calls_happen_once() { let mut s = Source::default(); assert_eq!(s.both(), (1, 2)); assert_eq!(s.asked, 2); }
     #[test] fn a_map_behind_a_lock() { let o = Once::default(); let a = ["1".to_string()]; assert_eq!([o.first("r", &a), o.first("r", &a), o.first("r", &[]), o.first("s", &a), o.first("r", &a)], [true, false, true, true, false]); }
     #[test] fn locks_end_in_time() { let c = Counter::new(); assert_eq!(c.hit("a"), 14); assert_eq!(c.hit("b"), 27); }
+    #[test] fn t_shelf() { assert_eq!(shelf(), "3 b [1, 7] 2 c3 1"); }
 }

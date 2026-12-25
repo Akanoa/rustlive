@@ -247,7 +247,7 @@ impl In {
     fn write(&mut self, t: &V, v: V) -> R<()> {
         match (t, &v) {
             (V::Ext(x), _) if !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); return self.write(&i, v); }
-            (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.name)); } }
+            (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.rust())); } }
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => d.f.borrow_mut()[*i as usize] = v,
             (V::PIdx(a, i), _) => a.v.borrow_mut()[*i as usize] = v,
@@ -410,7 +410,7 @@ impl In {
     /// Field `f` of `b`, which has been evaluated: that must not happen twice.
     #[inline(never)]
     fn field_of(&mut self, mut b: V, f: &FieldRef) -> R {
-        if let V::Ext(x) = &b { let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.name)) }; b = v; }
+        if let V::Ext(x) = &b { let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.rust())) }; b = v; }
         if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
         // `web::Form(x)` and friends are represented by `x` itself.
         if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
@@ -719,7 +719,7 @@ impl In {
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.name.split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.rust().split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);

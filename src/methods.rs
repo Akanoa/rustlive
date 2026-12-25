@@ -60,7 +60,7 @@ impl In {
         let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "source");
         if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, h) { return v; } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
-            M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
+            M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
             M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } }
             M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref if x.opens() => return Ok(me),
@@ -72,7 +72,7 @@ impl In {
                 if let Some(f) = self.p.method(&t, name) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
             }
             match m {
-                M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.name)), Ok),
+                M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
                 M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
                 M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
                 _ if x.open().is_some() => {}

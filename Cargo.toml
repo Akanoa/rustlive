@@ -13,9 +13,10 @@ quote = "1"
 corosensei = "0.3"
 serde_json = { version = "1", optional = true }
 
-# Without `cli`, this is only what runs inside of your app.
+# `live`, without `cli`, is what runs inside of your app. It needs RUSTC_BOOTSTRAP (see src/ask.rs).
 [features]
 default = ["cli"]
+live = []
 cli = ["dep:serde_json"]
 
 [[bin]]
