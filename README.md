@@ -11,7 +11,9 @@ changed. Everything else, including every crate you depend on, stays compiled.
     ./target/release/rustlive hybrid path/to/your/crate run
 
 Then edit any file under `src/`. If an edit needs something that was never
-compiled before, rustlive says what, rebuilds and restarts the app by itself.
+compiled before, rustlive compiles only that and loads it into the running app,
+in about a second. Changed types and signatures need a new build of the app. The
+old version keeps running until the new one is ready.
 
 **This is a development toy. Never use it in production.** It holds raw pointers
 into compiled code and trusts that your code would pass the borrow checker.
@@ -25,6 +27,17 @@ into compiled code and trusts that your code would pass the borrow checker.
    wrapper. It also generates conversions for your own types, and a check at the
    entry of each function: "edited since the build?"
 3. rustc compiles the result, and the wrappers it rejects are dropped.
+
+When you save, the edit runs interpreted right away. In the background, rustc
+checks it, shows its errors, and tells whether something is missing:
+
+- A call that the app never made gets its wrapper.
+- A function that the interpreter cannot run (`json!`, `select!`, threads...) is
+  compiled in its new version, with the types and helpers you added next to it.
+
+This becomes a small library. What the app already has is replaced by its address
+in the app, so there is one copy of every counter and setting. If that cannot be
+guaranteed, rustlive builds the app again instead.
 
 Interpreted code works on your values where they are in memory, not on copies. It
 can look into a type that cannot be cloned or rebuilt, and change it through
@@ -50,11 +63,15 @@ lines, with no code written for it:
 |---|---|---|
 | Edit a handler, get the new HTTP response | 4.2 ms | 3.2 s (build + restart) |
 | Edit an SQL query, get the new HTTP response | 4.8 ms | not measured |
-| Edit that needs a call never compiled before | 22 s | not measured |
-| First setup, once per project | 32 s, plus a build | |
+| Edit that needs a call never compiled before | 0.9 s, no restart | not measured |
+| Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
+| The same, if you look 1.5 s after saving | 2 ms | |
+| Changed signature | 10 s, the old version answers meanwhile | not measured |
+| Very first run, from an empty folder | 6 min, 3.4 GB | 1.7 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
 | 36 HTTP requests compared with plain cargo | 36 identical | |
+| The same with every editable function compiled alone | 36 identical | |
 
 75 of its 83 functions can be edited live.
 
@@ -68,7 +85,6 @@ methods of generic types (49).
 |---|---|---|
 | Start it, nothing edited | 8 ms | 5 ms |
 | Start it with an edited function | 99 ms | |
-| First setup, once per project | 2 min, plus a build | |
 | Its 506 unit tests, nothing edited | 506 pass | 506 pass |
 | Its 924 integration tests, nothing edited | 922 pass | 922 pass |
 
@@ -78,27 +94,35 @@ machine this was measured on.
 With everything interpreted at once except 11 functions, the results are the
 same: 506 and 922 pass. Those 11 use something that is not supported, and say so.
 
+If they are too much for the interpreter, 383 of the 447 can be compiled alone. That
+they compile was checked, not that they behave the same.
+
 Interpreting each of the 447 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
 | 254 | reached by these tests, and all 506 pass |
 | 160 | not reached by these tests |
-| 31 | refused before running: "needs a rebuild" |
+| 31 | refused before running, so they would be compiled |
 | 2 | stop while running, with an error that says why |
 
 ## Limits
 
-- No type checking and no borrow checking. Run `cargo check` next to it.
-- These need a rebuild: new functions, changed signatures or types, new calls
-  into other crates, `main`, generic functions called from compiled code, methods
-  of generic types, functions that return iterators or trait objects.
-- Not supported in an edited function: closures handed to other threads,
-  creating an `Rc` or `RefCell`, user macros, `select!`, `join!`, `&mut` slices,
-  128-bit integers, fields of other crates' types, `query!` columns with a type
-  override.
-- Some of this only shows when the code runs. That call then panics, and the
-  function goes back to its compiled version until the rebuild.
+- The interpreter checks neither types nor borrows. rustc's errors show a moment
+  after you save, and by then the edit is already running.
+- These need a new build of the app: changed signatures, changed types that
+  compiled code knows, `main`, generic functions called from compiled code,
+  methods of generic types, functions that return iterators or trait objects.
+- The interpreter does not support closures handed to other threads, creating an
+  `Rc` or `RefCell`, user macros, `select!`, `join!`, `&mut` slices, 128-bit
+  integers, fields of other crates' types, `query!` columns with a type override.
+  Functions that use them are compiled alone, or with the app if that fails.
+- Some of this only shows when the code runs. That one call then panics, and the
+  next one gets the compiled version.
+- Loading code into the running app works on x86-64 Linux only, and with
+  `hybrid ... run`. Compiling single functions needs a `src/lib.rs`. Without these,
+  the app is built again.
+- New files under `src/` are only seen by the next build.
 - Where Rust would pick a method or a value by its type and rustlive cannot tell
   which one is meant, it refuses.
 - An integer literal gets its type when it meets a typed value, so overflow on
@@ -117,6 +141,7 @@ Interpreting each of the 447 alone, and running the 506 unit tests each time:
     ./target/release/rustlive watch-test demo/calc/src     # edit demo/calc/src/main.rs
     ./check.sh                                             # compare output with rustc, and
                                                            # run demo/tricky both ways
+    ./demo/live/run.sh                                     # edit a program while it runs
 
 ## Debugging
 

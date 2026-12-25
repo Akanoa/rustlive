@@ -454,7 +454,7 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
 
 // ---- writing ----
 
-struct Gen { p: Prog, /** File, line and wrapper of every call. */ places: std::cell::RefCell<Vec<(PathBuf, usize, String)>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, wide: BTreeMap<PathBuf, Vec<(usize, String)>>, narrow: BTreeMap<PathBuf, Vec<(usize, String)>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
+struct Gen { p: Prog, /** File, line and wrapper of every call. */ places: std::cell::RefCell<Vec<(PathBuf, usize, String)>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
@@ -499,9 +499,9 @@ impl Gen {
             let g: HashSet<String> = x.sig.generics.params.iter().chain(x.imp.iter().flat_map(|i| i.2.params.iter())).filter_map(|g| if let GenericParam::Type(t) = g { Some(t.ident.to_string()) } else { None }).collect();
             if !g.is_empty() { scopes.entry((*x.file).clone()).or_default().push((x.sig.fn_token.span.start().line, x.body.brace_token.span.close().end().line, g)); }
         }
-        let (lib, mut wide, mut narrow) = (root.join("lib.rs").exists(), BTreeMap::new(), BTreeMap::new());
-        for (file, text) in &src { let mut l = vec![]; let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; widen(&items, lib, &mut l); wide.insert(file.clone(), l); let mut l = vec![]; if lib { widen(&items, false, &mut l); } narrow.insert(file.clone(), l); }
-        Ok(Gen { p, places: Default::default(), scopes, narrow, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
+        let (lib, mut wide) = (root.join("lib.rs").exists(), BTreeMap::new());
+        for (file, text) in &src { let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(&items, *file == root.join("lib.rs"), all, uses, &mut l); ways.push(l); } wide.insert(file.clone(), ways); }
+        Ok(Gen { p, places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     fn generics(&self, file: &str, line: usize) -> HashSet<String> {
         self.scopes.get(&self.root.parent().unwrap().join(file)).into_iter().flatten().filter(|s| s.0 <= line && line <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
@@ -953,15 +953,16 @@ impl Gen {
                 let (params, _, wher) = g.split_for_impl();
                 let mut decl = f.sig.clone();
                 for a in &mut decl.inputs { match a { FnArg::Receiver(r) => if r.reference.is_none() { r.mutability = None; }, FnArg::Typed(t) => *t.pat = syn::parse_quote!(_) } }
-                let _ = writeln!(out, "trait __Over: Sized {{ {}; }}\n{}", go(quote::quote!(#decl)), go(quote::quote!(impl #params __Over for #t #wher { #(#attrs)* #sig #body })));
+                let lt: Vec<_> = g.lifetimes().map(|l| &l.lifetime).collect();
+                let _ = writeln!(out, "{}\n{}", go(quote::quote!(trait __Over #params: Sized #wher { #decl; })), go(quote::quote!(impl #params __Over<#(#lt),*> for #t #wher { #(#attrs)* #sig #body })));
                 let t = elided(t);
                 if let Some(how) = f.key.split("::fmt@").nth(1) {
                     // Its native version formats the value. This one has to be asked for.
                     let how = if how == "Debug" { "Debug" } else { "Display" };
-                    let _ = writeln!(out, "struct __Fmt<'a>(&'a {t});\nimpl ::std::fmt::{how} for __Fmt<'_> {{ fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ <{t} as __Over>::fmt(self.0, f) }} }}", t = txt(&i.0));
+                    let _ = writeln!(out, "struct __Fmt<T>(T);\nimpl {} ::std::fmt::{how} for __Fmt<&{t}> {{ fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {{ <{t} as __Over>::fmt(self.0, f) }} }}", params.to_token_stream(), t = go(i.0.to_token_stream()));
                     if !l.contains("&*x));") { return None; }
                     l = l.replace("&*x));", "__Fmt(&*x)));");
-                    let _ = writeln!(out, "pub fn register(r: &mut Reg) {{\n{}\n}}", l.replace("crate::", &format!("::{lib}::")));
+                    let _ = writeln!(out, "pub fn register(r: &mut Reg) {{\n{}\n}}", outside(&l, lib));
                     return Some(out);
                 }
                 let old = match &i.1 { None => format!("<{t}>::{name}("), Some(tr) => format!("<{t} as {}>::{name}(", elided(tr)) };
@@ -969,7 +970,7 @@ impl Gen {
                 l = l.replace(&old, &format!("<{t} as __Over>::{name}("));
             }
         }
-        let _ = writeln!(out, "pub fn register(r: &mut Reg) {{\n{}\n}}", l.replace("crate::", &format!("::{lib}::")));
+        let _ = writeln!(out, "pub fn register(r: &mut Reg) {{\n{}\n}}", outside(&l, lib));
         Some(out)
     }
     /// The check at a function's entry: edited since the build? Then interpret it.
@@ -1130,7 +1131,8 @@ impl Gen {
             if let Some(l) = self.native(f).and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
             if let Some(l) = self.entry(f).filter(ok) { sum.entry += 1; let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((f.body.brace_token.span.open().byte_range().end, format!("\n{}", mark(&l)))); }
         }
-        for (file, l) in if bad.contains(NARROW) { &self.narrow } else { &self.wide } { edits.entry(file.clone()).or_default().extend(l.iter().cloned()); }
+        let way = NARROW.iter().filter(|n| bad.contains(**n)).count();
+        for (file, l) in &self.wide { edits.entry(file.clone()).or_default().extend(l[way].iter().cloned()); }
         reg.push('\n');
         if self.cache.is_none() { let mut l = vec![]; self.shims(&mut l); self.cache = Some(l); }
         let calls = self.cache.as_ref().unwrap();
@@ -1195,7 +1197,7 @@ fn strip(k: &str) -> String { k.trim_start_matches("lib::").trim_start_matches("
 /// Private modules and types become visible to the generated module.
 /// The wrappers are in other modules than the types they name. With a library, a
 /// patch names them from another crate even.
-fn widen(l: &[Item], all: bool, out: &mut Vec<(usize, String)>) {
+fn widen(l: &[Item], top: bool, all: bool, uses: bool, out: &mut Vec<(usize, String)>) {
     for i in l {
         // A function that is compiled again, outside of the app, uses what its module has.
         if all {
@@ -1204,12 +1206,14 @@ fn widen(l: &[Item], all: bool, out: &mut Vec<(usize, String)>) {
             match i {
                 Item::Fn(f) => open(&f.vis, f.sig.span().byte_range().start),
                 Item::Static(f) => open(&f.vis, f.static_token.span.byte_range().start),
+                // Those that other modules see: through `use super::*`, at the top of the crate.
+                Item::Use(u) if uses && (matches!(u.vis, Visibility::Restricted(_)) || top && !txt(&u.tree).contains('*')) => open(&u.vis, u.use_token.span.byte_range().start),
                 Item::Struct(s) => for f in &s.fields { open(&f.vis, f.ident.as_ref().map_or_else(|| f.ty.span(), |i| i.span()).byte_range().start); },
                 Item::Impl(x) if x.trait_.is_none() => for i in &x.items { match i { syn::ImplItem::Fn(f) => open(&f.vis, f.sig.span().byte_range().start), syn::ImplItem::Const(c) => open(&c.vis, c.const_token.span.byte_range().start), _ => {} } },
                 _ => {}
             }
         }
-        let (v, s) = match i { Item::Mod(m) => { if let Some((_, l)) = &m.content { widen(l, all, out); } (&m.vis, m.mod_token.span) } Item::Struct(s) => (&s.vis, s.struct_token.span), Item::Enum(s) => (&s.vis, s.enum_token.span), Item::Type(s) => (&s.vis, s.type_token.span), Item::Const(s) => (&s.vis, s.const_token.span), Item::Trait(s) if s.unsafety.is_none() => (&s.vis, s.trait_token.span), _ => continue };
+        let (v, s) = match i { Item::Mod(m) => { if let Some((_, l)) = &m.content { widen(l, false, all, uses, out); } (&m.vis, m.mod_token.span) } Item::Struct(s) => (&s.vis, s.struct_token.span), Item::Enum(s) => (&s.vis, s.enum_token.span), Item::Type(s) => (&s.vis, s.type_token.span), Item::Const(s) => (&s.vis, s.const_token.span), Item::Trait(s) if s.unsafety.is_none() => (&s.vis, s.trait_token.span), _ => continue };
         match v {
             Visibility::Inherited => out.push((s.byte_range().start, if all { "pub " } else { "pub(crate) " }.into())),
             Visibility::Restricted(r) if all => { out.push((r.pub_token.span.byte_range().start, "pub /*".into())); out.push((r.paren_token.span.close().byte_range().end, "*/".into())); }
@@ -1259,14 +1263,15 @@ fn look(krate: &Path, out: &Path) -> Res<(PathBuf, Found)> {
     let old = texts(&src);
     let _ = std::fs::remove_dir_all(&src); let _ = std::fs::remove_dir_all(&new);
     mirror(krate, &next)?; copy(&krate.join("src"), &src)?;
-    put(&next.join("Cargo.toml"), &manifest(krate, "")?)?;
+    put(&next.join("Cargo.toml"), &(manifest(krate, "")? + PROFILE))?;
     let wrap = out.join("rustc-dump.sh");
     script(&wrap, "#!/bin/sh\n# Generated by rustlive: rustc, plus a dump of the types it inferred.\nexport RUSTC_BOOTSTRAP=1\nexec \"$@\" -Zdump-mir=built -Zdump-mir-dir=\"$RUSTLIVE_DUMP\" -Zmir-include-spans=yes -Ztrim-diagnostic-paths=no -Zdump-mir-exclude-pass-number=yes\n")?;
     // Says that `dump` is complete and belongs to what rustc remembers.
     let (mark, id) = (out.join("dump.txt"), format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version()));
     let whole = std::fs::read_to_string(&mark).map_or(true, |m| m != id) || old.is_empty();
     let _ = std::fs::remove_file(&mark);
-    let check = out.join("check");
+    // The same folder as for the app: most libraries are then there only once.
+    let check = out.join("target");
     if whole { let _ = std::fs::remove_dir_all(&dump); let _ = std::fs::remove_dir_all(check.join("debug/incremental")); }
     let r = Command::new("cargo").current_dir(&next).args(["check", if krate.join("src/lib.rs").exists() { "--lib" } else { "--bins" }]).env("RUSTC_WORKSPACE_WRAPPER", &wrap).env("RUSTLIVE_DUMP", &new).env("CARGO_INCREMENTAL", "1").env("CARGO_TARGET_DIR", &check).output().map_err(|e| e.to_string())?;
     if !r.status.success() {
@@ -1321,7 +1326,7 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, before: &[u64], whole: &[
     let mut g = Gen::new(&next.join("src"), krate.join("src"), found)?;
     g.alias = aliases(&next, &out);
     // Building it again replaces the libraries. What fits those does not fit the app.
-    if app.libs.iter().any(|(f, s)| crate::stamp(f) != *s) { return Err("the app was built again since".into()); }
+    if let Some((f, _)) = app.libs.iter().find(|(f, s)| crate::stamp(f) != *s) { return Err(format!("the app was built again since: {}", f.file_name().unwrap_or_default().to_string_lossy())); }
     let mut have = app.have.clone();
     for i in 0..n { ids(&dir.join(format!("{i}.rs")), &mut have); }
     let mut lines = vec![]; g.shims(&mut lines);
@@ -1358,7 +1363,7 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, before: &[u64], whole: &[
         let mut help = BTreeMap::new();
         let text = g.share("", &text, &bad, &mut help);
         let mut all = format!("#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{mods}{}#[no_mangle]\npub fn rustlive_patch(r: &mut Reg) {{\n{text}}}\n", help.into_values().collect::<String>());
-        if let Some(l) = &args.lib { all = all.replace("crate::", &format!("::{l}::")); }
+        if let Some(l) = &args.lib { all = outside(&all, l); }
         put(&src, &all)?;
         let r = Command::new("rustc").envs(args.env.iter().cloned()).env("RUSTC_BOOTSTRAP", "1").args(["--crate-name", "rustlive_patch", "--crate-type", "lib", "--emit=obj", "--error-format=json", "-Ccodegen-units=1", "-Cdebuginfo=0", "-Zshare-generics=no"]).arg(format!("-Cmetadata=patch{n}")).args(&args.args).arg(&src).arg("-o").arg(&obj).output().map_err(|e| e.to_string())?;
         step("compiling");
@@ -1393,7 +1398,7 @@ impl Running {
         for f in l { ids(&f, &mut have); }
         let kept = Kept::read(&out.join("args"), exe).map(|k| k.args).unwrap_or_default();
         // Only the app's own library can change under us.
-        let libs = kept.iter().filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&out)).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
+        let libs = kept.iter().filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&out) && p.is_file()).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
         Running { exe: exe.into(), base: out.join(base).join("src"), have, libs }
     }
 }
@@ -1426,7 +1431,12 @@ impl Kept {
         Ok(Kept { args, env, lib, libs })
     }
 }
-const NARROW: &str = "!everything public";
+/// The interpreter needs these to be fast. Every copy of the app says so, or cargo
+/// would build them once for each.
+const PROFILE: &str = "\n[profile.dev.package.syn]\nopt-level = 3\n[profile.dev.package.proc-macro2]\nopt-level = 3\n";
+/// Generated code for inside of the app, as seen from another crate.
+fn outside(s: &str, lib: &str) -> String { s.replace("crate ::", "crate::").replace("crate::", &format!("::{lib}::")) }
+const NARROW: [&str; 2] = ["!public imports", "!everything public"];
 /// With `build`, the app is built at once if we know what rustc will not take.
 /// `base` is the name of the folder for a copy of the source as it was built.
 pub fn generate(krate: &Path, base: &str, build: bool, verbose: bool) -> Res<Summary> {
@@ -1445,7 +1455,7 @@ pub fn generate(krate: &Path, base: &str, build: bool, verbose: bool) -> Res<Sum
     copy(&next.join("src"), &base.join("src"))?; copy(&next.join("src"), &app.join("src"))?;
     put(&base.join("stamps.txt"), &stamps)?;
     let me = env!("CARGO_MANIFEST_DIR");
-    put(&app.join("Cargo.toml"), &(manifest(&krate, &format!("\n[dependencies.rustlive]\npath = {me:?}\n"))? + "\n[profile.dev.package.rustlive]\nopt-level = 3\n[profile.dev.package.syn]\nopt-level = 3\n[profile.dev.package.proc-macro2]\nopt-level = 3\n"))?;
+    put(&app.join("Cargo.toml"), &(manifest(&krate, &format!("\n[dependencies.rustlive]\npath = {me:?}\n"))? + "\n[profile.dev.package.rustlive]\nopt-level = 3" + PROFILE))?;
     let lib = krate.join("src/lib.rs").exists();
     step("copying");
     let mut g = Gen::new(&base.join("src"), krate.join("src"), found)?;
@@ -1485,7 +1495,7 @@ pub fn generate(krate: &Path, base: &str, build: bool, verbose: bool) -> Res<Sum
         }
         if verbose { eprintln!("round {round}: {} dropped so far (writing {:.1} s, rustc {:.1} s)", bad.len(), wrote.as_secs_f64(), (t.elapsed() - wrote).as_secs_f64()); }
         // Making everything public can give errors of its own. Patches can do less without.
-        if bad.len() == n && lib && bad.insert(NARROW.into()) { continue; }
+        if bad.len() == n && lib { if let Some(x) = NARROW.iter().find(|x| !bad.contains(**x)) { if verbose { eprintln!("{x} does not work here: {first}"); } bad.insert(x.to_string()); continue; } }
         if bad.len() == n { return Err(format!("generated code does not compile:\n{first}\n{}", if first.is_empty() { String::from_utf8_lossy(&r.stderr).into_owned() } else { String::new() })); }
     }
     Err("gave up after 40 rounds".into())
