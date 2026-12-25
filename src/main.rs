@@ -54,7 +54,7 @@ fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
         let _ = std::fs::remove_file(&flag);
         let _ = std::fs::remove_dir_all(&patches);
         let _ = std::fs::create_dir_all(&patches);
-        let info = rustlive::gen::Running::new(dir, &exe);
+        let info = rustlive::gen::Running::new(dir, base, &exe);
         // In the app's own folder, so that it finds its files.
         let app = match std::process::Command::new(&exe).current_dir(dir).args(&rest).env("LIVE_REBUILD", &flag).env("LIVE_PATCH", &patches).env("LIVE_BASE", out.join(base).join("src")).spawn() { Ok(a) => a, Err(e) => { eprintln!("[rustlive] {}: {e}", exe.display()); return None; } };
         eprintln!("[rustlive] running {name}");
@@ -72,9 +72,9 @@ fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
         let ask = patches.join("ask");
         let text = std::fs::read_to_string(&ask).unwrap_or_default();
         let mut l = text.lines();
-        if let Some((n, at)) = l.next().and_then(|s| { let (n, at) = s.split_once(' ')?; Some((n.parse().ok()?, at.parse().ok()?)) }) {
+        if let Some((n, at, maybe)) = l.next().and_then(|s| { let mut p = s.split(' '); Some((p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()? == "maybe")) }) {
             let _ = std::fs::remove_file(&ask);
-            let r = match rustlive::gen::patch(dir, &info, at, n, &l.collect::<Vec<_>>(), log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
+            let r = match rustlive::gen::patch(dir, &info, at, n, &l.collect::<Vec<_>>(), maybe, log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
             let new = patches.join("answer.new");
             let _ = std::fs::write(&new, r).and_then(|_| std::fs::rename(&new, patches.join("answer")));
         }

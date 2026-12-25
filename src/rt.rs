@@ -484,7 +484,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => {{ use $crate::rt::probe::*; le
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -517,10 +517,11 @@ fn last_two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)
 pub struct Setup { pub src: &'static str, pub base: &'static str, pub register: fn(&mut Reg), /** Runs a task without letting it change threads, if this runtime would. */ pub stay: Option<fn(Task)> }
 static SETUP: OnceLock<Setup> = OnceLock::new();
 static GEN: AtomicU64 = AtomicU64::new(0);
+static EDITS: AtomicU64 = AtomicU64::new(0);
 /// The edited functions as of some generation, so that threads which never reach
 /// one of them do not have to load the program.
 static HOT: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> = std::sync::RwLock::new((0, std::collections::BTreeSet::new()));
-struct Live { gen: u64, list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+struct Live { gen: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
     static REG: RefCell<Option<(usize, Rc<Reg>)>> = const { RefCell::new(None) };
@@ -550,6 +551,7 @@ static BROKEN: AtomicU64 = AtomicU64::new(u64::MAX);
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Asks `rustlive hybrid <dir> run`, which is waiting for this, for the compiled
 /// code that the current source needs. `had` is how many patches the caller knows.
+/// Without `what`, only in case that rustc knows of something that we do not.
 fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     // What did not work, so that every thread does not try it again.
     static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
@@ -563,11 +565,11 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     let this = (GEN.load(Relaxed), format!("{what} {}", whole.join(" ")));
     if *one == this { return false; }
     let t = std::time::Instant::now();
-    say(if whole.is_empty() { format!("new to the running app, compiling it: {what}") } else { format!("compiling {}: {what}", whole.join(", ")) });
+    if !what.is_empty() { say(if whole.is_empty() { format!("new to the running app, compiling it: {what}") } else { format!("compiling {}: {what}", whole.join(", ")) }); }
     let (ask, answer) = (dir.join("ask"), dir.join("answer"));
     let _ = std::fs::remove_file(&answer);
     let new = dir.join("ask.new");
-    if std::fs::write(&new, format!("{n} {}\n{}", &raw const __rustlive_anchor as usize, whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
+    if std::fs::write(&new, format!("{n} {} {}\n{}", &raw const __rustlive_anchor as usize, if what.is_empty() { "maybe" } else { "now" }, whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
     let r = loop {
         if let Ok(s) = std::fs::read_to_string(&answer) { break s; }
         if t.elapsed().as_secs() > 120 { return false; }
@@ -576,7 +578,7 @@ fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     match r.strip_prefix("ok ").ok_or_else(|| r.clone()).and_then(|f| load(Path::new(f))) {
         Ok(f) => { PATCHES.lock().unwrap().push(f); COUNT.store(n + 1, Release); say(format!("added in {:.0} ms, without a restart", t.elapsed().as_secs_f64() * 1e3)); true }
         Err(e) => {
-            if e.starts_with(crate::gen::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else { say(format!("not possible while running: {e}")); }
+            if e.starts_with(crate::gen::BROKEN) { say(e); BROKEN.store(this.0, Relaxed); } else if !what.is_empty() { say(format!("not possible while running: {e}")); }
             *one = this;
             false
         }
@@ -602,7 +604,7 @@ fn say(s: String) { eprintln!("[live] {s}"); }
 /// Every thread finds out about an edit by itself. The first one says so.
 fn say_once(what: &str, more: &str) {
     static SAID: std::sync::Mutex<(u64, std::collections::BTreeSet<String>)> = std::sync::Mutex::new((0, std::collections::BTreeSet::new()));
-    let (mut s, g) = (SAID.lock().unwrap_or_else(|e| e.into_inner()), GEN.load(Relaxed));
+    let (mut s, g) = (SAID.lock().unwrap_or_else(|e| e.into_inner()), EDITS.load(Relaxed));
     if s.0 != g { *s = (g, Default::default()); }
     if s.1.insert(what.into()) { say(format!("{what}{more}")); }
 }
@@ -624,7 +626,7 @@ pub fn init(s: Setup) {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1));
             let now: Vec<Option<Stamp>> = l.iter().map(|f| stamp(f)).collect();
-            if now != seen { seen = now; GEN.fetch_add(1, Relaxed); }
+            if now != seen { seen = now; EDITS.fetch_add(1, Relaxed); GEN.fetch_add(1, Relaxed); }
         }
     });
     // What an edit needs, new compiled code or even a new version of the app, takes a
@@ -634,7 +636,17 @@ pub fn init(s: Setup) {
         loop {
             std::thread::sleep(std::time::Duration::from_millis(1));
             let g = GEN.load(Relaxed);
-            if g != last { last = g; let _ = std::panic::catch_unwind(|| { current(); }); }
+            if g == last { continue; }
+            last = g;
+            let more = std::panic::catch_unwind(|| {
+                // It runs already. Now ask rustc, which sees more: a call that has a wrapper,
+                // but not for these types, or code that does not compile.
+                let p = current();
+                let l: Vec<&str> = p.fns.iter().filter(|f| f.live.get() && !f.over.get() && f.built.is_some()).map(|f| f.key.as_str()).collect();
+                !l.is_empty() && patch("", COUNT.load(Acquire), &l)
+            });
+            // Every thread looks again at what the last edit changed.
+            if more.unwrap_or(false) && GEN.compare_exchange(last, last + 1, Relaxed, Relaxed).is_ok() { last += 1; let _ = std::panic::catch_unwind(current); }
         }
     }); }
 }
@@ -672,7 +684,7 @@ fn start() -> Live {
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{k}"); } std::process::exit(0); }
     let root = PathBuf::from(s.src);
-    Live { gen: 0, list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
+    Live { gen: 0, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -693,11 +705,15 @@ fn sync(l: &mut Live) {
         match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
     let mut why = vec![];
-    let changed = p.finish();
+    let mut changed = p.finish();
+    if changed.is_empty() { changed = std::mem::take(&mut l.last); }
+    // A compiled new version has copies of what was added around it, maybe of this.
+    if !changed.is_empty() { for f in p.fns.iter().filter(|f| f.over.get()) { if !changed.contains(&f.key) { changed.push(f.key.clone()); } } }
+    l.last = changed.clone();
     // Calls that no compiled code makes yet can be added to the running app. With them
     // we ask for the function itself in its new version, in case that is not enough.
     let (had, g) = (COUNT.load(Acquire), reg());
-    let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g).err()?))).filter(|x| !x.1.is_empty()).collect();
+    let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g, &l.text).err()?))).filter(|x| !x.1.is_empty()).collect();
     if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>()) { for f in &p.fns { *f.code.borrow_mut() = None; } }
     p.provided = provided(&reg());
     let reg = reg();
@@ -707,23 +723,33 @@ fn sync(l: &mut Live) {
         // Undoing an edit brings the compiled version back.
         if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say_once(&format!("{k}: back to the compiled version"), ""); continue; }
         f.over.set(false);
-        if let Ok(Some(n)) = over(p, i as usize, &reg) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{k}: new version compiled"), ""); continue; }
+        if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{k}: new version compiled"), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
-        match r { Ok(()) => { f.live.set(true); say_once(&format!("{k}: updated"), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } Err(e) => { f.live.set(false); why.push(format!("{k}: {e}")); } }
+        match r { Ok(()) => { f.live.set(true); say_once(&format!("{k}: updated"), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
+            Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{k}: {e}")); } } }
     }
     for s in p.stale.drain(..) { why.push(format!("type {s} changed")); }
     if !why.is_empty() {
         rebuild(&why.join("; "));
     }
 }
+/// Which version of what is new in its module.
+fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
+    let src = PathBuf::from(SETUP.get().unwrap().src);
+    // The file with the longest name that fits: `a::b` may be in a file of `a`.
+    let Some((file, m)) = text.keys().map(|p| (p, module(&src, p))).filter(|x| f.module == x.1 || f.module.strip_prefix(&x.1).map_or(false, |r| r.starts_with("::"))).max_by_key(|x| x.1.len()) else { return 0 };
+    let built = std::fs::read_to_string(base().join(file.strip_prefix(&src).unwrap())).unwrap_or_default();
+    crate::prog::added(&built, &text[file], &f.module[m.len()..]).1
+}
 /// The compiled new version of this function, if it needs one and there is one. An
 /// error if there is not: why it needs one, or nothing if it cannot have one.
-fn over(p: &Prog, i: usize, g: &Reg) -> Result<Option<Native>, String> {
+fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<Option<Native>, String> {
     let f = &p.fns[i];
     let Some(b) = &f.built else { return Ok(None) };
     if b.0 != f.sig || *b.1 == *f.body || !g.entries.contains(&*f.key) { return Err(String::new()); }
-    let Err(e) = check(p, i, g) else { return Ok(None) };
-    let v = crate::prog::finger(&f.sig, &f.body);
+    // Most functions never had a compiled version: do not even look.
+    let v = if g.over.iter().any(|x| x.0 == f.key) { crate::prog::finger(&f.sig, &f.body, added(f, text)) } else { 0 };
+    let e = if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { "uses a call that needs a new type".to_string() } else { let Err(e) = check(p, i, g) else { return Ok(None) }; e };
     g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v).map(|x| Some(x.2)).ok_or(e)
 }
 /// The source as it was built.
@@ -775,7 +801,7 @@ fn finish(key: &str, r: R) -> V {
                     f.live.set(false);
                     // The next call gets this version after all, compiled.
                     if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && patch(&s, COUNT.load(Acquire), &[key]) {
-                        let v = crate::prog::finger(&f.sig, &f.body);
+                        let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| l.borrow().as_ref().map_or(0, |l| added(f, &l.text))));
                         if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {key}: not supported: {s}. It is compiled now, try again"); }
                     }
                 }

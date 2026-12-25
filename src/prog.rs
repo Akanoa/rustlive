@@ -46,8 +46,28 @@ pub struct FnE {
 }
 pub struct Global { pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
 
-/// Tells versions of a function apart.
-pub fn finger(sig: &Signature, body: &Block) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); quote::quote!(#sig #body).to_string().hash(&mut h); h.finish() }
+/// Tells versions of a function apart. `more`: of what comes along with it.
+pub fn finger(sig: &Signature, body: &Block, more: u64) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (quote::quote!(#sig #body).to_string(), more).hash(&mut h); h.finish() }
+/// The items of a module inside of this file, `a::b` or nothing for the file's own.
+pub fn items_of(text: &str, inner: &str) -> Option<Vec<Item>> {
+    let mut l = syn::parse_file(text).ok()?.items;
+    for m in inner.split("::").filter(|m| !m.is_empty()) { l = l.into_iter().find_map(|i| match i { Item::Mod(x) if x.ident == m => x.content.map(|c| c.1), _ => None })?; }
+    Some(l)
+}
+/// What was added to this module since the build. The app does not have it, so a
+/// function that is compiled again takes it along. And a number for this version of it.
+pub fn added(built: &str, now: &str, inner: &str) -> (Vec<Item>, u64) {
+    let title = |i: &Item| match i { Item::Fn(x) => Some(format!("fn {}", x.sig.ident)), Item::Struct(x) => Some(format!("type {}", x.ident)), Item::Enum(x) => Some(format!("type {}", x.ident)), Item::Type(x) => Some(format!("type {}", x.ident)), Item::Trait(x) => Some(format!("type {}", x.ident)), Item::Const(x) => Some(format!("const {}", x.ident)), Item::Static(x) => Some(format!("const {}", x.ident)), Item::Macro(x) => x.ident.as_ref().map(|i| format!("macro {i}")), _ => None };
+    let known: std::collections::HashSet<String> = items_of(built, inner).unwrap_or_default().iter().filter_map(title).collect();
+    let items = items_of(now, inner).unwrap_or_default();
+    let new: std::collections::HashSet<String> = items.iter().filter_map(title).filter(|t| !known.contains(t)).collect();
+    let l: Vec<Item> = items.into_iter().filter(|i| match i { Item::Impl(x) => new.contains(&format!("type {}", ty_name(&x.self_ty))), i => title(i).map_or(false, |t| new.contains(&t)) }).collect();
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for i in &l { quote::quote!(#i).to_string().hash(&mut h); }
+    let n = if l.is_empty() { 0 } else { h.finish() };
+    (l, n)
+}
 #[derive(Default)]
 pub struct Prog {
     pub types: Vec<Ty>,

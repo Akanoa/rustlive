@@ -454,7 +454,7 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
 
 // ---- writing ----
 
-struct Gen { p: Prog, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, wide: BTreeMap<PathBuf, Vec<(usize, String)>>, narrow: BTreeMap<PathBuf, Vec<(usize, String)>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
+struct Gen { p: Prog, /** File, line and wrapper of every call. */ places: std::cell::RefCell<Vec<(PathBuf, usize, String)>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>>, wide: BTreeMap<PathBuf, Vec<(usize, String)>>, narrow: BTreeMap<PathBuf, Vec<(usize, String)>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
@@ -501,7 +501,7 @@ impl Gen {
         }
         let (lib, mut wide, mut narrow) = (root.join("lib.rs").exists(), BTreeMap::new(), BTreeMap::new());
         for (file, text) in &src { let mut l = vec![]; let items = syn::parse_file(text).map_err(|e| e.to_string())?.items; widen(&items, lib, &mut l); wide.insert(file.clone(), l); let mut l = vec![]; if lib { widen(&items, false, &mut l); } narrow.insert(file.clone(), l); }
-        Ok(Gen { p, scopes, narrow, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
+        Ok(Gen { p, places: Default::default(), scopes, narrow, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     fn generics(&self, file: &str, line: usize) -> HashSet<String> {
         self.scopes.get(&self.root.parent().unwrap().join(file)).into_iter().flatten().filter(|s| s.0 <= line && line <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
@@ -509,6 +509,7 @@ impl Gen {
     /// Wrappers for every distinct call into other crates.
     fn shims(&self, out: &mut Vec<Line>) -> (usize, usize) {
         let mut seen = BTreeSet::new();
+        self.places.borrow_mut().clear();
         let top = self.root.parent().unwrap();
         let lines: HashMap<&str, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((f.strip_prefix(top).ok()?.to_str()?, t.lines().collect()))).collect();
         let (mut nc, mut nk) = (0, 0);
@@ -559,7 +560,7 @@ impl Gen {
                     if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
                 }
             }
-            if let Some(l) = self.shim(c, &n, &id, method) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
+            if let Some(l) = self.shim(c, &n, &id, method) { self.places.borrow_mut().push((top.join(&c.file), c.line, l.id.clone())); if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
         }
         for f in &self.futs {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
@@ -877,7 +878,7 @@ impl Gen {
     }
     /// The function in its new version, compiled outside of the app: it sees what its
     /// module sees, and a method becomes one of a trait that only we know.
-    fn over(&self, f: &FnE, lib: &str, bad: &HashSet<String>) -> Option<String> {
+    fn over(&self, f: &FnE, lib: &str, bad: &HashSet<String>, base: &Path) -> Option<String> {
         if f.sig.generics.type_params().next().is_some() { return None; }
         let at = |m: &str| { let m = strip(m); if matches!(m.as_str(), "lib" | "main") { format!("::{lib}") } else { format!("::{lib}::{m}") } };
         let here = at(&f.module);
@@ -923,17 +924,26 @@ impl Gen {
         if let Some(im) = &f.imp { if let Some(tr) = &im.1 { let t = &im.0; for n in &im.3 { let id = quote::format_ident!("{n}"); own.insert(n.clone(), quote::quote!(<#t as #tr>::#id)); } } }
         let go = |t: TokenStream| moved(fixed_up(t, &dir, &own), lib, &here).to_string();
         // The items of its module, which may be inside of the file's.
-        let mut items = syn::parse_file(self.src.get(&*f.file)?).ok()?.items;
         let file = module(&self.root, &f.file);
-        for m in f.module.strip_prefix(&file)?.split("::").filter(|m| !m.is_empty()) { items = items.into_iter().find_map(|i| match i { Item::Mod(x) if x.ident == m => x.content.map(|c| c.1), _ => None })?; }
+        let inner = f.module.strip_prefix(&file)?;
+        let built = std::fs::read_to_string(base.join(f.file.strip_prefix(&self.root).ok()?)).unwrap_or_default();
+        let text = self.src.get(&*f.file)?;
+        let items = crate::prog::items_of(text, inner)?;
+        let (added, more) = crate::prog::added(&built, text, inner);
         let mut out = format!("use {here}::*;\nuse ::rustlive::{{rt::{{self, Reg}}, value::*}};\n");
         for i in &items { if let Item::Use(u) = i { let mut u = u.clone(); u.vis = Visibility::Inherited; let _ = writeln!(out, "{}", go(quote::quote!(#u))); } }
+        for i in &added {
+            // One for every patch would not be one.
+            if matches!(i, Item::Static(_)) { return None; }
+            let _ = writeln!(out, "{}", go(quote::quote!(#i)));
+        }
         let same = |sig: &Signature, b: &syn::Block| *sig == f.sig && *b == *f.body;
         let attrs = items.iter().find_map(|i| match i { Item::Fn(x) if same(&x.sig, &x.block) => Some(x.attrs.clone()), Item::Impl(x) => x.items.iter().find_map(|i| if let syn::ImplItem::Fn(x) = i { if same(&x.sig, &x.block) { Some(x.attrs.clone()) } else { None } } else { None }), _ => None })?;
         let (sig, body, name) = (&f.sig, &*f.body, &f.sig.ident);
         let l = self.native(f)?;
         let l = if !bad.contains(&l.id) { l.code } else { l.alt.filter(|a| !bad.contains(&a.id))?.code };
-        let mut l = l.replacen(&format!("r.fns.push(({:?}, ", f.key), &format!("r.over.push(({:?}, {}, ", f.key, crate::prog::finger(&f.sig, &f.body)), 1);
+        // The list of `rejected.txt` is for wrappers. Here the function itself is what counts.
+        let mut l = l.replacen(&format!("r.fns.push(({:?}, ", f.key), &format!("r.over.push(({:?}, {}, ", f.key, crate::prog::finger(&f.sig, &f.body, more)), 1);
         match &f.imp {
             None => { let _ = writeln!(out, "{}", go(quote::quote!(#(#attrs)* pub #sig #body))); }
             Some(i) => {
@@ -1236,6 +1246,8 @@ fn manifest(krate: &Path, extra: &str) -> Res<String> {
 
 /// How the message starts if the reason is in your code, not in ours.
 pub const BROKEN: &str = "the crate does not compile";
+/// And if there is no need for a patch, or nothing it could have.
+pub const NOTHING: &str = "nothing that could be added";
 type Found = (Vec<Call>, Vec<Konst>, Vec<Named>, Closures);
 /// Every type in the current source, from rustc. It compiles a copy of the app just
 /// far enough to know, and tells us only about functions that changed since the last
@@ -1292,8 +1304,9 @@ pub fn keeper(out: &Path) -> Res<PathBuf> {
 }
 /// What the code uses now and the running app has no compiled code for, as a
 /// library that the app can load, and the functions `whole` in their new version.
-/// `n` counts the libraries of this run.
-pub fn patch(krate: &Path, app: &Running, anchor: u64, n: usize, whole: &[&str], verbose: bool) -> Res<PathBuf> {
+/// `maybe`: only those that use something that cannot have a wrapper. `n` counts the
+/// libraries of this run.
+pub fn patch(krate: &Path, app: &Running, anchor: u64, n: usize, whole: &[&str], maybe: bool, verbose: bool) -> Res<PathBuf> {
     if !crate::patch::HERE { return Err("only on x86-64 Linux".into()); }
     let krate = io(krate.canonicalize(), krate)?;
     let t = std::time::Instant::now();
@@ -1313,12 +1326,17 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, n: usize, whole: &[&str],
     let args = Kept::read(&out.join("args"), exe)?;
     step("list of calls");
     let (src, obj) = (dir.join(format!("{n}.rs")), dir.join(format!("{n}.o")));
-    let mut overs = vec![];
-    for (k, f) in whole.iter().filter_map(|k| g.p.fnames.get(*k)).enumerate() {
-        let f = &g.p.fns[*f as usize];
-        let id = format!("over {}", f.key);
-        if let Some(t) = args.lib.as_ref().and_then(|l| g.over(f, l, &bad)) { put(&dir.join(format!("{n}_over_{k}.rs")), &format!("//L:{id}\n{t}"))?; overs.push((k, id)); }
-    }
+    let whole: Vec<&FnE> = whole.iter().filter_map(|k| Some(&g.p.fns[*g.p.fnames.get(*k)? as usize])).collect();
+    let by_id: HashMap<&str, &Line> = lines.iter().map(|l| (l.id.as_str(), l)).collect();
+    let some = |id: &str, bad: &HashSet<String>| { let mut l = by_id.get(id).copied(); while let Some(x) = l { if have.contains(&x.id) || !bad.contains(&x.id) { return true; } l = if bad.contains(&format!("!{}", x.id)) { None } else { x.alt.as_deref() }; } false };
+    // Uses a call that rustc does not let us wrap: a new type of yours, say.
+    let alone = |f: &FnE, bad: &HashSet<String>| { let (a, b) = (f.sig.fn_token.span.start().line, f.body.brace_token.span.close().end().line); g.places.borrow().iter().any(|(file, l, id)| *file == *f.file && a <= *l && *l <= b && !some(id, bad)) };
+    // Or calls a helper that does, and that is new as well.
+    let stuck = |f: &FnE, bad: &HashSet<String>| {
+        let fresh: Vec<&FnE> = g.p.fns.iter().filter(|h| h.imp.is_none() && h.module == f.module && !have.contains(&format!("fn {}", h.key)) && alone(h, bad)).collect();
+        alone(f, bad) || !fresh.is_empty() && { let t = txt(&*f.body); t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| fresh.iter().any(|h| h.sig.ident == w)) }
+    };
+    let mut overs: Vec<Option<Option<String>>> = vec![None; whole.len()];
     for _ in 0..6 {
         let mut text = String::new(); let mut count = 0;
         for l in &lines {
@@ -1327,8 +1345,13 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, n: usize, whole: &[&str],
             if let Some(l) = l.filter(|l| !have.contains(&l.id)) { count += 1; let _ = write!(text, "/*L:{}*/ {}\n", l.id.replace("*/", "* /"), l.code.replace('\n', " ")); }
         }
         let mut mods = String::new();
-        for (k, id) in &overs { if !bad.contains(id) { count += 1; let _ = write!(mods, "#[path = \"{n}_over_{k}.rs\"]\nmod over_{k};\n"); let _ = write!(text, "over_{k}::register(r);\n"); } }
-        if count == 0 { return Err("nothing that could be added".into()); }
+        for (k, f) in whole.iter().enumerate() {
+            if maybe && !stuck(f, &bad) { continue; }
+            let id = format!("over {}", f.key);
+            // Written once, when it turns out that we need it.
+            if overs[k].is_none() { overs[k] = Some(args.lib.as_ref().and_then(|l| g.over(f, l, &bad, &app.base)).map(|t| put(&dir.join(format!("{n}_over_{k}.rs")), &format!("//L:{id}\n{t}")).map(|_| id.clone())).transpose()?); }
+            if overs[k] == Some(Some(id.clone())) && !bad.contains(&id) { count += 1; let _ = write!(mods, "#[path = \"{n}_over_{k}.rs\"]\nmod over_{k};\n"); let _ = write!(text, "over_{k}::register(r);\n"); if stuck(f, &bad) { let _ = write!(text, "{{ let l = r.over.last().unwrap(); let s = (l.0, l.1); r.stuck.push(s); }}\n"); } } }
+        if count == 0 { return Err(NOTHING.into()); }
         let mut help = BTreeMap::new();
         let text = g.share("", &text, &bad, &mut help);
         let mut all = format!("#![allow(warnings)]\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{mods}{}#[no_mangle]\npub fn rustlive_patch(r: &mut Reg) {{\n{text}}}\n", help.into_values().collect::<String>());
@@ -1358,9 +1381,9 @@ pub fn patch(krate: &Path, app: &Running, anchor: u64, n: usize, whole: &[&str],
 /// Gets ready for patches to the app that just started.
 pub fn warm(krate: &Path, exe: &Path) { if crate::patch::HERE { if let Ok(k) = Kept::read(&krate.join("target/rustlive/args"), exe) { crate::patch::index(exe, &k.libs); } } }
 /// The app as it was built and started.
-pub struct Running { exe: PathBuf, /** The wrappers it has. */ have: HashSet<String>, /** What we compile against. */ libs: Vec<(PathBuf, Option<crate::Stamp>)> }
+pub struct Running { exe: PathBuf, /** The source as it was built. */ base: PathBuf, /** The wrappers it has. */ have: HashSet<String>, /** What we compile against. */ libs: Vec<(PathBuf, Option<crate::Stamp>)> }
 impl Running {
-    pub fn new(krate: &Path, exe: &Path) -> Running {
+    pub fn new(krate: &Path, base: &str, exe: &Path) -> Running {
         let out = krate.canonicalize().unwrap_or(krate.into()).join("target/rustlive");
         let (mut have, mut l) = (HashSet::new(), vec![]);
         files(&out.join("app/src/__live"), &mut l);
@@ -1368,7 +1391,7 @@ impl Running {
         let kept = Kept::read(&out.join("args"), exe).map(|k| k.args).unwrap_or_default();
         // Only the app's own library can change under us.
         let libs = kept.iter().filter_map(|a| Some(PathBuf::from(a.split_once('=')?.1))).filter(|p| p.starts_with(&out)).map(|p| { let s = crate::stamp(&p); (p, s) }).filter(|x| x.1.is_some()).collect();
-        Running { exe: exe.into(), have, libs }
+        Running { exe: exe.into(), base: out.join(base).join("src"), have, libs }
     }
 }
 fn ids(f: &Path, out: &mut HashSet<String>) { for l in std::fs::read_to_string(f).unwrap_or_default().lines() { if let Some((id, _)) = l.strip_prefix("/*L:").and_then(|l| l.split_once("*/")) { out.insert(id.into()); } } }
