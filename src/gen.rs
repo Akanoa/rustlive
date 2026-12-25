@@ -1389,7 +1389,9 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
         }
         let mut mods = String::new();
         for (k, f) in whole.iter().enumerate() {
-            if maybe && !stuck(f, &bad) { continue; }
+            // Interpreted code is only there for the time until this is done. `LIVE_INTERPRET`
+            // is to see how far it gets without.
+            if maybe && std::env::var_os("LIVE_INTERPRET").is_some() && !stuck(f, &bad) { continue; }
             let id = format!("over {}", f.key);
             // Written once, when it turns out that we need it.
             if overs[k].is_none() { overs[k] = Some(args.lib.as_ref().and_then(|l| g.over(f, l, &bad, base)).map(|t| put(&dir.join(format!("{n}_over_{k}.rs")), &format!("//L:{id}\n{t}")).map(|_| id.clone())).transpose()?); }
