@@ -1,6 +1,6 @@
 fn bi(i: It) -> Box<It> { Box::new(i) }
 impl In {
-    fn to_it(&mut self, v: V, mutp: bool) -> R<It> {
+    pub fn to_it(&mut self, v: V, mutp: bool) -> R<It> {
         Ok(match v {
             V::It(i) => match Rc::try_unwrap(i) { Ok(c) => c.into_inner(), Err(i) => It::Dyn(V::It(i)) },
             V::A(a) => It::Arr(a, 0, mutp),
@@ -34,10 +34,10 @@ impl In {
     fn rev(&mut self, i: It) -> R<It> {
         Ok(match i { It::Range(a, b, t) => It::RevRange(a, b, t), It::RevRange(a, b, t) => It::Range(a, b, t), mut i => { let mut v = self.drain(&mut i)?; v.reverse(); It::Own(v.into()) } })
     }
-    fn drain(&mut self, i: &mut It) -> R<Vec<V>> { let mut v = vec![]; while let Some(x) = self.next(i)? { v.push(x); } Ok(v) }
+    pub fn drain(&mut self, i: &mut It) -> R<Vec<V>> { let mut v = vec![]; while let Some(x) = self.next(i)? { v.push(x); } Ok(v) }
     fn test(&mut self, f: &V, x: V) -> R<bool> { match self.call_v(f, vec![x])? { V::Bool(b) => Ok(b), v => match self.d(v) { V::Bool(b) => Ok(b), _ => un("predicate") } } }
 
-    fn next(&mut self, i: &mut It) -> R<Option<V>> {
+    pub fn next(&mut self, i: &mut It) -> R<Option<V>> {
         Ok(match i {
             It::Range(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
             It::RevRange(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
@@ -62,6 +62,9 @@ impl In {
             It::Peek(i, p) => match p.take() { Some(x) => x, None => self.next(i)? },
             It::Cloned(i) => match self.next(i)? { Some(x) => { let x = self.strip(x); Some(self.cloned(&x)?) } None => None },
             It::RepeatWith(f) => Some(self.call_v(f, vec![])?),
+            It::Repeat(v) => { let v = v.clone(); Some(self.cloned(&v)?) }
+            It::FromFn(f) => { let r = self.call_v(f, vec![])?; let V::D(d) = self.d(r) else { return un("what this closure gives") }; if d.var.get() == 1 { Some(d.f.borrow()[0].clone()) } else { None } }
+            It::After(x, f) => match x.take() { Some(v) => { let r = self.call_v(f, vec![v.clone()])?; let V::D(d) = self.d(r) else { return un("what this closure gives") }; *x = if d.var.get() == 1 { Some(d.f.borrow()[0].clone()) } else { None }; Some(v) } None => None },
             It::Dyn(v) => match v {
                 V::It(rc) => { let rc = rc.clone(); let mut inner = std::mem::replace(&mut *rc.borrow_mut(), It::Own(VecDeque::new())); let r = self.next(&mut inner); *rc.borrow_mut() = inner; r? }
                 V::Ext(x) if x.vt.key.is_empty() || self.p.method(x.vt.name(), "next").is_none() => { let v = v.clone(); let h = self.host.clone(); match h.method(self, &v, "next", &mut vec![], None) { Some(r) => match r? { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => None }, None => return un(format!("iterating {}", self.type_name(&v))) } }

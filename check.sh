@@ -2,7 +2,7 @@
 # Everything that can be checked without a project of somebody else.
 cd "$(dirname "$0")/demo"; R=../target/release/rustlive; T=$(mktemp -d); bad=0
 # result NAME FILE: what a program with tests said, which has to be that all is well
-result() { local r; r=$(grep -m1 "^test result" "$2"); echo "$1: ${r:-no result}"; case "$r" in *" ok. "*) ;; *) bad=1; tail -40 "$2";; esac; }
+result() { local r; r=$(grep -m1 "^test result:" "$2"); echo "$1: ${r:-no result}"; case "$r" in *" ok. "*) ;; *) bad=1; tail -40 "$2";; esac; }
 wrong() { echo "$1: DIFFERENT"; bad=1; }
 # The interpreter alone, compared with real rustc, byte for byte.
 for f in misc cpu; do

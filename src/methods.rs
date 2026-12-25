@@ -19,6 +19,12 @@ impl In {
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.
         let r0 = if let V::Ext(_) = &me { self.d(me.clone()) } else { me.clone() };
+        // Several traits have it, and this is the one that is meant.
+        let own; let name = if let Some((n, tr)) = name.split_once('@') {
+            let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
+            if let Some(f) = self.p.method_of(&t, tr, n).or_else(|| if t == "String" { self.p.method_of("str", tr, n) } else { None }) { let mut a = self.args(an)?; a.insert(0, me); return self.call(f, a); }
+            own = Rc::from(n); &own
+        } else { name };
         if let V::D(d) = &r0 {
             let (k, f) = cache.get();
             let f = if k == d.tid { f } else { let f = self.p.method(&self.p.types[d.tid as usize].key, name).unwrap_or(u32::MAX); cache.set((d.tid, f)); f };
@@ -77,20 +83,30 @@ impl In {
         if let V::Ext(x) = &r0 {
             if let Some(o) = self.look(x) {
                 let t = self.type_name(&o);
-                if let Some(f) = self.p.method(&t, name) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
+                // What `std` has itself wins over a trait of ours: `list.first()`.
+                if let Some(f) = self.p.method(&t, name).filter(|_| m == M::Other || matches!(o, V::D(_))) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
             }
             match m {
                 M::clone | M::to_owned => return x.dup().map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
                 M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
                 M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
                 _ if x.open().is_some() => {}
-                _ => { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, name); }
+                _ => {
+                    let (mut b, i) = (a.clone(), self.to_it(me.clone(), false)?);
+                    let r = self.finish_iter(i, m, &mut a, h, name);
+                    // `headers.len()`: not an iterator, but something that has a `len` of its own.
+                    let Err(e) = &r else { return r };
+                    if !matches!(&**e, Ctl::Unsupported(s) if s.starts_with("iterating ") || s.starts_with("iterator method ")) { return r; }
+                    for _ in 0..3 { if !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } if let Some(v) = host.method(self, &me, name, &mut b, h) { return v; } }
+                    return r;
+                }
             }
         }
         // `lock().unwrap().entry(..)`: the map itself.
         let r0 = if let V::Ext(x) = &r0 { self.look(x).unwrap_or(r0) } else { r0 };
         match m {
             M::clone | M::to_owned if !matches!(r0, V::Str(_)) => return self.cloned(&r0),
+            M::clone => return Ok(r0),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
             M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
@@ -136,6 +152,8 @@ impl In {
         };
         if let Some(v) = res { return Ok(v); }
         if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
+        // A method of a trait of ours, with a name that some type of `std` uses as well.
+        if !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
@@ -295,6 +313,8 @@ impl In {
             M::join => { let sep = self.txt(&a[0])?; let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
             M::concat => { let xs = v.v.borrow(); if xs.iter().all(|x| str_of(x).is_some()) { string(xs.iter().filter_map(str_of).map(|s| s.to_string()).collect::<String>()) } else { arr(xs.iter().flat_map(|x| if let V::A(a) = x { a.v.borrow().clone() } else { vec![] }).collect()) } }
             M::windows => { let k = n(&a[0]); it(It::Own(v.v.borrow().windows(k).map(|w| arr(w.to_vec())).collect())) } M::chunks => { let k = n(&a[0]); it(It::Own(v.v.borrow().chunks(k).map(|w| arr(w.to_vec())).collect())) }
+            // Only arrays have it.
+            M::map if a.len() == 1 => { let xs = v.v.borrow().clone(); let mut out = Vec::with_capacity(xs.len()); for x in xs { out.push(self.call_v(&a[0], vec![x])?); } arr(out) }
             M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }
             M::binary_search => match v.v.borrow().binary_search_by(|x| cmp_v(x, &a[0])) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) },
             M::drain => { let V::Range(r) = &a[0] else { return un("drain") }; let (x, y) = self.bounds(r, len)?; it(It::Own(v.v.borrow_mut().drain(x..y).collect())) }

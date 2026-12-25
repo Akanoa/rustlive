@@ -28,6 +28,8 @@ pub struct Ty {
     pub file: Rc<std::path::PathBuf>,
 }
 pub struct FnE {
+    /// For a default method: its trait, and the type parameters of that.
+    pub of_trait: Option<Rc<(String, Generics)>>,
     pub key: String,
     pub sig: Signature,
     pub body: Rc<Block>,
@@ -62,7 +64,24 @@ pub fn is_generic(f: &FnE) -> bool {
 /// `T` of the function and of its `impl`.
 pub fn type_params(f: &FnE) -> Vec<String> {
     let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();
-    of(&f.sig.generics).into_iter().chain(f.imp.iter().flat_map(|i| of(&i.2))).collect()
+    let mut l: Vec<String> = of(&f.sig.generics).into_iter().chain(f.imp.iter().flat_map(|i| of(&i.2))).collect();
+    // A default method does not know what `Self` is.
+    if let Some(t) = &f.of_trait { l.push("Self".into()); l.extend(of(&t.1)); }
+    l
+}
+/// `Json(user): Json<User>` takes its parameter apart right away. This puts it together
+/// again, if nothing got lost: `State(_)` cannot be undone.
+pub fn whole_again(p: &Pat) -> Option<proc_macro2::TokenStream> {
+    let all = |l: &syn::punctuated::Punctuated<Pat, Token![,]>| l.iter().map(whole_again).collect::<Option<Vec<_>>>();
+    Some(match p {
+        Pat::Ident(i) if i.by_ref.is_none() && i.subpat.is_none() => { let i = &i.ident; quote::quote!(#i) }
+        Pat::Paren(p) => whole_again(&p.pat)?,
+        Pat::Path(p) => quote::quote!(#p),
+        Pat::Tuple(t) => { let l = all(&t.elems)?; quote::quote!((#(#l,)*)) }
+        Pat::TupleStruct(t) => { let (l, p) = (all(&t.elems)?, &t.path); quote::quote!(#p(#(#l),*)) }
+        Pat::Struct(t) if t.rest.is_none() => { let p = &t.path; let l = t.fields.iter().map(|f| { let (m, v) = (&f.member, whole_again(&f.pat)?); Some(quote::quote!(#m: #v)) }).collect::<Option<Vec<_>>>()?; quote::quote!(#p { #(#l),* }) }
+        _ => return None,
+    })
 }
 /// A generic function is interpreted without knowing what `T` is. That is enough if it only
 /// passes such values on, or calls their methods. If not, this says what it asks for.
@@ -173,6 +192,13 @@ pub struct Prog {
     /// Paths compiled code provides, e.g. `HttpResponse::Ok`.
     pub provided: std::collections::HashSet<String>,
     pub file: Rc<std::path::PathBuf>,
+    of_trait: Option<Rc<(String, Generics)>>,
+    /// Where the traits are, by name: there can be several with the same one.
+    trait_mods: HashMap<String, Vec<String>>,
+    /// Which traits have a method of this name.
+    trait_fns: HashMap<String, Vec<String>>,
+    /// The traits that a type has: the module of the `impl`, and how the trait is written there.
+    impls: HashMap<u32, Vec<(String, String)>>,
     imp: Option<Rc<(Type, Option<Path>, Generics, Vec<String>)>>,
     /// Types whose definition changed since the build.
     pub stale: Vec<String>,
@@ -395,6 +421,8 @@ impl Prog {
                 let trn = tr.as_ref().map(|t| t.ident.to_string());
                 if let Some(t) = &trn {
                     if !self.types[id as usize].traits.contains(t) { self.types[id as usize].traits.push(t.clone()); }
+                    let path = im.trait_.as_ref().unwrap().1.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+                    let l = self.impls.entry(id).or_default(); let x = (module.to_string(), path); if !l.contains(&x) { l.push(x); }
                 }
                 self.imp = Some(Rc::new(((*im.self_ty).clone(), im.trait_.as_ref().map(|t| t.1.clone()), im.generics.clone(), im.items.iter().filter_map(|i| if let ImplItem::Type(t) = i { Some(t.ident.to_string()) } else { None }).collect())));
                 for it in im.items {
@@ -429,11 +457,18 @@ impl Prog {
                 }
                 self.imp = None;
             }
-            Item::Trait(t) => for it in t.items {
-                if let TraitItem::Fn(TraitItemFn { sig, default: Some(b), .. }) = it {
-                    self.func(module, format!("{}::{}", t.ident, sig.ident), None, sig, b, None, false);
+            Item::Trait(t) => {
+                let of = Some(Rc::new((t.ident.to_string(), t.generics.clone())));
+                let l = self.trait_mods.entry(t.ident.to_string()).or_default(); if !l.iter().any(|m| m == module) { l.push(module.into()); }
+                for it in t.items {
+                    if let TraitItem::Fn(f) = &it { let l = self.trait_fns.entry(f.sig.ident.to_string()).or_default(); let k = format!("{module}::{}", t.ident); if !l.contains(&k) { l.push(k); } }
+                    if let TraitItem::Fn(TraitItemFn { sig, default: Some(b), .. }) = it {
+                        self.of_trait = of.clone();
+                        self.func(module, format!("{module}::{}::{}", t.ident, sig.ident), None, sig, b, None, false);
+                        self.of_trait = None;
+                    }
                 }
-            },
+            }
             Item::Const(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
             Item::Static(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
             Item::Type(t) => self.alias(module, &t),
@@ -686,7 +721,7 @@ impl Prog {
         self.types[id] = Ty { name, key, variants, is_enum, copy, default_var, traits, derived: derived(match &src { Item::Struct(x) => &x.attrs, Item::Enum(x) => &x.attrs, _ => &[] }), kin: false, discs, src: Some(src), module: module.into(), file: self.file.clone() };
     }
     fn func(&mut self, module: &str, key: String, short: Option<String>, sig: Signature, body: Block, self_ty: Option<String>, is_test: bool) -> u32 {
-        let imp = self.imp.take();
+        let (imp, of_trait) = (self.imp.take(), self.of_trait.take());
         struct Uses(Vec<ItemUse>);
         impl<'a> visit::Visit<'a> for Uses { fn visit_item_use(&mut self, u: &'a ItemUse) { self.0.push(u.clone()); } fn visit_item_fn(&mut self, _: &'a ItemFn) {} }
         let mut u = Uses(vec![]);
@@ -697,9 +732,10 @@ impl Prog {
         for s in &body.stmts {
             if let Stmt::Item(i @ (Item::Fn(_) | Item::Const(_) | Item::Struct(_) | Item::Enum(_) | Item::Impl(_))) = s { self.item(&scope, i.clone()); }
         }
-        self.imp = imp;
+        self.imp = imp; self.of_trait = of_trait;
         // The same method from another `impl` of this type is another function.
         let who = |i: &Option<Rc<(Type, Option<Path>, Generics, Vec<String>)>>| i.as_ref().map(|i| (i.0.clone(), i.1.clone()));
+
         let base = key;
         let mut key = base.clone();
         for n in 2.. {
@@ -722,7 +758,7 @@ impl Prog {
         self.changed.push(key.clone());
         self.fnames.insert(key.clone(), id);
         if let Some(s) = short { self.fsimple.entry(s).or_default().push(id); }
-        self.fns.push(FnE { key, sig, body: Rc::new(body), self_ty, module: module.into(), scope, is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), over: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
+        self.fns.push(FnE { of_trait: self.of_trait.clone(), key, sig, body: Rc::new(body), self_ty, module: module.into(), scope, is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), over: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
         id
     }
     fn global(&mut self, module: &str, name: String, expr: Expr, ty: Type, self_ty: Option<String>) {
@@ -765,7 +801,7 @@ impl Prog {
     pub fn method(&self, ty: &str, name: &str) -> Option<u32> {
         if let Some(i) = self.kin_names.get(ty) {
             let own = self.kin_impls.get(i).and_then(|l| l.iter().find_map(|k| self.method(k, name)));
-            return own.or_else(|| self.types[*i as usize].traits.iter().find_map(|tr| self.fnames.get(&format!("{tr}::{name}")).copied()));
+            return own.or_else(|| self.default_method(*i, name, None));
         }
         // Several `impl`s have it. The type's own one wins over those of traits; which of
         // the traits' is meant depends on types we do not have. `into_iter` for `T` and
@@ -775,8 +811,62 @@ impl Prog {
             let l: Vec<u32> = (1..=n).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).filter(|i| self.fns[*i as usize].imp.as_ref().map_or(false, |i| i.1.is_none())).collect();
             return if let [i] = l.as_slice() { Some(*i) } else { None };
         }
-        if let Some(i) = self.fnames.get(&format!("{ty}::{name}")) { return Some(*i); }
-        let t = self.tnames.get(ty)?;
-        self.types[*t as usize].traits.iter().find_map(|tr| self.fnames.get(&format!("{tr}::{name}")).copied())
+        let own = self.fnames.get(&format!("{ty}::{name}")).copied();
+        let of = own.and_then(|i| self.fns[i as usize].imp.as_ref()?.1.as_ref().map(|t| (self.fns[i as usize].module.as_str(), t.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"))));
+        // Not one of a trait, or no other trait has one: that is it.
+        match (own, of) {
+            (Some(i), None) => Some(i),
+            (Some(i), Some((m, t))) => { let t = self.trait_key(m, &t); let id = self.tnames.get(ty); if id.is_some_and(|id| self.default_method(*id, name, t.as_deref()).is_some()) { None } else { Some(i) } }
+            (None, _) => self.default_method(*self.tnames.get(ty)?, name, None),
+        }
+    }
+    /// A method that comes with one of the type's traits, `but` not with this one. If several
+    /// have it, it depends on what is imported.
+    fn default_method(&self, id: u32, name: &str, but: Option<&str>) -> Option<u32> {
+        let mut l: Vec<u32> = self.impls.get(&id)?.iter().filter_map(|(m, t)| self.trait_key(m, t)).filter(|k| Some(k.as_str()) != but).filter_map(|k| self.fnames.get(&format!("{k}::{name}")).copied()).collect();
+        l.sort(); l.dedup();
+        if let [i] = l.as_slice() { Some(*i) } else { None }
+    }
+    /// Several of our traits have a method of this name.
+    pub fn shared_name(&self, name: &str) -> bool { self.trait_fns.get(name).map_or(false, |l| l.len() > 1) }
+    /// If so: the one that is meant in `module`, because the others cannot be seen from there.
+    pub fn meant_trait(&self, module: &str, name: &str) -> Option<String> {
+        if !self.shared_name(name) { return None; }
+        let mut l = self.trait_fns[name].iter().filter(|k| self.trait_key(module, k.rsplit("::").next().unwrap()).as_ref() == Some(*k));
+        match (l.next(), l.next()) { (Some(k), None) => Some(k.clone()), _ => None }
+    }
+    /// The method of this trait, unless the type has one of its own, without any trait.
+    pub fn method_of(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> {
+        let base = format!("{ty}::{name}");
+        let n = self.multi.get(&base).copied().unwrap_or(1);
+        let l: Vec<u32> = (1..=n).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect();
+        let of = |i: &u32| self.fns[*i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).map(|t| t.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"));
+        if let Some(i) = l.iter().find(|i| of(i).is_none()) { return Some(*i); }
+        if let Some(i) = l.iter().find(|i| self.trait_key(&self.fns[**i as usize].module, &of(i).unwrap()).as_deref() == Some(trait_)) { return Some(*i); }
+        let has = self.impls.get(self.tnames.get(ty)?)?.iter().any(|(m, t)| self.trait_key(m, t).as_deref() == Some(trait_));
+        self.fnames.get(&format!("{trait_}::{name}")).copied().filter(|_| has)
+    }
+    /// The trait that is written like this in `module`, with the module that it is in.
+    pub fn trait_key(&self, module: &str, path: &str) -> Option<String> {
+        let (first, rest) = path.split_once("::").map_or((path, ""), |x| x);
+        let last = path.rsplit("::").next()?;
+        let is = |k: &str| { let (m, n) = k.rsplit_once("::")?; self.trait_mods.get(n)?.iter().any(|x| x == m).then(|| k.to_string()) };
+        let seen = |m: &str, p: &str| {
+            let k = p.trim_start_matches("crate::").trim_start_matches("self::");
+            let up = m.rfind("::").map(|i| &m[..i]);
+            if !p.starts_with("crate::") { if let Some(x) = is(&format!("{m}::{k}")) { return Some(x); } }
+            [Some(k.to_string()), k.strip_prefix("super::").map(|k| up.map_or(k.to_string(), |u| format!("{u}::{k}"))), k.strip_prefix("super::").map(|k| format!("lib::{k}")), k.strip_prefix("super::").map(|k| format!("main::{k}")), Some(format!("lib::{k}")), Some(format!("main::{k}"))].iter().flatten().find_map(|k| is(k))
+        };
+        for m in self.around(module) {
+            if let Some(x) = is(&format!("{m}::{path}")) { return Some(x); }
+            if let Some(u) = self.uses.get(m).and_then(|u| u.get(first)) {
+                let p = if rest.is_empty() { u.clone() } else { format!("{u}::{rest}") };
+                // `use std::fmt::Display;` is none of ours.
+                return seen(m, &p);
+            }
+        }
+        if path.contains("::") { if let Some(x) = seen(module, path) { return Some(x); } }
+        // By way of `use prelude::*`.
+        match self.trait_mods.get(last)?.as_slice() { [m] if !path.contains("::") || matches!(first, "crate" | "self" | "super") => Some(format!("{m}::{last}")), _ => None }
     }
 }

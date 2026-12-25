@@ -2,6 +2,7 @@
 //! crate twice: as compiled code, and with every function interpreted.
 pub mod generic;
 pub mod points;
+pub mod results;
 mod names;
 mod own_way;
 mod shapes;

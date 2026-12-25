@@ -22,6 +22,20 @@ pub fn token(seed: u32, n: usize) -> String {
     let t: String = std::iter::repeat_with(|| { at = at * 7 % 26; b'a' + at as u8 }).map(char::from).take(n).collect();
     format!("{t}{at}")
 }
+/// Lazy iterators that outlive the function they come from.
+pub struct Shelf { pub names: Vec<String>, pub mark: String }
+impl Shelf {
+    pub fn marked(&self) -> impl Iterator<Item = &String> + '_ { self.names.iter().filter(|n| n.starts_with(&self.mark)) }
+    pub fn boxed<'a>(&'a self, more: &'a str) -> Box<dyn Iterator<Item = String> + 'a> { Box::new(self.marked().map(move |n| format!("{n}{more}{}", self.mark))) }
+}
+fn above(min: u32) -> impl Iterator<Item = u32> { let step = min / 2; (1..).map(move |n| n * step).skip_while(move |n| *n < min) }
+pub fn lazy() -> String {
+    let s = Shelf { names: ["ab", "b", "ac", "ad"].map(String::from).to_vec(), mark: "a".into() };
+    let mut out: Vec<String> = s.marked().skip(1).cloned().collect();
+    for n in s.boxed("!") { if n.contains('d') { break; } out.push(n); }
+    let (a, mut b) = (s.marked().count(), above(10));
+    format!("{} {a} {:?} {:?} {:?}", out.join(","), b.next(), b.next(), above(4).take(3).collect::<Vec<_>>())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,6 +48,7 @@ mod tests {
     }
     /// `check.sh` looks for this in the output.
     #[test] fn printing() { greet(&["a", "b"]); }
+    #[test] fn lazily() { assert_eq!(lazy(), "ac,ad,ab!a,ac!a 3 Some(10) Some(15) [4, 6, 8]"); }
     #[test] fn tokens() { assert_eq!(token(3, 5), "vrpbh7"); }
     #[test] fn inner_attributes() { assert_eq!(old_style("abc"), 4); }
 }

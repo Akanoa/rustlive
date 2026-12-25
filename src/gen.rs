@@ -53,6 +53,26 @@ fn close(s: &str, i: usize) -> Option<usize> {
 }
 fn span(s: &str) -> Option<(String, usize, usize)> { let mut p = s.split(':'); Some((p.next()?.to_string(), p.next()?.trim().parse().ok()?, p.next()?.trim().parse().ok()?)) }
 
+/// `_5 = axum::Json::<Note>(move _6); // scope 0 at ..`: a value of a type that is not ours
+/// is made. For us that is a call.
+fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
+    let (d, r) = t.split_once(" = ")?;
+    let (r, s) = r.rsplit_once("; // scope ")?;
+    let (file, line, col) = span(s.split_once(" at ")?.1).filter(|s| s.0.starts_with("src/"))?;
+    if !r.ends_with(')') || !r.starts_with(|c: char| c.is_ascii_lowercase()) || r.starts_with("std::option::Option::") || r.starts_with("std::result::Result::") { return None; }
+    let (mut deep, mut at) = (0, None);
+    for (i, c) in r.char_indices() { match c { '<' => deep += 1, '>' => deep -= 1, '(' if deep == 0 => { at = Some(i); break; } ' ' if deep == 0 => return None, _ => {} } }
+    let path = &r[..at?];
+    if !path.contains("::") || !last_seg(path).starts_with(|c: char| c.is_uppercase()) { return None; }
+    let params = split(&r[at? + 1..r.len() - 1], ',').into_iter().map(|a| {
+        if let Some(l) = a.strip_prefix("move ").or(a.strip_prefix("copy ")) { return locals.get(l).map(|t| t.to_string()); }
+        let c = a.strip_prefix("const ")?;
+        match c { "true" | "false" => Some("bool".into()), c if c.starts_with('"') => Some("&str".into()), c => c.rsplit_once('_').filter(|x| x.0.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.')).map(|x| x.1.to_string()) }
+    }).collect::<Option<Vec<_>>>()?;
+    if params.is_empty() || params.iter().any(|p| p.contains("{closure@")) { return None; }
+    Some(Call { file, line, col, params, ret: locals.get(d)?.to_string(), path: path.to_string() })
+}
+
 /// Closure position to parameter types and result.
 type Closures = HashMap<String, (Vec<String>, String)>;
 fn read_dump(dir: &Path) -> Res<(Vec<Call>, Vec<Konst>, Vec<Named>, Closures)> {
@@ -95,6 +115,7 @@ fn read_dump(dir: &Path) -> Res<(Vec<Call>, Vec<Konst>, Vec<Named>, Closures)> {
             if let Some(r) = t.strip_prefix("let mut ").or(t.strip_prefix("let ")) { if let Some((n, r)) = r.split_once(": ") { if let Some(i) = r.rfind("; ") { locals.insert(n, r[..i].trim_end_matches(';')); } } continue; }
             if t.starts_with('_') {
                 last = t;
+                if let Some(c) = made(t, &locals) { calls.push(c); }
                 // A unit struct used as a value: `_3 = rand::distributions::Alphanumeric;`
                 if let Some((d, r)) = t.split_once(" = ") { if let Some((v, c)) = r.split_once(';') { if v.contains("::") && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
                     if let (Some(ty), Some((_, s))) = (locals.get(d), c.split_once(" at ")) { if let Some((file, line, col)) = span(s).filter(|s| s.0.starts_with("src/")) { if *ty == v || v.rsplit_once("::").map_or(false, |x| last_seg(x.0) == last_seg(ty)) { consts.push(Konst { file, line, col, ty: ty.to_string(), path: v.into() }); } } }
@@ -211,6 +232,23 @@ fn fn_norm(t: &Type) -> String { let Type::BareFn(f) = t else { return String::n
 fn formatter(t: &Type) -> bool { matches!(t, Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "Formatter") }
 /// The call, with a real `Formatter` for the argument that needs one.
 fn with_formatter<'a>(ts: impl Iterator<Item = &'a Type>, run: String) -> String { match ts.enumerate().find(|t| formatter(t.1)) { Some((i, _)) => format!("rt::formatting(&a{i}, |f| {run})?"), None => run } }
+/// `T` in `impl Iterator<Item = T>` or `dyn DoubleEndedIterator<Item = T>`.
+fn iter_item<'a>(l: impl IntoIterator<Item = &'a syn::TypeParamBound>) -> Option<Type> {
+    l.into_iter().find_map(|b| { let syn::TypeParamBound::Trait(t) = b else { return None }; let s = t.path.segments.last()?; if !matches!(s.ident.to_string().as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator") { return None; } let syn::PathArguments::AngleBracketed(a) = &s.arguments else { return None }; a.args.iter().find_map(|a| if let syn::GenericArgument::AssocType(a) = a { (a.ident == "Item").then(|| a.ty.clone()) } else { None }) })
+}
+/// `Box Error Send Sync` for `Box<dyn std::error::Error + Send + Sync>`.
+fn box_key(t: &Type) -> String {
+    let mut s = ty_name(t);
+    if let Some(Type::TraitObject(o)) = args(t).first() { for b in &o.bounds { if let syn::TypeParamBound::Trait(t) = b { s.push(' '); s += &t.path.segments.last().unwrap().ident.to_string(); } } }
+    s
+}
+/// The same with `Item = _`: rustc knows it, and all of its lifetimes.
+fn shadow_item(t: &Type) -> Type {
+    struct S; impl syn::visit_mut::VisitMut for S { fn visit_assoc_type_mut(&mut self, a: &mut syn::AssocType) { if a.ident == "Item" { a.ty = syn::parse_quote!(_); } } }
+    let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut S, &mut t); t
+}
+/// A function whose result is an iterator that only rustc has a name for: what it goes over.
+fn goes_over(ret: &Type) -> Option<Type> { if let Type::ImplTrait(i) = ret { iter_item(&i.bounds).filter(|x| !matches!(x, Type::Reference(r) if r.mutability.is_some())) } else { None } }
 /// `Trait` in `dyn Trait + Send`.
 fn dyn_name(t: &Type) -> String { match t { Type::Paren(p) => dyn_name(&p.elem), Type::Group(p) => dyn_name(&p.elem), Type::TraitObject(o) => o.bounds.iter().find_map(|b| if let syn::TypeParamBound::Trait(t) = b { Some(t.path.segments.last().unwrap().ident.to_string()) } else { None }).unwrap_or_default(), _ => String::new() } }
 fn dynamic(t: &Type) -> bool { match t { Type::Paren(p) => dynamic(&p.elem), Type::Group(p) => dynamic(&p.elem), t => matches!(t, Type::TraitObject(_)) } }
@@ -252,6 +290,7 @@ fn to_v(t: &Type, e: &str) -> String {
         Type::Tuple(p) if p.elems.is_empty() => return format!("{{ {e}; V::Unit }}"),
         Type::Tuple(p) => return format!("{{ let t = {e}; tuple(vec![{}]) }}", p.elems.iter().enumerate().map(|(i, t)| to_v(t, &format!("t.{i}"))).collect::<Vec<_>>().join(", ")),
         Type::Never(_) => return e.into(),
+        Type::ImplTrait(_) => return format!("::rustlive::any::Shape::to_v({e})"),
         _ => {}
     }
     match (ty_name(t).as_str(), a.as_slice()) {
@@ -381,6 +420,10 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Vec", [x]) => format!("rt::Of::vec_from({v}, |v| {})", from_v(x, "v")?),
         ("PathBuf" | "OsString", []) => format!("<{} as rt::Of>::path_from({v})", fixed(t)),
         ("Chars", _) => format!("rt::chars_from({v})"),
+        ("Box", [Type::TraitObject(o)]) if iter_item(&o.bounds).is_some() => { let x = iter_item(&o.bounds)?; if matches!(&x, Type::Reference(r) if r.mutability.is_some()) { return None; }
+            format!("rt::Of::or_whole({v}, |v| rt::Lazy::new(\"an iterator\", v, |v| {}).map(|i| ::std::boxed::Box::new(i) as {}))", from_v(&x, "v")?, elided(&shadow_item(t))) }
+        ("Box", [o]) if dyn_name(o) == "Error" => format!("{{ let v = {v}; match rt::str_arg(&v) {{ Some(s) if !matches!(&v, V::Ext(_)) => Some(<{} as ::std::convert::From<::std::string::String>>::from(s.to_string())), _ => rt::Of::box_from({:?}, v) }} }}", fixed(t), box_key(t)),
+        ("Box" | "Rc" | "Arc", [o]) if dynamic(o) => format!("<{} as rt::Of>::box_from({:?}, {v})", fixed(t), box_key(t)),
         ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::str_arg(&v).map(|s| ::std::borrow::Cow::Owned(s.to_string())))"),
         ("VecDeque", [x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
@@ -538,7 +581,7 @@ impl Gen {
         // Where each type parameter is in scope, by line.
         let mut scopes: HashMap<PathBuf, Vec<(usize, usize, HashSet<String>)>> = HashMap::new();
         for x in &p.fns {
-            let g: HashSet<String> = x.sig.generics.params.iter().chain(x.imp.iter().flat_map(|i| i.2.params.iter())).filter_map(|g| match g { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect();
+            let g: HashSet<String> = crate::prog::type_params(x).into_iter().collect();
             if !g.is_empty() { scopes.entry((*x.file).clone()).or_default().push((x.sig.fn_token.span.start().line, x.body.brace_token.span.close().end().line, g)); }
         }
         let (lib, mut wide) = (u.lib, BTreeMap::new());
@@ -597,6 +640,9 @@ impl Gen {
             // A generic function of ours, with types that have names: compiled code for those.
             if self.is_app(&c.path) && !self.vague(c, &n.generics) && Self::told(c) { if let Some(k) = self.own_generic(&c.path) { if let Some(l) = self.shim(c, &n, &format!("fn {k}"), method) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } }
             if self.is_app(&c.path) || builtin(c, fname, method, &self.types) { continue; }
+            // `Keep::first` for `Vec<u64>` is a trait of ours. A wrapper has only the name of the method, and
+            // `list.first()` would find it too.
+            if (M::of(fname) != M::Other || self.p.shared_name(fname)) && c.path.starts_with('<') { if let Some((_, t)) = c.path.split_once(" as ") { if self.is_app(t) { continue; } } }
             // `split_paths(..).map(|p| ..)`: we do the `map`, so we need its `next`.
             if let (true, Some(k)) = (c.path.contains(" as std::iter::Iterator>::") && !c.params.is_empty() && !c.params[0].contains('{') && !c.params[0].contains("rustlive"), c.params.iter().rev().find(|p| p.starts_with("{closure@")).and_then(|k| self.clos.get(k))) {
                 if let Some(item) = k.0.last() {
@@ -664,7 +710,7 @@ impl Gen {
         if !self.vague(c, &generics) { return None; }
         let file = self.file(&c.file);
         let f = self.p.fns.iter().filter(|f| *f.file == file && f.sig.fn_token.span.start().line <= c.line && c.line <= f.body.brace_token.span.close().end().line).last()?;
-        if self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
+        if f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
         let fname = last_seg(&c.path);
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let (id, method) = if looped { (fname.to_string(), true) } else { ident_at(src, c.line, c.col)? };
@@ -702,7 +748,7 @@ impl Gen {
         let call = |e: &[String]| format!("{callee}({})", e.join(", "));
         let it = if wait { None } else { items(&c.ret) };
         let ret: Type = syn::parse_str(&clean(it.as_ref().unwrap_or(&out), n, free)?).ok()?;
-        let tie = ret_borrows(&ret) && !wait;
+        let tie = ret_borrows(&ret);
         let leak = last_generics(&c.path) > 0 && c.path[c.path.len() - last_generics(&c.path)..].contains("&str");
         let (mut pre, mut e, mut fit) = (String::new(), vec![], vec!["true".to_string()]);
         for (i, p) in params.iter().enumerate() {
@@ -723,7 +769,7 @@ impl Gen {
         let run = with_formatter(params.iter(), call(&e));
         let tie = tie && !chain && it.is_none();
         if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
-        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {pre}"); format!("{{ let _ = {run}; me }}") } else if wait { to_v(&ret, &format!("{run}.await")) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else { tied(&ret, &run, tie) };
+        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {pre}"); format!("{{ let _ = {run}; me }}") } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else { tied(&ret, &run, tie) };
         let body = if wait { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
         // One of our own, which is generic as well: this is it, for this `T`.
         if let Some(k) = id.strip_prefix("fn ") { return Some(Line { id: format!("gen {k} {callee}"), code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: \"\", full: \"\", n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), test_of(&fit.join(" && ")), native(&body)), alt: None }); }
@@ -938,6 +984,8 @@ impl Gen {
                     if p.path.segments.len() != 1 { break; }
                     let Some((m, a)) = self.0.p.alias_of(self.1, &p.path.segments[0].ident.to_string()) else { break };
                     let given = args(t);
+                    // The `Result<T>` of some other module is not our `Result<T, E>`.
+                    if m != self.1 && given.len() > a.generics.type_params().count() { break; }
                     let mut with = HashMap::new();
                     for (k, g) in a.generics.type_params().enumerate() { let v = given.get(k).map(|t| t.to_token_stream()).or(g.default.as_ref().map(|t| t.to_token_stream())); if let Some(v) = v { with.insert(g.ident.to_string(), v); } }
                     let n = subst(&if m == self.1 { (*a.ty).clone() } else { self.0.qualify(m, &a.ty) }, &with);
@@ -956,8 +1004,8 @@ impl Gen {
     fn plain(&self, f: &FnE) -> bool {
         let s = &f.sig;
         let me = f.imp.as_ref().map_or(true, |i| only_lifetimes(&i.2));
-        me && (f.self_ty.is_none() || f.imp.is_some()) && !f.is_test && !self.p.is_test(&f.module) && s.constness.is_none() && s.unsafety.is_none() && s.abi.is_none() && s.variadic.is_none()
-            && s.ident != "main" && !s.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) && !txt(s).contains("impl ") && f.body.brace_token.span.open().byte_range().end > 0
+        me && f.of_trait.is_none() && (f.self_ty.is_none() || f.imp.is_some()) && !f.is_test && !self.p.is_test(&f.module) && s.constness.is_none() && s.unsafety.is_none() && s.abi.is_none() && s.variadic.is_none()
+            && s.ident != "main" && !s.generics.params.iter().any(|g| !matches!(g, GenericParam::Lifetime(_))) && !txt(&s.inputs).contains("impl ") && f.body.brace_token.span.open().byte_range().end > 0
     }
     /// For a generic function: its type parameters, if it can run without knowing them.
     fn loose(&self, f: &FnE) -> Option<HashSet<String>> {
@@ -967,12 +1015,31 @@ impl Gen {
         Some(crate::prog::type_params(f).into_iter().collect())
     }
     fn params(&self, f: &FnE) -> Option<Vec<(String, Type)>> {
-        let me = f.imp.as_ref().map(|i| i.0.clone());
-        f.sig.inputs.iter().map(|a| match a {
+        let me = f.imp.as_ref().map(|i| i.0.clone()).or_else(|| f.of_trait.as_ref().map(|_| syn::parse_quote!(Self)));
+        f.sig.inputs.iter().enumerate().map(|(k, a)| match a {
             FnArg::Receiver(r) if r.colon_token.is_none() => { let t = me.clone()?; Some(("self".into(), match (&r.reference, &r.mutability) { (None, _) => t, (_, None) => syn::parse_quote!(&#t), _ => syn::parse_quote!(&mut #t) })) }
-            FnArg::Typed(t) => match &*t.pat { syn::Pat::Ident(i) => Some((i.ident.to_string(), self.unalias(&f.scope, &t.ty))), _ => None },
+            FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias(&f.scope, &t.ty))),
             _ => None,
         }).collect()
+    }
+    /// Parameters with a pattern get a name in our copy: what to write around and after them.
+    /// `None` if it has to stay as it is, for an attribute that looks at the names.
+    fn hidden(&self, f: &FnE) -> Option<(Vec<(usize, String)>, String)> {
+        use syn::spanned::Spanned;
+        let (mut out, mut then) = (vec![], String::new());
+        for (k, a) in f.sig.inputs.iter().enumerate() {
+            let FnArg::Typed(t) = a else { continue };
+            if plain_name(&t.pat).is_some() || !matches!(&*t.ty, Type::Reference(_)) && crate::prog::whole_again(&t.pat).is_some() { continue; }
+            let src = &self.src[&*f.file];
+            let at = f.sig.fn_token.span.byte_range().start;
+            let from = ["}\n", ";\n", "{\n"].iter().filter_map(|e| src[..at].rfind(e)).max().unwrap_or(0);
+            if src[from..at].contains("instrument") { return None; }
+            let r = t.pat.span().byte_range();
+            if r.is_empty() || src[r.clone()].contains("*/") { return None; }
+            out.push((r.start, "/*".into())); out.push((r.end, format!("*/ arg{k}__")));
+            if !matches!(&*t.pat, syn::Pat::Wild(_)) { let _ = write!(then, "let {} = arg{k}__; ", &src[r].replace('\n', " ")); }
+        }
+        Some((out, then))
     }
     fn this(f: &FnE, t: &Type) -> Type { // `Self` has no meaning outside the impl
         let Some(i) = &f.imp else { return t.clone() };
@@ -999,6 +1066,8 @@ impl Gen {
         let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
         let tie = ret_borrows(&ret) || self.borrows(f, &ret);
         let ps = self.params(f)?;
+        // `impl IntoResponse` is some type. Nobody can say here what it borrows, or how to use an iterator.
+        if txt(&ret).contains("impl ") && (txt(&ret).contains("Iterator") || ps.iter().any(|(_, t)| txt(t).contains('&') || self.borrows(f, t))) { return None; }
         let free = |t: &Type| matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(true, |l| l.ident == "_"));
         // Without names, the result's lifetime is that of `self`, or of the only reference there is.
         let from = if !self.elides(f, &ret) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
@@ -1145,13 +1214,17 @@ impl Gen {
         if !self.known(f) { return None; }
         let loose = if self.plain(f) { HashSet::new() } else { self.loose(f)? };
         let (mut a, mut before) = (vec![], String::new());
-        for (n, t) in self.params(f)? {
+        self.hidden(f)?;
+        for (k, x) in f.sig.inputs.iter().enumerate() { if let FnArg::Typed(t) = x { if plain_name(&t.pat).is_none() && !matches!(&*t.ty, Type::Reference(_)) { if let Some(e) = crate::prog::whole_again(&t.pat) { let _ = write!(before, "let arg{k}__ = {e}; "); } } } }
+        for (k, (n, t)) in self.params(f)?.into_iter().enumerate() {
             let t = Self::this(f, &t);
             // A parameter called `data` would lose against our own `data`.
             let mine = |n: &str| ["fn", "const", "static"].iter().any(|k| include_str!("value.rs").lines().any(|l| l.strip_prefix("pub ").and_then(|l| l.strip_prefix(k)).and_then(|l| l.strip_prefix(' ')).and_then(|l| l.strip_prefix(n)).map_or(false, |r| r.starts_with(['(', '<', ':']))));
             let n = if mine(&n) { let _ = write!(before, "let __{n} = {n}; "); format!("__{n}") } else { n };
             a.push(match &t {
                 Type::Reference(r) if matches!(&*r.elem, Type::TraitObject(_)) => return None,
+                // It may be a `Self` without a size.
+                Type::Reference(r) if f.of_trait.is_some() && k == 0 && n == "self" => format!("::rustlive::any::Any::{}({n})", if r.mutability.is_some() { "me_mut" } else { "me" }),
                 Type::Reference(r) if mentions(&t, &loose) || txt(&t).contains("impl ") => format!("::rustlive::any::Shape::to_v(&{}*{n})", if r.mutability.is_some() { "mut " } else { "" }),
                 t if mentions(t, &loose) || txt(t).contains("impl ") => format!("::rustlive::any::Shape::to_v({n})"),
                 Type::Reference(r) => {
@@ -1170,21 +1243,24 @@ impl Gen {
         let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
         // Only the parts that it does not know are left to the compiled code.
         fn part(t: &Type, v: &str, loose: &HashSet<String>) -> Option<String> {
-            if !mentions(t, loose) { return from_v(t, v); }
+            if !mentions(t, loose) && !txt(t).contains("impl ") { return from_v(t, v); }
             let a = args(t);
             Some(match (ty_name(t).as_str(), a.as_slice()) {
                 ("Option", [x]) if matches!(t, Type::Path(_)) => format!("rt::Of::opt_from({v}, |v| {})", part(x, "v", loose)?),
                 ("Result", [x, y]) if matches!(t, Type::Path(_)) => format!("rt::Of::res_from({v}, |v| {}, |v| {})", part(x, "v", loose)?, part(y, "v", loose)?),
+                // Whatever the other ways out of this function return.
+                _ if matches!(t, Type::ImplTrait(_)) => format!("::rustlive::any::Shape::from_v({v})"),
                 _ if txt(t).contains("impl ") || txt(t).contains("dyn ") => return None,
                 _ => format!("::rustlive::any::Shape::from_v({v})"),
             })
         }
-        let conv = part(&ret, "v", &loose)?;
+        let over = goes_over(&ret);
+        let conv = part(over.as_ref().unwrap_or(&ret), "v", &loose)?;
         let with = if f.sig.asyncness.is_none() && self.has_locals(f, bad) { let t = crate::prog::type_params(f); let _ = write!(before, "let with__: fn(&mut ::rustlive::rt::Reg) = __live_here::{}{}; ", local_name(&f.key), if t.is_empty() { String::new() } else { format!("::<{}>", t.join(", ")) }); ".with(with__)".to_string() } else { String::new() };
         let (a, k) = (a.join(", "), &f.key);
         // What it returns may borrow from what it was given.
-        let l = if self.borrows(f, &ret) && !mentions(&ret, &loose) { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
-        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}e__.end(a__, |v| {conv}){}; }} }}", l.0, l.1) }, alt: None })
+        let l = if over.is_none() && self.borrows(f, &ret) && !mentions(&ret, &loose) && !txt(&ret).contains("impl ") { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
+        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}{}(a__, |v| {conv}){}; }} }}", l.0, if over.is_some() { "::rustlive::rt::Either::B(e__.end_iter" } else { "e__.end" }, if over.is_some() { ")" } else { l.1 }) }, alt: None })
     }
     /// May contain a lifetime, written or not: `Token` can be short for `Token<'src>`.
     fn borrows(&self, f: &FnE, t: &Type) -> bool {
@@ -1276,8 +1352,11 @@ impl Gen {
         fn names(t: TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); match t { TokenTree::Ident(i) if !was => out.push(i.to_string()), TokenTree::Group(g) => names(g.stream(), out), _ => {} } } }
         if self.params(f).is_none() { return false; }
         let mut r = vec![];
-        names(self.unalias(&f.scope, &Self::this(f, &Self::ret(&f.sig))).to_token_stream(), &mut r);
-        if r.iter().any(|n| matches!(n.as_str(), "dyn" | "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "Chars" | "Lines" | "Split" | "Map" | "Filter" | "Item") && !self.named(&f.scope, n)) { return false; }
+        let ret = self.unalias(&f.scope, &Self::this(f, &Self::ret(&f.sig)));
+        let ret = match &ret { t if goes_over(t).is_some() => { if f.sig.asyncness.is_some() { return false; } goes_over(t).unwrap() } t if ty_name(t) == "Box" => match args(t).first() { Some(Type::TraitObject(o)) => iter_item(&o.bounds).unwrap_or(ret), _ => ret }, _ => ret };
+        if txt(&ret).contains("impl ") && txt(&ret).contains("Iterator") { return false; }
+        names(ret.to_token_stream(), &mut r);
+        if r.iter().any(|n| matches!(n.as_str(), "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "Chars" | "Lines" | "Split" | "Map" | "Filter" | "Item") && !self.named(&f.scope, n)) { return false; }
         true
     }
 
@@ -1309,6 +1388,21 @@ impl Gen {
             let l = Line { id: format!("dyn {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if ::rustlive::fits!({w}; &v, true) {{ ::rustlive::arg!({w}; v, false).map(|a| ::rustlive::own!(&*rt::Of::stay(a) as &'static dyn {tr})) }} else {{ None }}));"), alt: None };
             if ok(&l) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
         } }
+        // `Box<dyn Trait>`, wherever the app has one, out of a value of ours.
+        let boxes: BTreeMap<String, (String, Type)> = {
+            struct D(Vec<Type>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type(&mut self, t: &'a Type) { if matches!(ty_name(t).as_str(), "Box" | "Rc" | "Arc") && args(t).first().map_or(false, dynamic) { self.0.push(t.clone()); } syn::visit::visit_type(self, t); } }
+            let mut out = BTreeMap::new();
+            let mut add = |m: &str, t: &Type| { let mut d = D(vec![]); syn::visit::Visit::visit_type(&mut d, &self.qualify(m, &self.unalias(m, t))); for t in d.0 { let o = args(&t).remove(0); if let Type::TraitObject(b) = &o { if iter_item(&b.bounds).is_none() { out.insert(box_key(&t), (dyn_name(&o), t)); } } } };
+            for t in &self.p.types { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
+            for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.scope, &a.ty); } } add(&f.scope, &Self::ret(&f.sig)); }
+            out
+        };
+        for t in self.p.types.iter().filter(|t| self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Struct(s)) if only_lifetimes(&s.generics)) || self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Enum(s)) if only_lifetimes(&s.generics))) { for (key, (tr, ty)) in boxes.iter().filter(|b| t.traits.contains(&b.1.0)) {
+            let g = match &t.src { Some(Item::Struct(s)) => s.generics.params.len(), Some(Item::Enum(s)) => s.generics.params.len(), _ => 0 };
+            let w = if g == 0 { t.name.clone() } else { format!("{}<{}>", t.name, vec!["'static"; g].join(", ")) };
+            let l = Line { id: format!("box {key} {w} {tr}"), code: format!("r.boxes.push(({key:?}, |v| if ::rustlive::fits!({w}; &v, false) {{ ::rustlive::take!({w}; v).map(|x| ::rustlive::own!(::std::{}::new(x) as {})) }} else {{ None }}));", match ty_name(ty).as_str() { "Rc" => "rc::Rc", "Arc" => "sync::Arc", _ => "boxed::Box" }, fixed(ty)), alt: None };
+            if ok(&l) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
+        } }
         let mut whole_any: HashSet<&str> = HashSet::new();
         for t in self.p.types.iter().filter(|t| !self.p.is_test(&t.module) && self.p.mods.contains(&t.module)) {
             if !match &t.src { Some(Item::Struct(s)) => !only_lifetimes(&s.generics), Some(Item::Enum(s)) => !only_lifetimes(&s.generics), _ => false } { continue; }
@@ -1326,7 +1420,20 @@ impl Gen {
             if let Some(l) = if self.plain(f) { self.native(f) } else { None }.and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
             if let Some(l) = self.entry(f, bad).filter(ok) { sum.entry += 1;
                 if !self.plain(f) && self.p.mods.contains(&f.module) { let s = self.local_fn(f, bad, &mut reg); if !s.is_empty() { tail.entry(f.module.clone()).or_default().0.push_str(&s); } }
-                let _ = write!(reg, "r.entries.insert({:?});", f.key); edits.entry((*f.file).clone()).or_default().push((after_inner(&self.src[&*f.file], f.body.brace_token.span.open().byte_range().end), format!("\n{}", mark(&l)))); }
+                let _ = write!(reg, "r.entries.insert({:?});", f.key); 
+                // `State(db): State<Db>`: only compiled code can open a type of another crate.
+                if crate::prog::type_params(f).is_empty() && !txt(&f.sig.inputs).contains("impl ") && self.p.mods.contains(&f.module) { if let Some(ps) = self.params(f) { for (k, a) in f.sig.inputs.iter().enumerate() {
+                    let FnArg::Typed(a) = a else { continue };
+                    if plain_name(&a.pat).is_some() || matches!(&*a.pat, syn::Pat::Wild(_)) { continue; }
+                    let Some(v) = from_v(&Self::this(f, &ps[k].1), "v") else { continue };
+                    let l = Line { id: format!("undo {}#{k}", f.key), code: format!("r.undo.insert(\"{}#{k}\", |v| {{ let {} = {v}?; Some(vec![{}]) }});", f.key, txt(&a.pat), crate::lower::names_in(&a.pat).iter().map(|n| format!("::rustlive::any::Shape::to_v({n})")).collect::<Vec<_>>().join(", ")), alt: None };
+                    if ok(&l) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
+                } } }
+                let (around, then) = self.hidden(f).unwrap_or_default();
+                let lazy = goes_over(&self.unalias(&f.scope, &Self::ret(&f.sig))).is_some();
+                let e = edits.entry((*f.file).clone()).or_default(); e.extend(around);
+                e.push((after_inner(&self.src[&*f.file], f.body.brace_token.span.open().byte_range().end), format!("\n{}{then}{}", mark(&l), if lazy { "::rustlive::rt::Either::A(::rustlive::rt::once(move || {" } else { "" })));
+                if lazy { e.push((f.body.brace_token.span.close().byte_range().start, "}))".into())); } }
         }
         let way = NARROW.iter().filter(|n| bad.contains(**n)).count();
         for (file, l) in &self.wide { edits.entry(file.clone()).or_default().extend(l[way].iter().cloned()); }
@@ -1388,6 +1495,8 @@ impl Gen {
         Ok(sum)
     }
 }
+/// `x` and `mut x`, but not `Json(x)`.
+fn plain_name(p: &syn::Pat) -> Option<String> { if let syn::Pat::Ident(i) = p { if i.subpat.is_none() { return Some(i.ident.to_string()); } } None }
 /// The first place in a function where code may stand: `#![allow(..)]` and `//!` come first.
 fn after_inner(s: &str, from: usize) -> usize {
     let (mut at, mut i) = (from, from);

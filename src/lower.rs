@@ -23,7 +23,16 @@ pub enum P {
     Seq(Vec<P>, Option<usize>, Option<u32>, bool), // items, position of `..`, slot for `rest @ ..`, tuple?
     Or(Vec<P>),
     Eq(Rc<str>), // a value only compiled code knows, like `ErrorKind::NotFound`
+    Undo(Rc<str>, Vec<P>), // a parameter that only compiled code can take apart, and the names in it
     Bad, // not supported: reported when reached, never silently skipped
+}
+/// Is there something in it that is not supported?
+fn is_bad(p: &P) -> bool { match p { P::Bad => true, P::Bind(_, _, Some(q)) => is_bad(q), P::Data(_, _, l) => l.iter().any(|q| is_bad(&q.1)), P::Seq(l, ..) | P::Or(l) => l.iter().any(is_bad), _ => false } }
+/// The variables of a pattern, in order.
+pub fn names_in(p: &Pat) -> Vec<String> {
+    struct F(Vec<String>);
+    impl<'a> syn::visit::Visit<'a> for F { fn visit_pat_ident(&mut self, i: &'a PatIdent) { let n = i.ident.to_string(); if !n.starts_with(|c: char| c.is_uppercase()) { self.0.push(n); } syn::visit::visit_pat_ident(self, i); } }
+    let mut f = F(vec![]); syn::visit::Visit::visit_pat(&mut f, p); f.0
 }
 
 pub struct Spec { pub arg: Option<usize>, pub lit: String, pub debug: bool, pub alt: bool, pub plus: bool, pub zero: bool, pub fill: char, pub align: char, pub width: Option<Cnt>, pub prec: Option<Cnt>, pub kind: char }
@@ -117,7 +126,15 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
                 coerce.push(int_ty(&t.ty));
                 match &*t.pat {
                     Pat::Ident(p) if p.subpat.is_none() => { l.bind(&p.ident.to_string(), i, !is_ref(&t.ty)); }
-                    p => { let q = l.pat(p); pats.push((i, q)); }
+                    p => {
+                        let had = l.scopes[0].len();
+                        let mut q = l.pat(p);
+                        if is_bad(&q) {
+                            l.scopes[0].truncate(had);
+                            q = P::Undo(Rc::from(format!("{}#{i}", f.key)), names_in(p).iter().map(|n| { let s = l.slot(); P::Bind(s, l.bind(n, s, false), None) }).collect());
+                        }
+                        pats.push((i, q));
+                    }
                 }
             }
         }
@@ -605,7 +622,7 @@ impl<'p> Lw<'p> {
                 if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
                 return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: self.static_call(&t, &last, vec![N::Local(0)], None), nslots: 1, shared: false, ncap: 0 }), vec![]); }
         }
-        if let Some(f) = self.func_id(&s) { return N::Const(V::FnP(f)); }
+        if let Some(f) = self.func_id(&s) { return if self.p.fns[f as usize].of_trait.is_some() { N::Unsupported(format!("`{}` as a function", s.join("::"))) } else { N::Const(V::FnP(f)) }; }
         N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None)
     }
     fn func_id(&self, s: &[String]) -> Option<u32> {
@@ -623,8 +640,19 @@ impl<'p> Lw<'p> {
             return N::Data(t, v, self.args(&c.args, &tys));
         }
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
-        if let Some(f) = self.func_id(&s) {
+        if let Some(mut f) = self.func_id(&s) {
+            let q = p.qself.as_ref();
             let p = self.p;
+            if p.fns[f as usize].of_trait.is_some() {
+                // `Named::hello(&shop)`: a shop may have its own.
+                let name = s.last().unwrap();
+                if matches!(p.fns[f as usize].sig.inputs.first(), Some(FnArg::Receiver(_))) && !c.args.is_empty() {
+                    let mut a = self.args(&c.args, &[]); let r = a.remove(0);
+                    let to = if p.shared_name(name) { p.fns[f as usize].key.rsplit_once("::").map(|k| k.0) } else { None };
+                    return N::Method(bx(r), if to.is_some() { crate::eval::M::Other } else { crate::eval::M::of(name) }, Rc::from(to.map_or(name.clone(), |k| format!("{name}@{k}"))), a, None, Cell::new((u32::MAX, 0)));
+                }
+                match q.and_then(|q| p.method(&self.ty_at(&[ty_name(&q.ty)]), name)) { Some(g) => f = g, None => return N::Unsupported(format!("`{}` without a type", s.join("::"))) }
+            }
             let tys: Vec<Option<Type>> = p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect();
             let a = self.args(&c.args, &tys);
             return N::Call(f, a);
@@ -644,7 +672,7 @@ impl<'p> Lw<'p> {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
-        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with"));
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "from_fn" | "successors"));
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
@@ -661,10 +689,10 @@ impl<'p> Lw<'p> {
             ("char", "from_digit") => b("from_digit", a), ("char", "from_u32") => b("from_u32", a), ("char", "from") => N::Cast(bx(a.remove(0)), Rc::from("char")),
             ("Default", "default") => match h { Some(h) => N::Default(Rc::new(h.clone())), None => N::Unsupported("Default::default() with no known type".into()) },
             ("hint", "black_box") => a.remove(0),
-            ("iter", "repeat_with") => b("repeat_with", a),
+            ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
             ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
-            ("iter", "repeat" | "from_fn" | "successors") => N::Unsupported(format!("std::iter::{f}")),
+            ("iter", "successors") => N::Unsupported(format!("std::iter::{f}")),
             ("Display", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from("fmt"), a, None, Cell::new((u32::MAX, 0))) }
             ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
@@ -695,6 +723,8 @@ impl<'p> Lw<'p> {
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
         let a = self.args(&m.args, &ptys);
         let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.alias_of(self.module, &n) { return Rc::new((*a.1.ty).clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
+        // Two traits have it. Rust takes the one that can be seen from here.
+        if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Cell::new((u32::MAX, 0))); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))
     }
 

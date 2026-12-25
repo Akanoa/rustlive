@@ -75,6 +75,12 @@ pub trait Of: Sized {
         let d = g.dyns.iter().filter(|d| d.0 == name).find_map(|d| (d.1)(v.clone()))?;
         whole(d)
     }
+    /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
+    fn box_from(name: &str, v: V) -> Option<Self> {
+        if <Self as Of>::is_whole(&v) { return Of::whole(&v); }
+        let g = reg();
+        let r = g.boxes.iter().filter(|d| d.0 == name).find_map(|d| Of::whole(&(d.1)(v.clone())?)); r
+    }
     /// For `&Vec<T>`, `&mut Option<T>` and the like.
     fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Self) -> V) -> Option<Arg<Self>> {
         if let Some(p) = <Self as Of>::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }

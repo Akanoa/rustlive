@@ -40,6 +40,11 @@ impl<X> Shape for X {
         Of::arg_as(v, mutable, from, Shape::to_v)
     }
 }
+/// `self` in a default method of a trait. It need not have a size there.
+pub trait Any { fn me(&self) -> V; fn me_mut(&mut self) -> V; }
+impl<X: ?Sized> Any for X { default fn me(&self) -> V { nobody() } default fn me_mut(&mut self) -> V { nobody() } }
+impl<X> Any for X { fn me(&self) -> V { Shape::to_v(self) } fn me_mut(&mut self) -> V { Shape::to_v(self) } }
+fn nobody() -> V { panic!("rustlive: a default method of a trait that was edited, for a type without a size, needs a rebuild") }
 /// For the types whose shape we know, whatever is in them.
 trait Look: Sized {
     fn open(x: &Self) -> V;

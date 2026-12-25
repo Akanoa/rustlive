@@ -397,7 +397,7 @@ pub fn same(new: &V, old: &V) -> bool {
 pub struct Arr { pub v: RefCell<Vec<V>>, pub copy: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
 pub struct MapV { pub m: RefCell<BTreeMap<K, V>>, pub set: bool }
-pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>> }
+pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
 
 pub const TUPLE: u32 = 0;
 pub const OPTION: u32 = 1;
@@ -429,6 +429,8 @@ pub enum It {
     Cloned(Box<It>),
     Dyn(V),
     RepeatWith(V),
+    /// `from_fn`; `successors`, with the next value.
+    FromFn(V), After(Option<V>, V), Repeat(V),
 }
 
 pub struct K(pub V);
@@ -550,7 +552,7 @@ impl It {
             It::Peek(i, p) => It::Peek(b(i), p.clone()),
             It::Cloned(i) => It::Cloned(b(i)),
             It::Dyn(v) => It::Dyn(v.deep()),
-            It::RepeatWith(f) => It::RepeatWith(f.clone()),
+            It::RepeatWith(f) => It::RepeatWith(f.clone()), It::FromFn(f) => It::FromFn(f.clone()), It::Repeat(v) => It::Repeat(v.deep()), It::After(x, f) => It::After(x.as_ref().map(|x| x.deep()), f.clone()),
         }
     }
 }
