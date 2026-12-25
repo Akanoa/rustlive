@@ -1,7 +1,7 @@
 #!/bin/bash
 # Edits a running program, again and again, and looks at what it prints.
 shopt -u patsub_replacement 2>/dev/null
-cd "$(dirname "$0")"; F=src/lib.rs; O=$(cat $F); export RUSTFLAGS=
+cd "$(dirname "$0")"; F=src/lib.rs; O=$(cat $F); export RUSTFLAGS=; mkdir -p target
 set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/err.txt & P=$!
 trap 'printf "%s\n" "$O" > $F; kill -9 -- -$P 2>/dev/null' EXIT
 bad=0

@@ -830,8 +830,10 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
     if b.0 != f.sig || *b.1 == *f.body || !g.entries.contains(&*f.key) { return Err(String::new()); }
     // Most functions never had a compiled version: do not even look.
     let v = if g.over.iter().any(|x| x.0 == f.key) { crate::prog::finger(&f.sig, &f.body, added(f, text)) } else { 0 };
+    // Interpreting it may look possible and still have failed: that is why there is one.
+    if let Some(x) = g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v) { return Ok(Some(x.2)); }
     let e = if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { "uses a call that needs a new type".to_string() } else { let Err(e) = check(p, i, g) else { return Ok(None) }; e };
-    g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v).map(|x| Some(x.2)).ok_or(e)
+    Err(e)
 }
 /// The source as it was built.
 fn crates() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(app().setup.base), PathBuf::from) }

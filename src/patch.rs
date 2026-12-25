@@ -94,8 +94,9 @@ fn members(lib: &Path, k: u32, out: &mut Vec<(u64, u32, u64)>) -> Res<()> {
     for (i, name) in t[wide * (n + 1)..].split(|c| *c == 0).take(n).enumerate() { out.push((hash(name), k, big(wide * (i + 1)))); }
     Ok(())
 }
-type Index = std::sync::Arc<Vec<(u64, u32, u64)>>;
-/// The same for all libraries that this app was built from, sorted. Made once.
+type Index = std::sync::Arc<(Vec<(u64, u32, u64)>, Vec<PathBuf>)>;
+/// The same for all libraries that this app was built from, sorted, and those libraries.
+/// Made once: files that turn up later are not for this app.
 pub fn index(exe: &Path, libs: &[PathBuf]) -> Index {
     static LAST: std::sync::Mutex<Option<(Option<crate::Stamp>, Index)>> = std::sync::Mutex::new(None);
     let (mut last, this) = (LAST.lock().unwrap_or_else(|e| e.into_inner()), crate::stamp(exe));
@@ -103,7 +104,7 @@ pub fn index(exe: &Path, libs: &[PathBuf]) -> Index {
     let mut l = vec![];
     for (k, f) in libs.iter().enumerate() { let _ = members(f, k as u32, &mut l); }
     l.sort_unstable();
-    let l = Index::new(l);
+    let l = Index::new((l, libs.to_vec()));
     *last = Some((this, l.clone()));
     l
 }
@@ -177,7 +178,7 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, before: &[(Pa
             }
         }
         if want.is_empty() { break; }
-        let index = index(exe, libs);
+        let index = index(exe, libs); let (index, libs) = (&index.0, &index.1);
         let mut found = vec![];
         for n in &want { let h = hash(n); let i = index.partition_point(|x| x.0 < h); if let Some((x, k, at)) = index.get(i) { if *x == h { found.push((n.clone(), libs[*k as usize].clone(), *at)); } } }
         // What is not found may be in libc. If not, loading the patch fails.
