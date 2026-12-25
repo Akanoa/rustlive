@@ -80,9 +80,9 @@ lines, with no code written for it:
 | Edit that needs a call never compiled before | 0.9 s, no restart | not measured |
 | Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
-| Changed signature | 10 s, the old version answers meanwhile | not measured |
-| First run, in a project that plain cargo built before | 37 s, 0.5 GB more | |
-| First run, from an empty folder | 2.5 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
+| Changed signature | 8 to 9 s, the old version answers meanwhile | not measured |
+| First run, in a project that plain cargo built before | 23 s, 0.5 GB more | |
+| First run, from an empty folder | 1.8 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
 | 36 HTTP requests compared with plain cargo | 36 identical | |
@@ -99,12 +99,12 @@ uses. 218 of their 326 functions can be edited live, in all 8.
 |---|---|---|
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
 | Edit that needs new compiled code | 1 to 2.5 s, no restart | |
-| Changed signature, 3 files | 10 to 14 s, the old version runs meanwhile | not measured |
-| New field in a type of the core crate | 30 to 38 s, the old version runs meanwhile | 6.5 s |
-| First run, in a project that plain cargo built before | 87 s, 1.3 GB more | |
+| Changed signature, 3 files | 4 to 5 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 11 to 12 s, the old version runs meanwhile | 6.5 s |
+| First run, in a project that plain cargo built before | 40 s, 1.1 GB more | |
 | The guide, built with nothing edited | 78 files, all identical | 78 files |
 
-So a changed type in a crate that all others use is much slower than with cargo.
+So a changed type in a crate that all others use takes about twice as long as with cargo.
 
 Building the guide with each of the 218 interpreted alone:
 
@@ -165,6 +165,9 @@ Interpreting each of the 448 alone, and running the 506 unit tests each time:
 - New files under `src/` are only seen by the next build.
 - The app has only the debug information that backtraces need. For a debugger, use
   plain cargo.
+- It uses features of rustc that are not stable (`specialization`, `-Zshare-generics`),
+  by way of `RUSTC_BOOTSTRAP`, so a new version of Rust can break it. Your own crates
+  are compiled that way too: a `#![feature]` that stable Rust refuses is not noticed here.
 - `cargo clean` removes rustlive's folder as well, because it is in `target`.
 - Where Rust would pick a method or a value by its type and rustlive cannot tell
   which one is meant, it refuses.
