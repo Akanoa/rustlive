@@ -494,15 +494,17 @@ impl Reg {
 pub const ANY: usize = usize::MAX;
 fn pick<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>) -> Option<&'a Shim> {
     let ok = |s: &&Shim| (s.n == ANY || s.n == a.len()) && (s.fits)(a);
-    // `x.into()` means different things depending on who receives it. Never guess.
-    let only = |s: &'a Shim| if l.iter().any(|o| o.args == s.args && o.full != s.full && ok(&o)) { None } else { Some(s) };
+    // `x.into()` means different things depending on who receives it. Never guess:
+    // what we do ourselves then keeps the value as it is, and that fits any of them.
+    let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
+    let only = |s: &'a Shim| if l.iter().any(|o| (turns || o.args == s.args) && o.full != s.full && ok(&o)) { None } else { Some(s) };
     if let Some(w) = want {
         let (short, full) = (hint(Some(w)).unwrap(), crate::prog::norm(w));
         if let Some(s) = l.iter().filter(|s| s.full == full).find(ok) { return Some(s); }
         let m: Vec<&Shim> = l.iter().filter(|s| s.ret == short).filter(ok).collect();
         if let Some(s) = m.first() { return if m.iter().all(|o| o.args != s.args || o.full == s.full) { Some(s) } else { None }; }
         // Something else is wanted than what we have.
-        if matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow") && short != "?" { return None; }
+        if turns && short != "?" { return None; }
     }
     l.iter().find(ok).and_then(only)
 }
