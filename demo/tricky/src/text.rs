@@ -16,6 +16,12 @@ impl<'src> Scanner<'src> {
     pub fn rest(&self) -> &'src str { self.chars.as_str() }
 }
 
+/// An iterator from the standard library around a closure that changes something.
+pub fn token(seed: u32, n: usize) -> String {
+    let mut at = seed;
+    let t: String = std::iter::repeat_with(|| { at = at * 7 % 26; b'a' + at as u8 }).map(char::from).take(n).collect();
+    format!("{t}{at}")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28,5 +34,6 @@ mod tests {
     }
     /// `check.sh` looks for this in the output.
     #[test] fn printing() { greet(&["a", "b"]); }
+    #[test] fn tokens() { assert_eq!(token(3, 5), "vrpbh7"); }
     #[test] fn inner_attributes() { assert_eq!(old_style("abc"), 4); }
 }
