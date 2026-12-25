@@ -99,8 +99,8 @@ uses. 218 of their 326 functions can be edited live, in all 8.
 |---|---|---|
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
 | Edit that needs new compiled code | 1 to 2.5 s, no restart | |
-| Changed signature, 3 files | 13 s, the old version runs meanwhile | not measured |
-| New field in a type of the core crate | 34 to 38 s, the old version runs meanwhile | 6.5 s |
+| Changed signature, 3 files | 10 to 14 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 30 to 38 s, the old version runs meanwhile | 6.5 s |
 | First run, in a project that plain cargo built before | 87 s, 1.3 GB more | |
 | The guide, built with nothing edited | 78 files, all identical | 78 files |
 
@@ -117,7 +117,7 @@ Building the guide with each of the 218 interpreted alone:
 
 ### just
 
-`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 447 of its 542
+`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 448 of its 542
 functions can be edited live. Most of the others are generic functions (33) and
 methods of generic types (49).
 
@@ -134,15 +134,15 @@ machine this was measured on.
 With everything interpreted at once except 11 functions, the results are the
 same: 506 and 922 pass. Those 11 use something that is not supported, and say so.
 
-If they are too much for the interpreter, 383 of the 447 can be compiled alone. That
-they compile was checked, not that they behave the same.
+If they are too much for the interpreter, most can be compiled alone: 383 of 447 when
+that was last counted. That they compile was checked, not that they behave the same.
 
-Interpreting each of the 447 alone, and running the 506 unit tests each time:
+Interpreting each of the 448 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
 | 254 | reached by these tests, and all 506 pass |
-| 160 | not reached by these tests |
+| 161 | not reached by these tests |
 | 31 | refused before running, so they would be compiled |
 | 2 | stop while running, with an error that says why |
 
