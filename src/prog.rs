@@ -68,7 +68,7 @@ pub fn asks_type(f: &FnE) -> Option<String> {
     if l.is_empty() && !quote::quote!(#s).to_string().contains("impl ") { return None; }
     let (g, w, args) = (&s.generics, &s.generics.where_clause, &s.inputs);
     let (ig, iw) = (imp, imp.and_then(|g| g.where_clause.as_ref()));
-    for i in idents(quote::quote!(#g #w #args #ig #iw)) { if matches!(i.as_str(), "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Future" | "IntoFuture" | "Stream" | "Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator") { return Some(format!("takes a value with `{i}`")); } }
+    for i in idents(quote::quote!(#g #w #args #ig #iw)) { if matches!(i.as_str(), "Hasher" | "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Future" | "IntoFuture" | "Stream" | "Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator") { return Some(format!("takes a value with `{i}`")); } }
     let body = &f.body; let body = idents(quote::quote!(#body));
     if let Some(i) = body.iter().find(|i| l.contains(i)) { return Some(format!("uses its type parameter `{i}`")); }
     // The result can only be of the right type if we know which.
