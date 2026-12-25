@@ -38,12 +38,16 @@ pub struct FnE {
     /// The compiled version, used until this function is edited.
     pub native: std::cell::Cell<Option<crate::eval::Native>>,
     pub live: std::cell::Cell<bool>,
+    /// Edited, and too much for the interpreter: `native` is the new version, compiled.
+    pub over: std::cell::Cell<bool>,
     /// As it was when the compiled version was built.
     pub built: Option<(Signature, Rc<Block>)>,
     pub code: RefCell<Option<Rc<Code>>>,
 }
 pub struct Global { pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
 
+/// Tells versions of a function apart.
+pub fn finger(sig: &Signature, body: &Block) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); quote::quote!(#sig #body).to_string().hash(&mut h); h.finish() }
 #[derive(Default)]
 pub struct Prog {
     pub types: Vec<Ty>,
@@ -443,7 +447,7 @@ impl Prog {
         self.changed.push(key.clone());
         self.fnames.insert(key.clone(), id);
         if let Some(s) = short { self.fsimple.entry(s).or_default().push(id); }
-        self.fns.push(FnE { key, sig, body: Rc::new(body), self_ty, module: module.into(), scope, is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
+        self.fns.push(FnE { key, sig, body: Rc::new(body), self_ty, module: module.into(), scope, is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), over: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
         id
     }
     fn global(&mut self, module: &str, name: String, expr: Expr, ty: Type, self_ty: Option<String>) {

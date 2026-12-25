@@ -484,7 +484,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => {{ use $crate::rt::probe::*; le
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, pub consts: HashMap<&'static str, fn() -> V>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -550,7 +550,7 @@ static BROKEN: AtomicU64 = AtomicU64::new(u64::MAX);
 static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Asks `rustlive hybrid <dir> run`, which is waiting for this, for the compiled
 /// code that the current source needs. `had` is how many patches the caller knows.
-fn patch(what: &str, had: usize) -> bool {
+fn patch(what: &str, had: usize, whole: &[&str]) -> bool {
     // What did not work, so that every thread does not try it again.
     static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
     let Some(dir) = std::env::var_os("LIVE_PATCH").map(PathBuf::from) else { return false };
@@ -560,14 +560,14 @@ fn patch(what: &str, had: usize) -> bool {
     // Another thread may have asked for the same while we waited.
     let n = COUNT.load(Acquire);
     if n > had { return true; }
-    let this = (GEN.load(Relaxed), what.to_string());
+    let this = (GEN.load(Relaxed), format!("{what} {}", whole.join(" ")));
     if *one == this { return false; }
     let t = std::time::Instant::now();
-    say(format!("new to the running app, compiling it: {what}"));
+    say(if whole.is_empty() { format!("new to the running app, compiling it: {what}") } else { format!("compiling {}: {what}", whole.join(", ")) });
     let (ask, answer) = (dir.join("ask"), dir.join("answer"));
     let _ = std::fs::remove_file(&answer);
     let new = dir.join("ask.new");
-    if std::fs::write(&new, format!("{n} {}", &raw const __rustlive_anchor as usize)).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
+    if std::fs::write(&new, format!("{n} {}\n{}", &raw const __rustlive_anchor as usize, whole.join("\n"))).and_then(|_| std::fs::rename(&new, &ask)).is_err() { return false; }
     let r = loop {
         if let Ok(s) = std::fs::read_to_string(&answer) { break s; }
         if t.elapsed().as_secs() > 120 { return false; }
@@ -677,18 +677,24 @@ fn sync(l: &mut Live) {
     }
     let mut why = vec![];
     let changed = p.finish();
-    // Calls that no compiled code makes yet can be added to the running app.
+    // Calls that no compiled code makes yet can be added to the running app. Functions
+    // that need more than that are compiled again, one by one.
     let had = COUNT.load(Acquire);
     let g = reg();
     let new: Vec<String> = changed.iter().filter_map(|k| p.fnames.get(k)).filter(|i| { let f = &p.fns[**i as usize]; f.built.as_ref().map_or(true, |b| b.0 == f.sig && *b.1 != *f.body) }).filter_map(|i| check(p, *i as usize, &g).err()).filter(|e| e.contains(NEW)).collect();
-    if !new.is_empty() && l.broken.is_empty() && patch(&new.join("; "), had) { for f in &p.fns { *f.code.borrow_mut() = None; } }
+    if !new.is_empty() && l.broken.is_empty() && patch(&new.join("; "), had, &[]) { for f in &p.fns { *f.code.borrow_mut() = None; } }
+    p.provided = provided(&reg());
+    let (had, g) = (COUNT.load(Acquire), reg());
+    let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g).err()?))).filter(|x| !x.1.is_empty()).collect();
+    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() { patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>()); }
     let reg = reg();
-    p.provided = provided(&reg);
     for k in changed {
         let Some(&i) = p.fnames.get(&k) else { continue };
         let f = &p.fns[i as usize];
         // Undoing an edit brings the compiled version back.
-        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); say(format!("{k}: back to the compiled version")); continue; }
+        if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body) { f.live.set(false); f.over.set(false); f.native.set(reg.fns.iter().find(|x| x.0 == k).map(|x| x.1)); say(format!("{k}: back to the compiled version")); continue; }
+        f.over.set(false);
+        if let Ok(Some(n)) = over(p, i as usize, &reg) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say(format!("{k}: new version compiled")); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
         match r { Ok(()) => { f.live.set(true); say(format!("{k}: updated in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } Err(e) => { f.live.set(false); why.push(format!("{k}: {e}")); } }
     }
@@ -696,6 +702,16 @@ fn sync(l: &mut Live) {
     if !why.is_empty() {
         rebuild(&why.join("; "));
     }
+}
+/// The compiled new version of this function, if it needs one and there is one. An
+/// error if there is not: why it needs one, or nothing if it cannot have one.
+fn over(p: &Prog, i: usize, g: &Reg) -> Result<Option<Native>, String> {
+    let f = &p.fns[i];
+    let Some(b) = &f.built else { return Ok(None) };
+    if b.0 != f.sig || *b.1 == *f.body || !g.entries.contains(&*f.key) { return Err(String::new()); }
+    let Err(e) = check(p, i, g) else { return Ok(None) };
+    let v = crate::prog::finger(&f.sig, &f.body);
+    g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v).map(|x| Some(x.2)).ok_or(e)
 }
 /// The source as it was built.
 fn base() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(SETUP.get().unwrap().base), PathBuf::from) }
@@ -741,7 +757,15 @@ fn finish(key: &str, r: R) -> V {
             Ctl::Unsupported(s) => {
                 // From now on this thread uses the compiled version again.
                 let p = current();
-                if let Some(i) = p.fnames.get(key) { p.fns[*i as usize].live.set(false); }
+                if let Some(i) = p.fnames.get(key) {
+                    let f = &p.fns[*i as usize];
+                    f.live.set(false);
+                    // The next call gets this version after all, compiled.
+                    if f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 != *f.body) && patch(&s, COUNT.load(Acquire), &[key]) {
+                        let v = crate::prog::finger(&f.sig, &f.body);
+                        if let Some(n) = reg().over.iter().rev().find(|x| x.0 == key && x.1 == v) { f.native.set(Some(n.2)); f.over.set(true); f.live.set(true); panic!("rustlive: {key}: not supported: {s}. It is compiled now, try again"); }
+                    }
+                }
                 rebuild(&format!("{key}: not supported: {s}"));
                 panic!("rustlive: {key}: not supported: {s}")
             }
@@ -775,7 +799,9 @@ pub fn enter_async<X>(key: &'static str, a: Vec<V>, back: impl FnOnce(V) -> Opti
         let mut co = Coroutine::with_stack(DefaultStack::new(16 << 20).expect("stack"), move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
             let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
             let lent = a.clone();
-            let r = i.call(id, a);
+            let mut r = i.call(id, a);
+            // The new version, compiled: a future like any other.
+            if i.p.fns[id as usize].over.get() { if let Ok(V::Ext(x)) = &r { if x.is::<Fut>() { let f = x.take().unwrap(); r = i.host.clone().wait(f); } } }
             settle(key, &lent, r.is_err());
             r
         });
@@ -818,7 +844,7 @@ impl Host for Auto {
     }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) }
-    fn missing(&self, what: &str) -> bool { patch(&format!("uses {what}"), REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0))) }
+    fn missing(&self, what: &str) -> bool { patch(&format!("uses {what}"), REG.with(|r| r.borrow().as_ref().map_or(0, |r| r.0)), &[]) }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let (g, path) = (reg(), last_two(path));
         if a.is_empty() { if let Some(c) = g.consts.get(path) { return Some(Ok(c())); } }

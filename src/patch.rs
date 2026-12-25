@@ -171,7 +171,8 @@ pub fn link(obj: &Path, exe: &Path, libs: &[PathBuf], anchor: u64, out: &Path) -
         // What is not found may be in libc. If not, loading the patch fails.
         want.clear();
         for (n, lib, at) in found {
-            if defs.contains_key(&n) { continue; }
+            // The member of a name before this one may have it too.
+            if let Some(d) = defs.get(&n) { todo.push(*d); continue; }
             let k = match taken.get(&(lib.clone(), at)) { Some(k) => *k, None => {
                 let mut p = Part::open(&lib, at)?;
                 let size: u64 = std::str::from_utf8(&p.read(0, 60)?[48..58]).ok().and_then(|s| s.trim().parse().ok()).ok_or("bad archive")?;

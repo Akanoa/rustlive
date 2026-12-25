@@ -99,6 +99,10 @@ fn bx(n: N) -> Box<N> { Box::new(n) }
 fn fref(s: &str) -> FieldRef { FieldRef { name: Rc::from(s), cache: Cell::new((u32::MAX, 0)) } }
 fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 
+/// Our integers have 64 bits. Everything that names a wider type is left to rustc.
+fn wide(t: proc_macro2::TokenStream) -> bool {
+    t.into_iter().any(|t| match t { proc_macro2::TokenTree::Group(g) => wide(g.stream()), proc_macro2::TokenTree::Ident(i) => i == "u128" || i == "i128", proc_macro2::TokenTree::Literal(l) => { let l = l.to_string(); l.ends_with("u128") || l.ends_with("i128") } _ => false })
+}
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let mut l = Lw { at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
@@ -118,7 +122,8 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
             }
         }
     }
-    let body = l.block(&f.body, ret.as_ref());
+    let (sig, b) = (&f.sig, &f.body);
+    let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) } else { l.block(&f.body, ret.as_ref()) };
     Code { nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {

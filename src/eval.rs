@@ -89,7 +89,7 @@ impl In {
     /// Arguments are already on the stack from `nb` up.
     fn enter(&mut self, id: u32, nb: usize) -> R {
         let f = &self.p.fns[id as usize];
-        if !f.live.get() { if let Some(n) = f.native.get() {
+        if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             let a = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();
             let a: Vec<V> = a;
             self.host.note(&self.p.fns[id as usize].key);

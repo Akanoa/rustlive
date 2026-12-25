@@ -70,9 +70,11 @@ fn supervise(dir: &Path, out: &Path, args: &[String]) -> i32 {
     loop {
         if let Ok(Some(s)) = app.try_wait() { return s.code().unwrap_or(1); }
         let ask = patches.join("ask");
-        if let Some((n, at)) = std::fs::read_to_string(&ask).ok().and_then(|s| { let (n, at) = s.split_once(' ')?; Some((n.parse().ok()?, at.parse().ok()?)) }) {
+        let text = std::fs::read_to_string(&ask).unwrap_or_default();
+        let mut l = text.lines();
+        if let Some((n, at)) = l.next().and_then(|s| { let (n, at) = s.split_once(' ')?; Some((n.parse().ok()?, at.parse().ok()?)) }) {
             let _ = std::fs::remove_file(&ask);
-            let r = match rustlive::gen::patch(dir, &info, at, n, log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
+            let r = match rustlive::gen::patch(dir, &info, at, n, &l.collect::<Vec<_>>(), log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
             let new = patches.join("answer.new");
             let _ = std::fs::write(&new, r).and_then(|_| std::fs::rename(&new, patches.join("answer")));
         }
