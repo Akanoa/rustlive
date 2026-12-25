@@ -187,7 +187,11 @@ Interpreting each of the 448 alone, and running the 506 unit tests each time:
 - Two functions with the same name in different crates are told apart by what `use`
   says. After `use some::prelude::*` that can fail, and then it refuses if there are
   several.
-- Only tried on Linux.
+- Developed on Linux. On macOS (Apple silicon) `check.sh` passes as well, but code
+  cannot be loaded into the running app there: whatever needs new compiled code builds
+  the app again. It does not compile on Windows yet.
+- It depends on how cargo and rustc work inside, so a new version can break it. All
+  checks pass with Rust 1.97 and 1.101.
 
 ## The interpreter on its own
 
