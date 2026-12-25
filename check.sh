@@ -1,15 +1,30 @@
-#!/bin/bash
-# Compare rustlive with real rustc output, byte for byte.
-cd "$(dirname "$0")/demo"; R=../target/release/rustlive
-for f in misc cpu; do rustc --edition 2021 -A warnings -O $f.rs -o /tmp/$f.bin && /tmp/$f.bin > /tmp/$f.n 2>/tmp/$f.nt; $R run $f.rs > /tmp/$f.r 2>/tmp/$f.rt; diff /tmp/$f.n /tmp/$f.r > /tmp/$f.d && echo "$f: same" || { echo "$f: DIFFERENT"; head -20 /tmp/$f.d; grep -v "^[a-z]* [0-9.]*$" /tmp/$f.rt; }; done
-(cd calc && cargo run -q 2>/dev/null) > /tmp/calc.n; $R run calc/src/main.rs > /tmp/calc.r; diff /tmp/calc.n /tmp/calc.r && echo "calc: same"
-$R test calc/src/main.rs
+#!/usr/bin/env bash
+# Everything that can be checked without a project of somebody else.
+cd "$(dirname "$0")/demo"; R=../target/release/rustlive; T=$(mktemp -d); bad=0
+# result NAME FILE: what a program with tests said, which has to be that all is well
+result() { local r; r=$(grep -m1 "^test result" "$2"); echo "$1: ${r:-no result}"; case "$r" in *" ok. "*) ;; *) bad=1; tail -40 "$2";; esac; }
+wrong() { echo "$1: DIFFERENT"; bad=1; }
+# The interpreter alone, compared with real rustc, byte for byte.
+for f in misc cpu; do
+  rustc --edition 2021 -A warnings -O $f.rs -o $T/$f.bin && $T/$f.bin > $T/$f.n 2> $T/$f.nt; $R run $f.rs > $T/$f.r 2> $T/$f.rt
+  diff $T/$f.n $T/$f.r > $T/$f.d && echo "$f: same" || { wrong $f; head -20 $T/$f.d; grep -v "^[a-z]* [0-9.]*$" $T/$f.rt; }
+done
+(cd calc && cargo run -q 2>/dev/null) > $T/calc.n; $R run calc/src/main.rs > $T/calc.r; diff $T/calc.n $T/calc.r && echo "calc: same" || wrong calc
+$R test calc/src/main.rs > $T/calc.t 2>&1; result "calc, its tests" $T/calc.t
 # Everything that went wrong once: compiled by rustlive, then interpreted.
 rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*/rejected.txt
-for m in "" all; do LIVE=$m; [ -z "$m" ] && unset LIVE || export LIVE; timeout 600 $R hybrid tricky test -- --nocapture > /tmp/tricky.r 2>&1; a=$(grep -c "^test .* ok$\|^ok$" /tmp/tricky.r); echo "tricky${m:+, interpreted}: $(grep -m1 "^test result" /tmp/tricky.r || tail -5 /tmp/tricky.r)"; grep -q "^hello a b$" /tmp/tricky.r || echo "tricky: what it prints got lost"; done
+all() { LIVE=all "$@"; }
+$R hybrid tricky test -- --nocapture > $T/tricky.r 2>&1; result tricky $T/tricky.r
+all $R hybrid tricky test -- --nocapture > $T/tricky.i 2>&1; result "tricky, interpreted" $T/tricky.i
+for f in $T/tricky.r $T/tricky.i; do grep -q "^hello a b" $f || wrong "what tricky prints"; done
 # These have to be refused, with a message: never a wrong result without one.
-LIVE=all timeout 600 $R hybrid tricky test -- --ignored > /tmp/refused.r 2>&1; [ "$(grep -c "^rustlive: .* not supported" /tmp/refused.r)" = 3 ] && ! grep -q "left:" /tmp/refused.r && echo "refused: ok" || { echo "refused: DIFFERENT"; grep "^test\|not supported\|left:\|right:" /tmp/refused.r; }
+all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
+[ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 3 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }
 # A workspace: three crates that use the same names for different things.
-for m in "" all; do LIVE=$m; [ -z "$m" ] && unset LIVE || export LIVE; LIVE_SKIP=app::same,app::code timeout 600 $R hybrid many test > /tmp/many.r 2>&1; echo "many${m:+, interpreted}: $(grep -m1 "^test result" /tmp/many.r || tail -5 /tmp/many.r)"; done; unset LIVE
+$R hybrid many test > $T/many.r 2>&1; result many $T/many.r
+export LIVE_SKIP=app::same,app::code; all $R hybrid many test > $T/many.i 2>&1; result "many, interpreted" $T/many.i; unset LIVE_SKIP
 # Edits programs while they run.
-for d in live many; do $d/run.sh > /tmp/$d.r 2>&1 && echo "$d, edited: ok" || { echo "$d, edited: DIFFERENT"; cat /tmp/$d.r; }; done
+for d in live many; do $d/run.sh > $T/$d.l 2>&1 && echo "$d, edited: ok" || { wrong "$d, edited"; tail -60 $T/$d.l; tail -40 $d/target/err.txt; }; done
+rm -rf $T
+[ $bad = 0 ] && echo "all is well" || echo "something is wrong"
+exit $bad

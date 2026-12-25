@@ -1,12 +1,13 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Edits a running program, again and again, and looks at what it prints.
 shopt -u patsub_replacement 2>/dev/null
 cd "$(dirname "$0")"; F=src/lib.rs; O=$(cat $F); export RUSTFLAGS=; mkdir -p target
 set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/err.txt & P=$!
 trap 'printf "%s\n" "$O" > $F; kill -9 -- -$P 2>/dev/null' EXIT
+patches() { [ "$(uname -sm)" = "Linux x86_64" ]; }
 bad=0
 # sees PATTERN: waits until the program prints it
-sees() { local t=$(date +%s%N); for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( ($(date +%s%N)-t)/1000000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
+sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-1500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
 # edit NAME EXPRESSION PATTERN [ITEMS that are new in the file]
 edit() { printf '%s\n' "$4" "${O/'format!("start {}", secret(&Known { a: n }))'/$2}" > $F; printf '%-44s' "$1"; sees "$3" || bad=1; }
 printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1
@@ -26,6 +27,6 @@ for i in 1 2 3; do
   printf '%s\n' "${O/'format!("start {}", secret(&Known { a: n }))'/"std::thread::spawn(move || format!(\"first $i {n}\")).join().unwrap()"}" > $F; sleep .1
   edit "two edits in a row, $i"                    "format!(\"second $i {:?}\", std::time::Duration::from_millis($i).checked_div($i))"   "^second $i Some(1ms)"
 done
-[ "$(grep -c "building the new version" target/err.txt)" = 0 ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }
+! patches || [ "$(grep -c "building the new version" target/err.txt)" = 0 ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }
 printf '%s\n' "${O/'pub a: u32 }'/'pub a: u32, pub b: u8 }'}" | sed 's/start {}", secret(&Known { a: n })/size {}", std::mem::size_of::<Known>()/' > $F; printf '%-44s' "a type that compiled code knows"; sees "^size 8" || bad=1
 exit $bad

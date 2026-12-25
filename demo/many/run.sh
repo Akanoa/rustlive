@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Edits three crates of a workspace while the program runs, and looks at what it prints.
 shopt -u patsub_replacement 2>/dev/null
 cd "$(dirname "$0")"; export RUSTFLAGS=; mkdir -p target
@@ -8,11 +8,13 @@ back() { printf '%s\n' "$a" > $A; printf '%s\n' "$g" > $G; printf '%s\n' "$s" > 
 set -m; ../../target/release/rustlive hybrid . run > target/out.txt 2> target/err.txt & P=$!
 trap 'back; kill -9 -- -$P 2>/dev/null' EXIT
 bad=0
-sees() { local t=$(date +%s%N); for i in $(seq ${2:-4500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( ($(date +%s%N)-t)/1000000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
+sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-4500}); do tail -n 2 target/out.txt | grep -q "$1" && { echo "$(( (${EPOCHREALTIME/[.,]/}-t)/1000 )) ms"; return; }; sleep .01; done; echo "NEVER, but: $(tail -n 1 target/out.txt)"; return 1; }
 B='format!("start {} {}", n + 7, names(&s))'
 # app NAME EXPRESSION PATTERN: what `text` in the program gives
 app() { printf '%s\n' "${a/"$B"/$2}" > $A; printf '%-52s' "$1"; sees "$3" || bad=1; }
-no_rebuild() { [ "$(grep -c "building the new version" target/err.txt)" = "$1" ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }; }
+# Elsewhere code cannot be added to a running program: it is built again instead.
+patches() { [ "$(uname -sm)" = "Linux x86_64" ]; }
+no_rebuild() { ! patches || [ "$(grep -c "building the new version" target/err.txt)" = "$1" ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }; }
 printf '%-52s' "the first build"; sees "^start 14 tea,cup,pot,jar" 30000 || { cat target/err.txt; exit 1; }
 app "fields of a type of another crate"              's.iter().map(|i| format!("{}={}", i.name, i.price)).collect::<Vec<_>>().join(" ")'  '^tea=100 cup=200 pot=300 jar=400'
 app "its variants, under another name"               's.iter().filter(|i| matches!(i.kind, Sort::Sale(n) if n > 1)).map(|i| i.name.clone()).collect::<String>()' '^cup$'
@@ -35,6 +37,6 @@ app "a new field in a type that all of them know"    'format!("size {}", s.iter(
 tail -n +$n target/out.txt | grep -v '^pay 100$\|^size 77$' | sort | uniq -c | head -3 | grep . && { echo "  the old program printed this"; bad=1; }
 [ "$(grep -c "^thread .* panicked" target/err.txt)" -le 1 ] || { echo "  something panicked"; grep -A2 panicked target/err.txt; bad=1; }
 no_rebuild 1
-printf '%s\n# changed\n' "$t" > $T; printf '%-52s' "a Cargo.toml"; for i in $(seq 6000); do [ "$(grep -c "new version after" target/err.txt)" = 2 ] && { echo "rebuilt"; break; }; sleep .01; done; sees "^size 77" > /dev/null || bad=1
+k=$(grep -c "new version after" target/err.txt); printf '%s\n# changed\n' "$t" > $T; printf '%-52s' "a Cargo.toml"; for i in $(seq 6000); do [ "$(grep -c "new version after" target/err.txt)" -gt $k ] && { echo "rebuilt"; break; }; sleep .01; done; sees "^size 77" > /dev/null || bad=1
 no_rebuild 2
 exit $bad
