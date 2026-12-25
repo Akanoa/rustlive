@@ -5,6 +5,7 @@ use rustlive::prog::Prog;
 use rustlive::ws::Ws;
 use rustlive::{files, module, parse, stamp, t0, value};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -37,14 +38,14 @@ fn go(i: &mut In, goal: &Goal) -> bool {
 }
 
 /// Runs the app, and rebuilds and restarts it when an edit needs new compiled code.
-fn supervise(ws: &std::sync::Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
-    let out = &ws.out;
+fn supervise(mut ws: Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
+    let out = &ws.out.clone();
     let (flag, patches, log) = (out.join("rebuild"), out.join("patch"), std::env::var_os("LIVE_LOG").is_some());
     let keep = match ws.keeper(false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     let (mut bin, mut rest) = (None, vec![]);
     let mut it = args.iter();
     while let Some(a) = it.next() { match a.as_str() { "--bin" => bin = it.next().cloned(), "--" => rest.extend(it.by_ref().cloned()), _ => rest.push(a.clone()) } }
-    let build = || -> Option<(String, PathBuf)> {
+    let build = |ws: &Ws| -> Option<(String, PathBuf)> {
         let r = std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(["build", "--message-format=json-render-diagnostics", "--quiet"]).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).stderr(std::process::Stdio::inherit()).output().ok()?;
         if !r.status.success() { return None; }
         let exes = String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| { let j: serde_json::Value = serde_json::from_str(l).ok()?; Some((j["target"]["name"].as_str()?.to_string(), PathBuf::from(j["executable"].as_str()?))) }).collect::<Vec<_>>();
@@ -52,7 +53,7 @@ fn supervise(ws: &std::sync::Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
         if e.is_none() { eprintln!("[rustlive] no such binary"); }
         e
     };
-    let start = |(name, exe): (String, PathBuf), base: &str| -> Option<(std::process::Child, rustlive::gen::Running)> {
+    let start = |ws: &Arc<Ws>, (name, exe): (String, PathBuf), base: &str| -> Option<(std::process::Child, rustlive::gen::Running)> {
         let _ = std::fs::remove_file(&flag);
         let _ = std::fs::remove_dir_all(&patches);
         let _ = std::fs::create_dir_all(&patches);
@@ -67,9 +68,14 @@ fn supervise(ws: &std::sync::Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
         std::thread::spawn(move || rustlive::gen::warm(&ws, &own));
         Some((app, info))
     };
-    let look = || { let mut l = vec![]; for u in &ws.units { files(&ws.src(u), &mut l); } for (d, _) in &ws.others { files(&d.join("src"), &mut l); } l.iter().map(|f| stamp(f)).collect::<Vec<_>>() };
+    // What no running app can take in: crates that are not live, and what they are built with.
+    let aside = |ws: &Ws| { let mut l = vec![ws.root.join("Cargo.toml")]; for u in &ws.units { l.push(ws.root.join(&u.at).join("Cargo.toml")); } for (d, _) in &ws.others { l.push(d.join("Cargo.toml")); files(&d.join("src"), &mut l); } l };
+    let stamps = |l: Vec<PathBuf>| l.iter().map(|f| stamp(f)).collect::<Vec<_>>();
+    let look = |ws: &Ws| { let mut l = aside(ws); for u in &ws.units { files(&ws.src(u), &mut l); } stamps(l) };
     let mut base = BASE;
-    let Some((mut app, mut info)) = build().and_then(|e| start(e, base)) else { return 1 };
+    let mut around = stamps(aside(&ws));
+    let Some((mut app, mut info)) = build(&ws).and_then(|e| start(&ws, e, base)) else { return 1 };
+    let mut round = 0;
     // A rebuild is due. If it failed, for this source.
     let mut due: Option<Option<Vec<_>>> = None;
     loop {
@@ -79,26 +85,28 @@ fn supervise(ws: &std::sync::Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
         let mut l = text.lines();
         if let Some((u, at, maybe, before)) = l.next().and_then(|s| { let mut p = s.split(' '); Some((ws.unit(p.next()?)?, p.next()?.parse().ok()?, p.next()? == "maybe", p.map(|a| a.parse().unwrap_or(0)).collect::<Vec<u64>>())) }) {
             let _ = std::fs::remove_file(&ask);
-            let r = match rustlive::gen::patch(ws, u, &info, at, &before, &l.collect::<Vec<_>>(), maybe, log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
+            let r = match rustlive::gen::patch(&ws, u, &info, at, &before, &l.collect::<Vec<_>>(), maybe, log) { Ok(f) => format!("ok {}", f.display()), Err(e) => e };
             let new = patches.join("answer.new");
             let _ = std::fs::write(&new, r).and_then(|_| std::fs::rename(&new, patches.join("answer")));
         }
         if flag.exists() { let _ = std::fs::remove_file(&flag); if due.is_none() { due = Some(None); } }
-        if due.as_ref().map_or(false, |d| d.as_ref().map_or(true, |d| *d != look())) {
+        round += 1;
+        if round % 50 == 0 { let n = stamps(aside(&ws)); if n != around { around = n; if due.is_none() { eprintln!("[rustlive] needs a rebuild: a Cargo.toml or a crate that is not live changed"); due = Some(None); } } }
+        if due.as_ref().map_or(false, |d| d.as_ref().map_or(true, |d| *d != look(&ws))) {
             // The app that runs keeps its own copy of the source until it is replaced.
-            let (t, now, next) = (Instant::now(), look(), if base == BASE { "base2" } else { BASE });
+            let (t, now, next) = (Instant::now(), look(&ws), if base == BASE { "base2" } else { BASE });
             eprintln!("[rustlive] building the new version, the old one keeps running");
             // Until then, no patches for the old one.
             let busy = patches.join("busy");
             let _ = std::fs::write(&busy, "");
-            match rustlive::gen::generate(ws, next, true, log) {
+            match Ws::find(dir).and_then(|w| { ws = Arc::new(w); around = stamps(aside(&ws)); rustlive::gen::generate(&ws, next, true, log) }) {
                 Ok(_) => {
-                    let Some(e) = build() else { let _ = std::fs::remove_file(&busy); due = Some(Some(now)); continue };
+                    let Some(e) = build(&ws) else { let _ = std::fs::remove_file(&busy); due = Some(Some(now)); continue };
                     let _ = app.kill();
                     let _ = app.wait();
                     eprintln!("[rustlive] new version after {:.1} s", t.elapsed().as_secs_f64());
                     base = next; due = None;
-                    match start(e, base) { Some(x) => (app, info) = x, None => return 1 }
+                    match start(&ws, e, base) { Some(x) => (app, info) = x, None => return 1 }
                 }
                 Err(e) => { eprintln!("[rustlive] the old version keeps running until this is fixed: {e}"); let _ = std::fs::remove_file(&busy); due = Some(Some(now)); }
             }
@@ -114,14 +122,14 @@ fn hybrid(a: &[String]) -> i32 {
     let Some(dir) = a.first() else { eprintln!("usage: rustlive hybrid <crate dir> [run|build|test ...]"); return 2; };
     let dir = PathBuf::from(dir);
     let t = Instant::now();
-    let ws = match Ws::find(&dir) { Ok(w) => std::sync::Arc::new(w), Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
+    let ws = match Ws::find(&dir) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     match rustlive::gen::generate(&ws, BASE, a.get(1).map_or(false, |c| c == "run" || c == "build"), std::env::var_os("LIVE_LOG").is_some()) {
         Ok(s) => eprintln!("[rustlive] {} of {} functions{} can be edited live. Generated {} calls, {} constants, {} types; {} rejected by rustc. {:.1} s", s.entry, s.fns, if ws.units.len() > 1 { format!(" in {} crates", ws.units.len()) } else { String::new() }, s.calls, s.consts, s.types, s.dropped, t.elapsed().as_secs_f64()),
         Err(e) => { eprintln!("[rustlive] {e}"); return 1; }
     }
     if a.len() < 2 { return 0; }
     for (d, why) in &ws.others { eprintln!("[rustlive] {} is not live: {why}", d.strip_prefix(&ws.root).unwrap_or(d).display()); }
-    if a[1] == "run" { return supervise(&ws, &dir, &a[2..]); }
+    if a[1] == "run" { return supervise(ws, &dir, &a[2..]); }
     let keep = match ws.keeper(false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     let out = &ws.out;
     std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(&a[1..]).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))

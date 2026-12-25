@@ -539,7 +539,7 @@ fn app() -> &'static Unit { APPS.read().unwrap()[cur()] }
 fn full(key: &str) -> String { let n = app().setup.name; if n.is_empty() { key.into() } else { format!("{n}::{}", key.trim_start_matches("lib::").trim_start_matches("main::")) } }
 static GEN: AtomicU64 = AtomicU64::new(0);
 static EDITS: AtomicU64 = AtomicU64::new(0);
-struct Live { gen: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+struct Live { gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
     static LIVE: RefCell<Vec<Option<Live>>> = const { RefCell::new(vec![]) };
     static REG: RefCell<Vec<Option<(usize, Rc<Reg>)>>> = const { RefCell::new(vec![]) };
@@ -717,7 +717,7 @@ fn start() -> Live {
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
-    Live { gen: 0, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
+    Live { gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -739,7 +739,11 @@ fn sync(l: &mut Live) {
     }
     let mut why = vec![];
     let mut changed = p.finish();
-    if changed.is_empty() { changed = std::mem::take(&mut l.last); }
+    // Nothing new here, maybe in another crate? Then there is nothing new to say.
+    let edit = EDITS.load(Relaxed);
+    let old = changed.is_empty() && l.edit != edit;
+    if changed.is_empty() { changed = std::mem::take(&mut l.last); } else { l.edit = edit; }
+    let say_once = |a: &str, b: &str| if !old { say_once(a, b) };
     // A compiled new version has copies of what was added around it, maybe of this.
     if !changed.is_empty() { for f in p.fns.iter().filter(|f| f.over.get()) { if !changed.contains(&f.key) { changed.push(f.key.clone()); } } }
     l.last = changed.clone();

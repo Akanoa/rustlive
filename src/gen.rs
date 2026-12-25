@@ -805,6 +805,18 @@ impl Gen {
                     let q: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect();
                     if q.len() == 2 && q[0] == "Result" && q[1] == "fmt" { *t = syn::parse_quote!(::std::result::Result<(), ::std::fmt::Error>); break; }
                     if q.len() == 2 && q[0] == "Result" && q[1] == "io" && args(t).len() == 1 { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, ::std::io::Error>); break; }
+                    // `anyhow::Result<T>` is short for `Result<T, anyhow::Error>`, and most
+                    // libraries do it like this. For others, rustc rejects the line.
+                    if q[0] == "Result" && args(t).len() == 1 {
+                        let first = p.path.segments[0].ident.to_string();
+                        let p_ = &self.0.p;
+                        let from = p_.around(self.1).find_map(|m| p_.uses.get(m)?.get(&first).cloned()).unwrap_or(if q.len() > 1 { first } else { String::new() });
+                        let mut l: Vec<&str> = from.split("::").filter(|s| !s.is_empty()).chain(p.path.segments.iter().skip(1).map(|_| "Result").take(1)).collect();
+                        if l.last() == Some(&"Result") { l.pop(); }
+                        if l.first().map_or(false, |f: &&str| !matches!(*f, "std" | "core" | "crate" | "self" | "super") && !p_.mods.contains(*f)) {
+                            if let Ok(e) = syn::parse_str::<syn::Path>(&format!("::{}::Error", l.join("::"))) { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, #e>); break; }
+                        }
+                    }
                     if p.path.segments.len() != 1 { break; }
                     let Some((m, a)) = self.0.p.alias_of(self.1, &p.path.segments[0].ident.to_string()) else { break };
                     let given = args(t);
