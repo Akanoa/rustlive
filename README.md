@@ -29,7 +29,12 @@ into compiled code and trusts that your code would pass the borrow checker.
    entry of each function: "edited since the build?"
 3. rustc compiles the result, and the wrappers it rejects are dropped.
 
-When you save, the edit runs interpreted right away. In the background, rustc
+What rustc said about each call is kept. Code that an edit did not change uses that
+answer, for its exact place in the source. New code runs at once if its types follow
+from there. If they do not, or if it needs something the interpreter does not have, the
+old version runs until the edit is compiled, about a second later (on x86-64 Linux).
+
+When you save, most edits run interpreted right away. In the background, rustc
 checks it, shows its errors, and compiles the edited functions in their new version,
 with the types and helpers you added next to them. They take over as soon as they are
 ready. A call that the app never made gets its wrapper.
@@ -188,13 +193,14 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
   or a `Hasher`, or makes a value of that type with `parse`, `into`, `collect` and the
   like. It is not compiled alone either.
 - The interpreter does not support closures handed to other threads, creating an
-  `Rc` or `RefCell`, user macros, `select!`, `join!`, `&mut` slices, 128-bit
-  integers, fields of other crates' types, `query!` columns with a type override.
-  Functions that use them are compiled alone, or with the app if that fails. It fails
-  if they use something new from another module.
-- Some of this only shows when the code runs. That one call then panics, and the
-  next one gets the compiled version. On x86-64 Linux that can only happen in the first
-  second after saving, or in a generic function.
+  `Rc` or `RefCell`, user macros, `format_args!`, `select!`, `join!`, calculations with
+  128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a
+  `&mut` to a part of a list that is kept in a variable, `query!` columns with a type
+  override. Functions that use them are compiled alone, or with the app if that fails.
+  It fails if they use something new from another module.
+- This is checked before anything runs. What the check misses still shows when the code
+  runs: that one call panics, and the next one gets the compiled version. How often that
+  is, is measured above. A wrong result without a word is possible too, and rarer.
 - Loading code into the running app works on x86-64 Linux only, and with
   `hybrid ... run`. Without that, the app is built again.
 - A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
@@ -208,10 +214,10 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
 - `cargo clean` removes rustlive's folder as well, because it is in `target`.
 - Where Rust would pick a method or a value by its type and rustlive cannot tell
   which one is meant, it refuses.
-- An integer literal gets its type when it meets a typed value, so overflow on
+- In new code, a number gets its type when it meets a typed value, so overflow on
   one that never does is checked as 64-bit, not `i32`.
-- `#[tracing::instrument]` works; `tracing::info!` and friends are ignored inside
-  an edited function.
+- `#[tracing::instrument]` works, and so do the macros of `log` and `tracing`, but not
+  events with fields (`info!(user = 1, "..")`).
 - Some memory is never freed, for instance when compiled code wants a
   `&'static str`.
 - Interpreted code runs 3 to 70 times slower than a debug build.

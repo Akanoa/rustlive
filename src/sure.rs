@@ -226,6 +226,11 @@ impl Facts {
     pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
     /// Generic ones that there is no compiled version of, for these types.
     pub fn bare(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'F').map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
+    /// Values of other types with a `T` that are made there: `LinkedList::<T>::new()`.
+    pub fn made(&self, of: &[String]) -> Vec<&str> {
+        let has = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.iter().any(|g| g == w));
+        self.calls.values().flatten().filter(|s| s.kind == 'w' && !s.path.starts_with('<') && has(&s.ret) && !s.params.iter().any(|p| has(p)) && !["std::vec::", "std::collections::HashMap", "std::collections::HashSet", "std::collections::BTree", "std::collections::VecDeque", "std::option::", "std::boxed::"].iter().any(|c| s.path.starts_with(c))).map(|s| s.path.as_str()).collect()
+    }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.
     pub fn on_own(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.

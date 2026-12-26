@@ -125,3 +125,7 @@ mod tests {
     #[test] fn numbers_behind_a_reference() { assert_eq!(euclid(101, 13), (1, 4, -31)); assert_eq!(walk(2), [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (0, 2)]); }
     #[test] fn sizes() { let mut g = Grid::<2, 3>::one(); g.at[1][2] = 5; assert_eq!((g.sum(), g[[1, 2]], g[[0, 1]]), (7, 5, 0)); let r = Raw::new(4); assert_eq!(r.get(), 4); r.free(); }
 }
+
+/// Calls in calls: more than the stack of a test would hold, if it was only that.
+pub fn down(n: u64) -> u64 { if n == 0 { 0 } else { 1 + down(n - 1) } }
+#[cfg(test)] #[test] fn deep() { assert_eq!(down(9000), 9000); }

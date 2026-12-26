@@ -839,7 +839,11 @@ impl Gen {
             // What only rustc knows the type of, at this very place.
             let ours = |p: &str| matches!(p, "Vec::new" | "String::new" | "HashMap::new" | "BTreeMap::new" | "HashSet::new" | "BTreeSet::new" | "VecDeque::new");
             let default = fname == "unwrap_or_default" || fname == "or_default";
-            if !self.vague(c, &n.generics) && (default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1)) {
+            // Our own lists and maps are the same for every `T`. Other values are not.
+            let any = |t: &str| { let t = t.trim_start_matches("&mut "); ["std::vec::Vec<", "std::string::String", "std::option::Option<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<"].iter().any(|c| t.starts_with(c)) };
+            let vague = self.vague(c, &n.generics);
+            if default && vague && !any(&c.ret) { note('g', ""); continue; }
+            if (!vague || default) && (default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1)) {
                 let file = self.file(&c.file);
                 let l = self.p.fns.iter().filter(|f| *f.file == file).find_map(|f| crate::lower::site_name(&f.key, &crate::lower::sites(&f.body), (c.line, c.col - 1))).and_then(|name| {
                     let t = syn::parse_str::<Type>(&clean(&c.ret, &n, false)?).ok()?;
@@ -1665,7 +1669,11 @@ impl Gen {
         let (a, k) = (a.join(", "), &f.key);
         // What it returns may borrow from what it was given.
         let l = if over.is_none() && self.borrows(f, &ret) && !mentions(&ret, &loose) && !txt(&ret).contains("impl ") { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
-        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}){sized} {{ {before}{{ use ::rustlive::{{rt, value::names::*}}; {inner}let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}){sized} {{ {before}{{ use ::rustlive::{{rt, value::names::*}}; {inner}let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}{}(a__, |v| {conv}){}; }} }}", l.0, if over.is_some() { "::rustlive::rt::Either::B(e__.end_iter" } else { "e__.end" }, if over.is_some() { ")" } else { l.1 }) }, alt: None })
+        // Everything in a function of its own: this one would need several times the stack, whether it is
+        // interpreted or not. Where rustc does not take that, without.
+        let flat = f.sig.asyncness.is_some() || bad.contains(&format!("entry {k}"));
+        let (open, close, id) = if flat { ("", "", if f.sig.asyncness.is_some() { format!("entry {k}") } else { format!("entry {k} +flat") }) } else { ("return (|| {", "})();", format!("entry {k}")) };
+        Some(Line { id, code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}){sized} {{ {before}{{ use ::rustlive::{{rt, value::names::*}}; {inner}let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}){sized} {{ {open} {before}{{ use ::rustlive::{{rt, value::names::*}}; {inner}let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}{}(a__, |v| {conv}){}; }} {close} }}", l.0, if over.is_some() { "::rustlive::rt::Either::B(e__.end_iter" } else { "e__.end" }, if over.is_some() { ")" } else { l.1 }) }, alt: None })
     }
     /// May contain a lifetime, written or not: `Token` can be short for `Token<'src>`.
     fn borrows(&self, f: &FnE, t: &Type) -> bool {

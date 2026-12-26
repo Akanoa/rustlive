@@ -765,6 +765,32 @@ pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     match r { Ok(l) => { for v in &l { if let V::Ext(x) = v { x.sync(); } } Some(l) } Err(e) => { finish("an iterator", Err(e)); None } }
 }
 fn called(i: *mut In, f: &V, a: Vec<V>) -> V { let r = { let _l = lend_to(None); unsafe { (*i).call_v(f, a) } }; finish("closure", r) }
+// ---- room for calls in calls ----
+/// The interpreter needs a lot more of the stack for a call than compiled code does. A thread of a test has
+/// 2 MB, which is enough for thousands of those, but not of ours. So we have stacks of our own.
+const STACK: usize = 64 << 20;
+/// What compiled code that is called from there may still count on.
+const SPARE: usize = 2 << 20;
+thread_local! {
+    static WITHIN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static FREE: RefCell<Vec<DefaultStack>> = const { RefCell::new(vec![]) };
+    static TAKEN: Cell<usize> = const { Cell::new(0) };
+}
+#[inline(always)]
+pub fn room() -> bool { let x = 0u8; let here = std::hint::black_box(&x) as *const u8 as usize; let (low, high) = WITHIN.with(|w| w.get()); here < high && here > low + SPARE }
+/// Goes on with a stack that has room. `None` if it seems to never end.
+#[inline(never)]
+pub fn roomy<R>(f: impl FnOnce() -> R) -> Option<R> {
+    use corosensei::stack::Stack;
+    if TAKEN.with(|t| t.get()) >= 24 { return None; }
+    struct Back(Option<DefaultStack>, (usize, usize));
+    impl Drop for Back { fn drop(&mut self) { WITHIN.with(|w| w.set(self.1)); TAKEN.with(|t| t.set(t.get() - 1)); let s = self.0.take().unwrap(); let _ = FREE.try_with(|f| { let mut f = f.borrow_mut(); if f.len() < 2 { f.push(s); } }); } }
+    let s = FREE.with(|f| f.borrow_mut().pop()).or_else(|| DefaultStack::new(STACK).ok())?;
+    let at = (s.limit().get(), s.base().get());
+    TAKEN.with(|t| t.set(t.get() + 1));
+    let mut b = Back(Some(s), WITHIN.with(|w| w.replace(at)));
+    Some(corosensei::on_stack(b.0.as_mut().unwrap(), f))
+}
 struct Active;
 impl Active { fn new(i: &mut In) -> Active { ACTIVE.with(|c| c.borrow_mut().push((cur(), i))); Active } }
 impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.borrow_mut().pop()); } }
@@ -848,7 +874,8 @@ impl Entry {
     pub fn end_iter<X>(mut self, a: Vec<V>, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, self.run(a), from) { Some(x) => x, None => wrong(self.key) } }
     #[inline(always)]
     pub fn end<X>(mut self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { let v = self.run(a); let was = seen_as(&v); match back(v) { Some(x) => x, None => { note_was(was()); wrong_as(self.key, self.had) } } }
-    fn run(&mut self, a: Vec<V>) -> V {
+    fn run(&mut self, a: Vec<V>) -> V { if room() { return self.run_in(a); } let a = Cell::new(Some(a)); roomy(|| self.run_in(a.take().unwrap())).unwrap_or_else(|| panic!("stack overflow")) }
+    fn run_in(&mut self, a: Vec<V>) -> V {
         self.lent = None;
         let (p, key) = (current(), self.key);
         let id = p.fnames[key];
@@ -964,6 +991,7 @@ impl Host for Auto {
     fn part(&self, of: &Ext, name: &str) -> Option<V> { reg().fields.get(name)?.iter().find_map(|f| of.part(f.1, f.2)) }
     fn put(&self, of: &Ext, name: &str, v: V) -> Option<bool> { let g = reg(); let (f, p) = g.fields.get(name)?.iter().find_map(|f| Some((f, of.find_as(f.1)?)))?; Some(!of.shared && (f.3)(p, v)) }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
+    fn pauses(&self) -> bool { self.y.get().is_some() }
     fn undo(&self, id: &str, v: V) -> Option<Vec<V>> { let f = *reg().undo.get(id)?; f(v) }
     fn instance(&self, me: &mut In, key: &str, a: &[V]) -> Option<R> {
         // It may call a closure that it is given.
@@ -1056,8 +1084,10 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     if let Some(b) = &p.book {
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
-        if !b.has(&f.key) && f.built.is_none() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
+        if !b.has(&f.key) && f.built.is_some() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
         let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
+        // The wrappers for the `T` at hand are those of the function that was called first.
+        if seen.len() > 1 { let own = g.locals.get(p.fns[seen[0]].key.as_str()).map_or(&[][..], |l| l.0); for m in facts.made(&of) { let mut m = m.to_string(); while let Some(i) = m.find("::<") { let mut d = 0; let Some(e) = m[i + 2..].char_indices().find(|(_, c)| { match c { '<' => d += 1, '>' => d -= 1, _ => {} } d == 0 }) else { break }; m.replace_range(i..i + 2 + e.0 + 1, ""); } if !own.iter().any(|x| last_two(named(x).0) == last_two(&m)) { return Err(format!("makes a value with `{m}` for a type that only its own caller knows")); } } }
         for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
             // `Option<&mut T>`, with a number for `T`.
             if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); } }

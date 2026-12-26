@@ -50,6 +50,8 @@ pub trait Host {
     fn convert(&self, _t: &str, _e: &V) -> Option<V> { None }
     /// Names the compiled function about to run, for error messages.
     fn note(&self, _s: &str) {}
+    /// Can this come to an `.await`, and go on later?
+    fn pauses(&self) -> bool { false }
     fn wait(&self, _f: Fut) -> R { un("awaiting compiled code here") }
 }
 pub struct NoHost;
@@ -138,6 +140,11 @@ impl In {
         self.run(id, nb)
     }
     fn run(&mut self, id: u32, nb: usize) -> R {
+        // An `async` one has a stack already, which it may leave in the middle of something.
+        if self.live && !self.host.pauses() && !crate::rt::room() { return match crate::rt::roomy(|| self.run_in(id, nb)) { Some(r) => r, None => pn("stack overflow") }; }
+        self.run_in(id, nb)
+    }
+    fn run_in(&mut self, id: u32, nb: usize) -> R {
         let c = self.code(id);
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
