@@ -8,7 +8,7 @@ impl fmt::Debug for Dbg<'_> {
         if let V::D(d) = self.0 { if d.tid == TEXT { return f.write_str(&str_of(&d.f.borrow()[0]).unwrap()); } }
         match self.0 {
             V::Unit => f.write_str("()"),
-            V::Bool(b) => fmt::Debug::fmt(b, f), V::Char(c) => fmt::Debug::fmt(c, f), V::F(x) => fmt::Debug::fmt(x, f),
+            V::Bool(b) => fmt::Debug::fmt(b, f), V::Char(c) => fmt::Debug::fmt(c, f), V::F(x) => fmt::Debug::fmt(x, f), V::F32(x) => fmt::Debug::fmt(x, f),
             V::Int(x, t) => if t.big() { fmt::Debug::fmt(&(*x as u64), f) } else { fmt::Debug::fmt(x, f) },
             V::Str(s) => fmt::Debug::fmt(&**s, f), V::S(s) => fmt::Debug::fmt(s.borrow().as_str(), f),
             V::A(a) => f.debug_list().entries(a.v.borrow().iter().map(|v| Dbg(v, p))).finish(),
@@ -79,7 +79,7 @@ impl In {
         if let V::Ext(x) = &v { return match x.shown(debug) { Some(x) => Ok(fmt::Display::fmt(&x, f)), None => { let o = self.d(v.clone()); if let V::Ext(x) = &o { return un(format!("{} for {}", if debug { "Debug" } else { "Display" }, x.vt.rust())); } self.print(&o, f, debug) } }; }
         if debug { let v = self.dressed(&v, f.alternate())?.unwrap_or(v); return Ok(fmt::Debug::fmt(&Dbg(&v, &self.p), f)); }
         Ok(match &v {
-            V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => fmt::Display::fmt(x, f),
+            V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => fmt::Display::fmt(x, f), V::F32(x) => fmt::Display::fmt(x, f),
             V::Int(x, t) => if t.big() { fmt::Display::fmt(&(*x as u64), f) } else { fmt::Display::fmt(x, f) },
             v => { let mut s = String::new(); self.show(v, &mut s)?; f.write_str(&s) }
         })
@@ -94,7 +94,7 @@ impl In {
     pub fn show(&mut self, v: &V, out: &mut String) -> R<()> {
         match v {
             V::Str(s) => out.push_str(s), V::S(s) => out.push_str(&s.borrow()), V::Char(c) => out.push(*c),
-            V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::F(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
+            V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::F(x) => { let _ = write!(out, "{x}"); } V::F32(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
             V::Ext(x) => { if !x.show(false, out) { return un(format!("Display for {}", x.vt.rust())); } }
             V::D(d) if d.tid == ERROR => { let x = d.f.borrow()[0].clone(); return self.show(&x, out); }
             V::It(i) => { let mut c = i.borrow().dup(); while let Some(x) = self.next(&mut c)? { self.show(&x, out)?; } }
@@ -145,12 +145,13 @@ impl In {
                 asked(&x, s, w, p, out); continue;
             } } }
             if s.kind == ' ' && self.printer(&v, s.debug)?.is_some() { self.with_own(&v, s.debug, |x| asked(x, s, w, p, out))?; continue; }
-            let num = matches!(v, V::Int(..) | V::F(_));
+            let num = matches!(v, V::Int(..) | V::F(_) | V::F32(_));
             let mut t = String::new();
             if s.debug {
                 t = self.debug(&v, s.alt, |d| match (s.alt, p) { (true, None) => format!("{d:#?}"), (true, Some(p)) => format!("{d:#.p$?}"), (_, None) => format!("{d:?}"), (_, Some(p)) => format!("{d:.p$?}") })?;
             } else { match (&v, s.kind) {
                 (V::Int(x, k), 'x' | 'X' | 'b' | 'o') => { let u = *x as u64 & if k.bits() == 64 { u64::MAX } else { (1 << k.bits()) - 1 }; let _ = match (s.kind, s.alt) { ('x', false) => write!(t, "{u:x}"), ('x', _) => write!(t, "{u:#x}"), ('X', false) => write!(t, "{u:X}"), ('X', _) => write!(t, "{u:#X}"), ('b', false) => write!(t, "{u:b}"), ('b', _) => write!(t, "{u:#b}"), (_, false) => write!(t, "{u:o}"), _ => write!(t, "{u:#o}") }; }
+                (V::F32(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }
                 (V::F(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }
                 (_, _) => { self.show(&v, &mut t)?; if let (Some(p), false) = (p, num) { t = t.chars().take(p).collect(); } }
             } }

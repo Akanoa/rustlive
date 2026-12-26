@@ -28,6 +28,11 @@ pub enum P {
     Undo(Rc<str>, Vec<P>), // a parameter that only compiled code can take apart, and the names in it
     Bad, // not supported: reported when reached, never silently skipped
 }
+/// `.fold(0.0, f64::max)`: how many arguments a function of `std` takes that is handed over by name.
+fn takes(name: &str) -> u32 {
+    let n = name.strip_prefix("wrapping_").or(name.strip_prefix("saturating_")).or(name.strip_prefix("checked_")).or(name.strip_prefix("overflowing_")).unwrap_or(name);
+    if matches!(n, "max" | "min" | "add" | "sub" | "mul" | "div" | "rem" | "pow" | "powf" | "powi" | "atan2" | "hypot" | "copysign" | "shl" | "shr" | "rem_euclid" | "div_euclid" | "abs_diff" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "total_cmp" | "bitand" | "bitor" | "bitxor" | "push" | "push_str" | "push_back" | "extend" | "append" | "contains" | "starts_with" | "ends_with" | "eq_ignore_ascii_case" | "join" | "chain" | "zip") { 2 } else { 1 }
+}
 fn f64_const(n: &str) -> Option<f64> { use std::f64::consts::*; Some(match n { "PI" => PI, "E" => E, "TAU" => TAU, "SQRT_2" => SQRT_2, "LN_2" => LN_2, "LN_10" => LN_10, "FRAC_PI_2" => FRAC_PI_2, "FRAC_PI_4" => FRAC_PI_4, "FRAC_1_SQRT_2" => FRAC_1_SQRT_2, _ => return None }) }
 /// Is there something in it that is not supported?
 fn is_bad(p: &P) -> bool { match p { P::Bad => true, P::Bind(_, _, Some(q)) => is_bad(q), P::Data(_, _, l) => l.iter().any(|q| is_bad(&q.1)), P::Seq(l, ..) | P::Or(l) => l.iter().any(is_bad), _ => false } }
@@ -99,7 +104,7 @@ pub enum N {
     Unsupported(String),
 }
 
-pub struct Code { pub nslots: usize, pub coerce: Vec<Option<T>>, pub pats: Vec<(u32, P)>, pub body: N, pub ret: Option<T> }
+pub struct Code { pub nslots: usize, pub coerce: Vec<Option<T>>, /** Parameters that are an `f32`. */ pub small: Vec<u32>, pub pats: Vec<(u32, P)>, pub body: N, pub ret: Option<T> }
 pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub shared: bool, pub ncap: usize }
 
 #[derive(Clone)]
@@ -172,7 +177,8 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     }
     let (sig, b) = (&f.sig, &f.body);
     let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) } else { l.block(&f.body, ret.as_ref()) };
-    Code { nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
+    let small = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if ty_name(&t.ty) == "f32")).map(|a| a.0 as u32).collect();
+    Code { small, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
     let mut l = Lw { nums: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
@@ -235,7 +241,7 @@ pub const OF_CLAP: [(&str, &str); 3] = [("crate_version", "CARGO_PKG_VERSION"), 
 /// Functions of `std` that the interpreter has itself. The others are compiled code like any other.
 pub fn has_static(t: &str, f: &str) -> bool {
     matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "BinaryHeap" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
-        || T::parse(t).is_some() && f == "from" || t == "f64" && f == "from"
+        || T::parse(t).is_some() && f == "from" || (t == "f64" || t == "f32") && f == "from"
         || (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "slice")) && crate::eval::M::of(f) != crate::eval::M::Other
 }
 impl<'p> Lw<'p> {
@@ -313,10 +319,10 @@ impl<'p> Lw<'p> {
             if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); if let Some(x) = far(m, e) { return Ok(Some(x)); } return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
             if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).copied().chain(g.iter().filter_map(|g| far(m, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(*x)), _ => return Err(()) } }
         }
-        // `use ansi_term::Color::*`: then `Red` is most likely one of those.
-        let theirs = |g: &String| { let h = g.split("::").next().unwrap(); g.rsplit("::").next().unwrap().starts_with(|c: char| c.is_uppercase()) && !matches!(h, "crate" | "self" | "super" | "Self") && !self.p.mods.iter().any(|m| m.split("::").next() == Some(h)) && self.p.resolve_ty(self.module, h).is_none() };
-        if self.p.around(self.module).any(|m| self.p.globs.get(m).map_or(false, |g| g.iter().any(theirs))) { return Ok(None); }
-        match l.as_slice() { [] => Ok(None), [x] => Ok(Some(*x)), _ => Err(()) }
+        // By way of another module: `use super::*`, and that one has a `use Kind::*`.
+        let at = |k: &str| { let (t, v) = k.rsplit_once("::")?; let i = self.p.ty_id(t)?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|x| x.name == v).map(|v| (i, v as u32)) };
+        if let Some(x) = self.p.imported(self.module, name, &at) { return Ok(Some(x)); }
+        Ok(None)
     }
     /// A variant that some `use` brings in closer to here than any type of that name.
     fn nearer_variant(&self, name: &str) -> Option<(u32, u32)> {
@@ -372,10 +378,11 @@ impl<'p> Lw<'p> {
     fn lit(&self, l: &Lit, h: Option<&Type>) -> N {
         N::Const(match l {
             Lit::Int(i) => {
-                if i.suffix() == "f64" || i.suffix() == "f32" { return N::Const(V::F(i.base10_parse().unwrap())); }
+                if i.suffix() == "f64" { return N::Const(V::F(i.base10_parse().unwrap())); } if i.suffix() == "f32" { return N::Const(V::F32(i.base10_parse().unwrap())); }
                 let t = T::parse(i.suffix()).or(h.and_then(int_ty)).unwrap_or(T::Lit);
                 match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, t), _ => return N::Unsupported("128-bit integers".into()) }
             }
+            Lit::Float(f) if f.suffix() == "f32" || f.suffix().is_empty() && h.map_or(false, |h| crate::prog::norm(h) == "f32") => V::F32(f.base10_parse().unwrap()),
             Lit::Float(f) => V::F(f.base10_parse().unwrap()),
             Lit::Str(s) => sstr(&s.value()),
             Lit::Char(c) => V::Char(c.value()),
@@ -514,7 +521,7 @@ impl<'p> Lw<'p> {
             Expr::Unary(u) => match u.op {
                 UnOp::Deref(_) => N::Copy(bx(self.raw(x))),
                 UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
-                UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), n => N::Neg(bx(n)) },
+                UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
                 _ => N::Unsupported("operator".into()),
             },
             Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } N::RefMut(self.place(&r.expr)) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
@@ -693,6 +700,7 @@ impl<'p> Lw<'p> {
             if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); }
             // `use std::f64::consts::PI;`
             if let Some(x) = self.p.spelled(self.module, &s).strip_prefix("std::f64::consts::").and_then(f64_const) { return N::Const(V::F(x)); }
+            if let Some(x) = self.p.spelled(self.module, &s).strip_prefix("std::f32::consts::").and_then(f64_const) { return N::Const(V::F32(x as f32)); }
         } else {
             let t = self.ty_at(&s[..s.len() - 1]);
             if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")) { return self.global(*g); }
@@ -700,6 +708,9 @@ impl<'p> Lw<'p> {
             match (t.as_str(), last.as_str()) {
                 ("f64", "MAX") => return N::Const(V::F(f64::MAX)), ("f64", "MIN") => return N::Const(V::F(f64::MIN)), ("f64", "INFINITY") => return N::Const(V::F(f64::INFINITY)),
                 ("f64", "NEG_INFINITY") => return N::Const(V::F(f64::NEG_INFINITY)), ("f64", "NAN") => return N::Const(V::F(f64::NAN)), ("f64", "EPSILON") => return N::Const(V::F(f64::EPSILON)),
+                ("f32", "MAX") => return N::Const(V::F32(f32::MAX)), ("f32", "MIN") => return N::Const(V::F32(f32::MIN)), ("f32", "INFINITY") => return N::Const(V::F32(f32::INFINITY)),
+                ("f32", "NEG_INFINITY") => return N::Const(V::F32(f32::NEG_INFINITY)), ("f32", "NAN") => return N::Const(V::F32(f32::NAN)), ("f32", "EPSILON") => return N::Const(V::F32(f32::EPSILON)),
+                ("consts", n) if self.p.spelled(self.module, &s).starts_with("std::f32::") => if let Some(x) = f64_const(n) { return N::Const(V::F32(x as f32)); },
                 ("consts", n) => if let (Some(x), true) = (f64_const(n), self.p.spelled(self.module, &s).starts_with("std::f64::")) { return N::Const(V::F(x)); },
                 _ => {}
             }
@@ -709,7 +720,8 @@ impl<'p> Lw<'p> {
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
             if self.func_id(&s).is_none() {
                 if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
-                return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: self.static_call(&t, &last, vec![N::Local(0)], None), nslots: 1, shared: false, ncap: 0 }), vec![]); }
+                let n = takes(&last);
+                return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: self.static_call(&t, &last, (0..n).map(N::Local).collect(), None), nslots: n as usize, shared: false, ncap: 0 }), vec![]); }
         }
         if let Some(f) = self.func_id(&s) { return if self.p.fns[f as usize].of_trait.is_some() { N::Unsupported(format!("`{}` as a function", s.join("::"))) } else { N::Const(V::FnP(f)) }; }
         N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None)
@@ -814,9 +826,9 @@ impl<'p> Lw<'p> {
             ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
             (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
-            (t, "from") if T::parse(t).is_some() || t == "f64" => N::Cast(bx(a.remove(0)), Rc::from(t)),
+            (t, "from") if T::parse(t).is_some() || t == "f64" || t == "f32" => N::Cast(bx(a.remove(0)), Rc::from(t)),
             (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
-            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
+            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
             _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
         }
     }

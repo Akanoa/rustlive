@@ -131,6 +131,7 @@ impl In {
         }
         let res = match &r0 {
             V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
+            V::F32(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.small(*x, m, &a)? }
             V::F(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.float(*x, m, &a)? }
             V::Bool(b) => match m { M::then => Some(if *b { some(self.call_v(&a[0], vec![])?) } else { none() }), M::then_some => Some(if *b { some(a.remove(0)) } else { none() }), _ => None },
             V::Char(c) => self.chr(*c, m, &a)?,
@@ -216,6 +217,18 @@ impl In {
             _ => return Ok(None),
         })))
     }
+    /// The same for an `f32`: its functions are others, and round differently.
+    fn small(&mut self, x: f32, m: M, a: &[V]) -> R<Option<V>> {
+        let y = match a.first() { Some(V::F32(y)) => *y, Some(V::F(y)) => *y as f32, Some(V::Int(y, _)) => *y as f32, _ => 0.0 };
+        Ok(Some(V::F32(match m {
+            M::sqrt => x.sqrt(), M::abs => x.abs(), M::floor => x.floor(), M::ceil => x.ceil(), M::round => x.round(), M::trunc => x.trunc(), M::fract => x.fract(), M::sin => x.sin(), M::cos => x.cos(), M::tan => x.tan(), M::atan2 => x.atan2(y), M::exp => x.exp(), M::ln => x.ln(), M::log10 => x.log10(), M::log2 => x.log2(),
+            M::powi => x.powi(y as i32), M::powf => x.powf(y), M::min => x.min(y), M::max => x.max(y), M::signum => x.signum(), M::to_radians => x.to_radians(), M::hypot => x.hypot(y),
+            M::clamp => { let z = match a[1] { V::F32(z) => z, V::F(z) => z as f32, _ => return un("clamp") }; x.clamp(y, z) }
+            M::mul_add => { let z = match a[1] { V::F32(z) => z, V::F(z) => z as f32, _ => return un("mul_add") }; x.mul_add(y, z) }
+            M::is_nan => return Ok(Some(V::Bool(x.is_nan()))), M::is_finite => return Ok(Some(V::Bool(x.is_finite()))),
+            _ => return Ok(None),
+        })))
+    }
     fn chr(&mut self, c: char, m: M, a: &[V]) -> R<Option<V>> {
         let r = match a.first() { Some(V::Int(r, _)) => *r as u32, _ => 10 };
         Ok(Some(match m {
@@ -288,7 +301,8 @@ impl In {
                     if s.is_empty() { return Ok(Some(e("cannot parse integer from empty string".into()))); }
                     match s.parse::<i128>() { Ok(x) if t.fits(x) => ok(V::Int(x as i64, t)), Ok(x) if x > 0 => e("number too large to fit in target type".into()), Ok(_) if t.signed() => e("number too small to fit in target type".into()), _ => e("invalid digit found in string".into()) }
                 } else { match t.as_str() {
-                    "f64" | "f32" => match s.parse::<f64>() { Ok(x) => ok(V::F(x)), Err(x) => e(x.to_string()) },
+                    "f32" => match s.parse::<f32>() { Ok(x) => ok(V::F32(x)), Err(x) => e(x.to_string()) },
+                    "f64" => match s.parse::<f64>() { Ok(x) => ok(V::F(x)), Err(x) => e(x.to_string()) },
                     "bool" => match s.parse::<bool>() { Ok(x) => ok(V::Bool(x)), Err(x) => e(x.to_string()) }, "char" => match s.parse::<char>() { Ok(x) => ok(V::Char(x)), Err(x) => e(x.to_string()) }, "String" => ok(string(&*s)),
                     _ => match self.p.method(&t, "from_str") { Some(f) => self.call(f, vec![V::Str(s)])?, None => return un(format!("parse::<{t}>()")) },
                 } }

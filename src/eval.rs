@@ -141,6 +141,7 @@ impl In {
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
         for (i, t) in c.coerce.iter().enumerate() { if let Some(t) = t { if let Some(V::Int(_, k @ T::Lit)) = self.stack.get_mut(nb + i) { *k = *t; } } }
+        for i in &c.small { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::F(x) = v { *v = V::F32(*x as f32); } } }
         self.stack.resize(nb + c.nslots, V::Unit);
         let old = std::mem::replace(&mut self.base, nb);
         let mut r = Ok(V::Unit);
@@ -191,6 +192,7 @@ impl In {
             V::Ctor(t, v) => Ok(data(*t, *v, args)),
             V::Clo(c) => {
                 let code = &c.code;
+                if code.params.len() != args.len() && !(code.params.is_empty() && code.nslots == 0) { return un(format!("a function that takes {} instead of {} arguments", args.len(), code.params.len())); }
                 let old = self.base;
                 let nb = self.stack.len();
                 let frame = c.frame.borrow().clone();
@@ -485,7 +487,7 @@ impl In {
         match n {
             N::Local(s) => Ok(self.stack[self.base + *s as usize].clone()),
             N::Const(v) => Ok(v.clone()),
-            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_)) => Ok(v), v => Ok(self.copy(v)) },
+            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => Ok(v), v => Ok(self.copy(v)) },
             N::Bin(op, a, b) => {
                 if let Some(v) = self.leaf_bin(*op, a, b) { return Ok(v); }
                 let a = self.evd(a)?;
@@ -562,7 +564,7 @@ impl In {
     #[inline(never)]
     fn op_assign(&mut self, op: Op, i: usize, r: V) -> R {
         let l = self.stack[i].clone();
-        if !matches!(l, V::Int(..) | V::F(_) | V::S(_)) { let c = self.d(l.clone()); if let Some(r) = self.assigned(op, &l, &c, &r) { return r.map(|_| V::Unit); } }
+        if !matches!(l, V::Int(..) | V::F(_) | V::F32(_) | V::S(_)) { let c = self.d(l.clone()); if let Some(r) = self.assigned(op, &l, &c, &r) { return r.map(|_| V::Unit); } }
         if l.is_ptr() { let c = self.d(l.clone()); let v = self.bin(op, c, r)?; self.write(&l, v)?; } else { self.stack[i] = V::Unit; let v = self.bin(op, l, r)?; self.stack[i] = v; }
         Ok(V::Unit)
     }
@@ -572,7 +574,7 @@ impl In {
         Ok(match n {
             N::Local(s) => self.stack[self.base + *s as usize].clone(),
             N::Const(v) => v.clone(),
-            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_)) => v, v => self.copy(v) },
+            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => v, v => self.copy(v) },
             N::Bin(op, a, b) => {
                 let a = self.evd(a)?;
                 let b = self.evd(b)?;
@@ -616,7 +618,7 @@ impl In {
             N::AndAnd(a, b) => V::Bool(self.truth(a)? && self.truth(b)?),
             N::OrOr(a, b) => V::Bool(self.truth(a)? || self.truth(b)?),
             N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), v => return self.user(&v.clone(), "not", vec![v]) },
-            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::F(x) => V::F(-x), v => return self.user(&v.clone(), "neg", vec![v]) },
+            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.user(&v.clone(), "neg", vec![v]) },
             N::ForRange(id, s, a, b, inc, body) => {
                 let (V::Int(a, ta), V::Int(b, tb)) = (self.evd(a)?, self.evd(b)?) else { return un("this range") };
                 let t = if ta == T::Lit { tb } else { ta };
@@ -769,6 +771,13 @@ impl In {
                 };
                 match r { Some(r) if matches!(t, T::I64 | T::Isize) || t.fits(r as i128) => V::Int(r, t), _ => return overflow(op) }
             }
+            // A plain `0.5` is whatever it meets.
+            (V::F32(x), V::F(y)) => return self.bin(op, V::F32(*x), V::F32(*y as f32)), (V::F(x), V::F32(y)) => return self.bin(op, V::F32(*x as f32), V::F32(*y)),
+            (V::F32(x), V::F32(y)) => match op {
+                Add => V::F32(x + y), Sub => V::F32(x - y), Mul => V::F32(x * y), Div => V::F32(x / y), Rem => V::F32(x % y),
+                Eq => V::Bool(x == y), Ne => V::Bool(x != y), Lt => V::Bool(x < y), Le => V::Bool(x <= y), Gt => V::Bool(x > y), Ge => V::Bool(x >= y),
+                _ => return un("float operator"),
+            },
             (V::F(x), V::F(y)) => match op {
                 Add => V::F(x + y), Sub => V::F(x - y), Mul => V::F(x * y), Div => V::F(x / y), Rem => V::F(x % y),
                 Eq => V::Bool(x == y), Ne => V::Bool(x != y), Lt => V::Bool(x < y), Le => V::Bool(x <= y), Gt => V::Bool(x > y), Ge => V::Bool(x >= y),
@@ -793,7 +802,7 @@ impl In {
         match now { V::D(d) => { let t = self.p.types[d.tid as usize].key.clone(); let f = self.p.method_arg(&t, &m, &self.type_name(b)).or_else(|| self.p.method(&t, &m))?; Some(self.call(f, vec![to.clone(), b.clone()])) } V::Ext(_) => self.compiled(to, &m, vec![b.clone()]), _ => None }
     }
     fn eq(&mut self, a: &V, b: &V) -> R<bool> {
-        if let (V::F(x), V::F(y)) = (a, b) { return Ok(x == y); }
+        match (a, b) { (V::F(x), V::F(y)) => return Ok(x == y), (V::F32(x), V::F32(y)) => return Ok(x == y), (V::F32(x), V::F(y)) | (V::F(y), V::F32(x)) => return Ok(*x == *y as f32), _ => {} }
         if let (V::Ext(x), V::S(_) | V::Str(_)) = (a, b) { if let Some(p) = x.find::<std::ffi::OsString>() { return Ok(unsafe { &*p }.as_os_str() == std::ffi::OsStr::new(&*str_of(b).unwrap())); } }
         if let Err(e) = self.comparable(a, b) { return match self.compiled(a, "eq", vec![b.clone()]) { Some(r) => Ok(matches!(r?, V::Bool(true))), None => Err(e) }; }
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
@@ -875,7 +884,7 @@ impl In {
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.rust().split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::F32(_) => "f32".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.rust().split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
@@ -885,16 +894,17 @@ impl In {
         // C types, on the platforms we run on.
         let t = match t { "c_int" => "i32", "c_uint" => "u32", "c_long" => "i64", "c_ulong" => "u64", "c_short" => "i16", "c_ushort" => "u16", "c_schar" => "i8", "c_uchar" => "u8", t => t };
         if let Some(t) = T::parse(t) {
+            if let V::F32(x) = v { return self.cast(V::F(x as f64), t.name()); }
             return Ok(match &v { V::Int(x, s) => V::Int(t.wrap(s.wide(*x)), t), V::F(f) => { let x = if f.is_nan() { 0 } else { (*f).clamp(t.min() as f64, t.max() as f64) as i128 }; V::Int(x.clamp(t.min(), t.max()) as i64, t) } V::Char(c) => V::Int(t.wrap(*c as i128), t), V::Bool(b) => V::Int(*b as i64, t), V::D(d) if d.tid == ORDERING => V::Int(t.wrap(d.var.get() as i128 - 1), t), V::D(d) => match &self.p.types[d.tid as usize].discs { Some(l) => V::Int(t.wrap(l[d.var.get() as usize] as i128), t), None => return un("`as` on an enum with computed values") }, _ => return un("cast") });
         }
-        Ok(match (t, &v) { ("f64" | "f32", V::Int(x, s)) => V::F(s.wide(*x) as f64), ("char", V::Int(x, _)) => V::Char(*x as u8 as char), _ => v })
+        Ok(match (t, &v) { ("f64", V::Int(x, s)) => V::F(s.wide(*x) as f64), ("f32", V::Int(x, s)) => V::F32(s.wide(*x) as f32), ("f32", V::F(x)) => V::F32(*x as f32), ("f64", V::F32(x)) => V::F(*x as f64), ("char", V::Int(x, _)) => V::Char(*x as u8 as char), _ => v })
     }
     fn default(&mut self, t: &syn::Type) -> R {
         if let syn::Type::Tuple(t) = t { let mut f = vec![]; for e in &t.elems { f.push(self.default(e)?); } return Ok(if f.is_empty() { V::Unit } else { tuple(f) }); }
         let n = ty_name(t);
         if let Some(t) = T::parse(&n) { return Ok(V::Int(0, t)); }
         Ok(match n.as_str() {
-            "f64" | "f32" => V::F(0.0), "bool" => V::Bool(false), "char" => V::Char('\0'), "String" => string(""), "str" => sstr(""), "Vec" | "VecDeque" => arr(vec![]),
+            "f64" => V::F(0.0), "f32" => V::F32(0.0), "bool" => V::Bool(false), "char" => V::Char('\0'), "String" => string(""), "str" => sstr(""), "Vec" | "VecDeque" => arr(vec![]),
             "HashMap" | "BTreeMap" => map(BTreeMap::new(), false), "HashSet" | "BTreeSet" => map(BTreeMap::new(), true), "Option" => none(),
             "Box" => { let t = generic(t, 0).unwrap().clone(); return self.default(&t); }
             _ => {
@@ -911,7 +921,7 @@ impl In {
             }
         })
     }
-    fn empty_like(&self, v: &V) -> R { Ok(match v { V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
+    fn empty_like(&self, v: &V) -> R { Ok(match v { V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
     /// Current value of `*r`, detached so that writing through `r` cannot change it.
     fn detach(&self, r: &V) -> V {
         match self.strip(r.clone()) { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().clone()), copy: a.copy })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }

@@ -61,7 +61,7 @@ conv!(bool, x => V::Bool(x), x => V::Bool(*x), V::Bool(b) => b);
 conv!(char, x => V::Char(x), x => V::Char(*x), V::Char(b) => b);
 conv!(f64, x => V::F(x), x => V::F(*x), V::F(b) => b);
 conv!((), _x => V::Unit, _x => V::Unit, V::Unit => ());
-impl Conv for f32 { fn to_v(self) -> V { V::F(self as f64) } fn ref_v(&self) -> V { V::F(*self as f64) } fn from_v(v: V) -> Option<f32> { if let V::F(x) = v { Some(x as f32) } else { None } } fn ok(v: &V) -> bool { matches!(v, V::F(_)) } }
+impl Conv for f32 { fn to_v(self) -> V { V::F32(self) } fn ref_v(&self) -> V { V::F32(*self) } fn from_v(v: V) -> Option<f32> { match v { V::F32(x) => Some(x), V::F(x) => Some(x as f32), _ => None } } fn ok(v: &V) -> bool { matches!(v, V::F(_) | V::F32(_)) } }
 impl Conv for String {
     const TEXT: bool = true;
     fn to_v(self) -> V { string(self) }
@@ -275,7 +275,7 @@ pub(crate) fn copy_of(p: *const (), vt: &'static Vt) -> V { let b = Ext::lend(p,
 pub(crate) fn cell(v: &V) -> Option<V> {
     macro_rules! at { ($t:ty, $n:expr) => { Ext::own($n as $t, <$t as Known>::VT) } }
     Some(match v {
-        V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f),
+        V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f), V::F32(f) => at!(f32, *f),
         V::Int(n, t) => match t { T::I8 => at!(i8, *n), T::I16 => at!(i16, *n), T::I32 => at!(i32, *n), T::I64 => at!(i64, *n), T::Isize => at!(isize, *n), T::U8 => at!(u8, *n), T::U16 => at!(u16, *n), T::U32 => at!(u32, *n), T::U64 => at!(u64, *n), T::Usize => at!(usize, *n), T::Lit => return None },
         _ => return None,
     })

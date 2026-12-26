@@ -51,6 +51,8 @@ pub enum V {
     Char(char),
     Int(i64, T),
     F(f64),
+    /// Every step with one of these is rounded, so it is not an `f64` that is printed shorter.
+    F32(f32),
     Str(Rc<str>),
     S(Rc<RefCell<String>>),
     A(Rc<Arr>),
@@ -412,7 +414,7 @@ pub fn lost() -> bool { LOST.with(|l| l.replace(false)) }
 pub fn same(new: &V, old: &V) -> bool {
     match (new, old) {
         (V::Unit, V::Unit) => true,
-        (V::Int(a, _), V::Int(b, _)) => a == b, (V::Bool(a), V::Bool(b)) => a == b, (V::Char(a), V::Char(b)) => a == b, (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(),
+        (V::Int(a, _), V::Int(b, _)) => a == b, (V::Bool(a), V::Bool(b)) => a == b, (V::Char(a), V::Char(b)) => a == b, (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F32(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F(b)) | (V::F(b), V::F32(a)) => a.to_bits() == (*b as f32).to_bits(),
         (V::Str(_) | V::S(_), V::Str(_) | V::S(_)) => str_of(new) == str_of(old),
         (V::Range(a), V::Range(b)) => a.2 == b.2 && same(&a.0, &b.0) && same(&a.1, &b.1),
         _ => false,
@@ -491,6 +493,8 @@ pub fn odd() -> Option<&'static str> { let o = ODD.with(|o| o.get()); if !o.0 &&
 pub fn cmp_v(a: &V, b: &V) -> Ordering {
     match (a, b) {
         (V::Int(x, t), V::Int(y, u)) => if t.big() || u.big() { (*x as u64).cmp(&(*y as u64)) } else { x.cmp(y) },
+        (V::F32(x), V::F(y)) => cmp_v(&V::F32(*x), &V::F32(*y as f32)), (V::F(x), V::F32(y)) => cmp_v(&V::F32(*x as f32), &V::F32(*y)),
+        (V::F32(x), V::F32(y)) => cmp_v(&V::F(*x as f64), &V::F(*y as f64)),
         (V::F(x), V::F(y)) => x.partial_cmp(y).unwrap_or_else(|| { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }),
         (V::Bool(x), V::Bool(y)) => x.cmp(y),
         (V::Char(x), V::Char(y)) => x.cmp(y),

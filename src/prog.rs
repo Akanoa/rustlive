@@ -418,8 +418,14 @@ impl Prog {
     fn import(&mut self, module: &str, u: &ItemUse) { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
     pub fn load(&mut self, module: &str, mut file: File) { if self.is_dead(module) { return; } self.cfgs.prune(&mut file, true); self.mods.insert(module.into()); for i in file.items { self.item(module, i); } }
-    /// Module `m` and the ones around it, down to the crate itself.
-    pub fn around<'a>(&self, m: &'a str) -> impl Iterator<Item = &'a str> { let mut at = Some(m); let mut end = if self.kin.contains(m) { vec![] } else { vec!["main", "lib"] }; std::iter::from_fn(move || match at { Some(m) => { at = m.rfind("::").map(|i| &m[..i]); Some(m) } None => end.pop() }) }
+    /// Where a name can come from: function `m`, the functions it is in, and their module. No further,
+    /// what is in the module around that one needs a `use`.
+    pub fn around<'a>(&self, m: &'a str) -> std::vec::IntoIter<&'a str> {
+        let (mut l, mut at) = (vec![], Some(m));
+        while let Some(m) = at { l.push(m); if self.mods.contains(m) { return l.into_iter(); } at = m.rfind("::").map(|i| &m[..i]); }
+        // Nobody knows that module.
+        if !self.kin.contains(m) { l.extend(["lib", "main"]); } l.into_iter()
+    }
 
     fn item(&mut self, module: &str, i: Item) {
         match i {
@@ -722,6 +728,10 @@ impl Prog {
             if let Some(l) = self.globs.get(m) { if let Some(x) = l.iter().find_map(|g| self.look(m, &format!("{g}::{n}"), deep + 1, at)) { return Some(x); } }
         }
         None
+    }
+    /// What a `use` brings in under that name.
+    pub fn imported<T>(&self, module: &str, name: &str, at: &dyn Fn(&str) -> Option<T>) -> Option<T> {
+        self.around(module).find_map(|m| if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) { self.look(m, u, 0, at) } else { self.globs.get(m)?.iter().find_map(|g| self.look(m, &format!("{g}::{name}"), 0, at)) })
     }
     fn type_or_alias(&self, k: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
         match (self.tnames.get(k), self.alias_keys.get(k)) { (Some(&i), None) => Some(Ok(i)), (Some(&i), Some(_)) if self.types[i as usize].src.is_some() => Some(Ok(i)), (_, Some(a)) => Some(Err(a)), _ => None }

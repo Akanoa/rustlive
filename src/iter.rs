@@ -101,8 +101,8 @@ impl In {
                 let t = h.map(|h| self.wanted(h)).unwrap_or_default();
                 let op = if m == M::sum { Op::Add } else { Op::Mul };
                 let one = (m == M::product) as i64;
-                let mut acc = if t.starts_with('f') { V::F(one as f64) } else { V::Int(one, T::parse(&t).unwrap_or(T::Lit)) };
-                while let Some(x) = self.next(&mut i)? { let x = self.d(x); acc = match (&acc, &x) { (V::Int(k, T::Lit), V::F(y)) => { let k = *k as f64; self.bin(op, V::F(k), V::F(*y))? } _ => self.bin(op, acc, x)? }; }
+                let mut acc = if t.starts_with('f') { if t == "f32" { V::F32(one as f32) } else { V::F(one as f64) } } else { V::Int(one, T::parse(&t).unwrap_or(T::Lit)) };
+                while let Some(x) = self.next(&mut i)? { let x = self.d(x); acc = match (&acc, &x) { (V::Int(k, T::Lit), V::F32(y)) => { let k = *k as f32; self.bin(op, V::F32(k), V::F32(*y))? } (V::Int(k, T::Lit), V::F(y)) => { let k = *k as f64; self.bin(op, V::F(k), V::F(*y))? } _ => self.bin(op, acc, x)? }; }
                 acc
             }
             M::fold => { let mut acc = f(); let g = f(); while let Some(x) = self.next(&mut i)? { acc = self.call_v(&g, vec![acc, x])?; } acc }
