@@ -1053,6 +1053,18 @@ fn lends_plain(t: &syn::ReturnType) -> bool {
 fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
+    if let Some(b) = &p.book {
+        let f = &p.fns[id];
+        // Only there for tests, say. Nobody has looked into it.
+        if !b.has(&f.key) && f.built.is_none() && f.native.get().is_none() && f.of_trait.is_none() { return Err("was not there when the app was built".into()); }
+        let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
+        for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
+            // `Option<&mut T>`, with a number for `T`.
+            if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); } }
+            let mut t = &t; while let syn::Type::Reference(r) = t { t = &r.elem; }
+            if let Some(t) = p.said(t).map(|i| &p.types[i as usize]).filter(|t| g.closed.contains(&*t.key)) { struct U<'a>(&'a crate::prog::Ty, bool); impl<'a> syn::visit::Visit<'a> for U<'_> { fn visit_expr_field(&mut self, f: &'a syn::ExprField) { if let syn::Member::Named(m) = &f.member { self.1 |= self.0.variants.iter().any(|v| v.fields.iter().any(|x| **x == *m.to_string())); } syn::visit::visit_expr_field(self, f); } } let mut u = U(t, false); syn::visit::Visit::visit_block(&mut u, &f.body); if u.1 { return Err(format!("uses a field of a `{}`, which cannot be looked into", t.key)); } }
+        }
+    }
     if let Some(w) = p.book.as_ref().and_then(|b| b.facts(&p.fns[id].key).lost.first().cloned()) { return Err(format!("makes {w}")); }
     // What a generic function does with its `T` needs wrappers of its own.
     let (own, not) = g.locals.get(p.fns[seen[0]].key.as_str()).copied().unwrap_or((&[], &[]));

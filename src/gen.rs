@@ -25,7 +25,7 @@ pub fn io<X>(r: std::io::Result<X>, what: &Path) -> Res<X> { r.map_err(|e| forma
 // ---- reading rustc's dump ----
 
 #[derive(Clone, Debug)]
-struct Call { file: String, line: usize, col: usize, /** Of an operator: its last line and column. */ end: (usize, usize), params: Vec<String>, ret: String, path: String }
+struct Call { file: String, line: usize, col: usize, /** Of an operator: its last line and column. */ end: (usize, usize), params: Vec<String>, ret: String, path: String, /** An `unsafe fn`. */ wild: bool }
 /// A variable or, without a name, what a function gives back.
 #[derive(Clone, Debug)]
 struct Var { file: String, line: usize, col: usize, name: String, ty: String }
@@ -74,7 +74,7 @@ fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
         match c { "true" | "false" => Some("bool".into()), c if c.starts_with('"') => Some("&str".into()), c => c.rsplit_once('_').filter(|x| x.0.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.')).map(|x| x.1.to_string()) }
     }).collect::<Option<Vec<_>>>()?;
     if params.is_empty() || params.iter().any(|p| p.contains("{closure@")) { return None; }
-    Some(Call { file, line, col, end: (0, 0), params, ret: locals.get(d)?.to_string(), path: path.to_string() })
+    Some(Call { file, line, col, end: (0, 0), params, ret: locals.get(d)?.to_string(), path: path.to_string(), wild: false })
 }
 
 /// Closure position to parameter types and result.
@@ -107,6 +107,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 // `write!` is a macro of `std`, and that is where rustc says it is.
                 let Some((file, line, col)) = at.clone().filter(|a| a.0.starts_with("src/")).or_else(|| body.clone().filter(|_| r.contains("::write_fmt}"))) else { continue };
                 let r = r.strip_prefix("for<").and_then(|x| x.split_once("> ").map(|x| x.1)).unwrap_or(r);
+                let (wild, r) = r.strip_prefix("unsafe ").map_or((false, r), |r| (true, r));
                 if let Some(sig) = r.strip_prefix("fn(") {
                     let Some(e) = close(&format!("({sig}"), 0) else { continue };
                     let (params, rest) = (&sig[..e - 2], &sig[e - 1..]);
@@ -121,22 +122,27 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                     // The destination's type has associated types resolved.
                     if let Some((d, c)) = last.split_once(" = ") { if c.starts_with(&format!("{path}(")) { if let Some(t) = locals.get(d) { ret = t.to_string(); } } }
                     if let Some(t) = path.strip_prefix('<').and_then(|p| p.strip_suffix(" as std::future::Future>::poll")) { if let Some(o) = ret.strip_prefix("std::task::Poll<").and_then(|r| r.strip_suffix('>')) { if !t.contains('{') && !t.contains("impl ") && !t.starts_with("std::boxed::Box<dyn ") && !t.starts_with("std::pin::Pin<") { futs.push(Named { ty: t.into(), out: o.into() }); } } }
-                    calls.push(Call { file, line, col, end, params: split(params, ','), ret, path });
+                    calls.push(Call { file, line, col, end, params: split(params, ','), ret, path, wild });
                 } else if let Some((ty, v)) = r.split_once(", val: Unevaluated(") {
                     if let Some(p) = split(v, ',').first() { consts.push(Konst { file, line, col, ty: ty.into(), path: p.clone() }); }
                 }
                 continue;
             }
             if let Some(r) = t.strip_prefix("let mut ").or(t.strip_prefix("let ")) { if let Some((n, r)) = r.split_once(": ") { if let Some(i) = r.rfind("; ") { if n == "_0" { body = r[i..].split_once(" at ").and_then(|x| span(x.1)).filter(|s| s.0.starts_with("src/")); } locals.insert(n, r[..i].trim_end_matches(';').split(" as UserTypeProjection").next().unwrap()); if n == "_0" && head { if let Some((file, line, col)) = r[i..].split_once(" at ").and_then(|x| span(x.1)) { vars.push(Var { file, line, col, name: String::new(), ty: r[..i].trim_end_matches(';').into() }); } } } } continue; }
+            if t.starts_with(['_', '(']) && !t.starts_with("(fake)") {
+            // `(*_5).1` with a raw pointer in `_5`, `|a, b| a < b` as an `fn(..)`, and a call of whatever `_5` points to.
+            let mut at_it = |from: String, to: &str| if let Some(s) = t.rsplit_once(" at ").and_then(|x| span(x.1)).filter(|s| s.0.starts_with("src/")) { coerced.insert((from, to.to_string(), s.0, (s.1, s.2))); };
+                let mut r = t; while let Some(i) = r.find("(*_") { r = &r[i + 2..]; let n = r.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(r.len()); if locals.get(&r[..n]).map_or(false, |l| l.starts_with("*const ") || l.starts_with("*mut ")) { at_it(locals[&r[..n]].into(), "*"); } }
+                // `(*((*_1).0: *mut i32))`
+                for m in [": *mut ", ": *const "] { for (i, _) in t.match_indices(m) { let mut d = 0; for (k, c) in t[..i].char_indices().rev() { match c { ')' => d += 1, '(' if d > 0 => d -= 1, '(' => { if t[..k].ends_with("(*") { at_it(t[i + 2..].split([')', ';']).next().unwrap().into(), "*"); } break; } _ => {} } } } }
+                // `_5 = Rem(copy _6, const 7_u128)`
+                if let Some((_, r)) = t.split_once(" = ") { if let Some((o, r)) = r.split_once('(') { if o.chars().all(|c| c.is_alphanumeric()) && o.starts_with(|c: char| c.is_uppercase()) { let r = r.split(';').next().unwrap(); if r.contains("_u128") || r.contains("_i128") || r.split(['(', ')', ',', ' ']).any(|w| locals.get(w).map_or(false, |t| matches!(*t, "u128" | "i128"))) { at_it("u128".into(), "128"); } } } }
+            }
             if t.starts_with('_') {
                 last = t;
                 // `Box<Circle>` that becomes a `Box<dyn Shape>`
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(Unsize") { if let Some((v, to)) = l.split_once(" = ").and_then(|x| x.1.trim_start_matches("move ").trim_start_matches("copy ").split_once(" as ")) { if let Some(from) = locals.get(v) { if to.contains("dyn ") { let (file, line) = t.rsplit_once(" at ").and_then(|x| span(x.1)).map_or_else(Default::default, |s| (s.0, (s.1, s.2))); coerced.insert((from.to_string(), to.to_string(), file, line)); } } } }
-                // `(*_5).1` with a raw pointer in `_5`, `|a, b| a < b` as an `fn(..)`, and a call of whatever `_5` points to.
                 let mut at_it = |from: String, to: &str| if let Some(s) = t.rsplit_once(" at ").and_then(|x| span(x.1)).filter(|s| s.0.starts_with("src/")) { coerced.insert((from, to.to_string(), s.0, (s.1, s.2))); };
-                let mut r = t; while let Some(i) = r.find("(*_") { r = &r[i + 2..]; let n = r.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(r.len()); if locals.get(&r[..n]).map_or(false, |l| l.starts_with("*const ") || l.starts_with("*mut ")) { at_it(locals[&r[..n]].into(), "*"); } }
-                // `(*((*_1).0: *mut i32))`
-                for m in [": *mut ", ": *const "] { for (i, _) in t.match_indices(m) { let mut d = 0; for (k, c) in t[..i].char_indices().rev() { match c { ')' => d += 1, '(' if d > 0 => d -= 1, '(' => { if t[..k].ends_with("(*") { at_it(t[i + 2..].split([')', ';']).next().unwrap().into(), "*"); } break; } _ => {} } } } }
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(ClosureFnPointer") { if let Some((_, to)) = l.rsplit_once(" as ") { at_it("a closure".into(), to); } }
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(ReifyFnPointer") { if let Some((v, to)) = l.split_once(" = ").and_then(|x| x.1.split_once(" as ")) { at_it(v.into(), to); } }
                 if let Some((_, c)) = t.split_once(" = ") { let c = c.trim_start_matches("move ").trim_start_matches("copy "); if c.starts_with('_') || c.starts_with("(") { let v = c.trim_start_matches('('); let n = v.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(v.len()); if v[n..].trim_start_matches(')').starts_with('(') { if let Some(l) = locals.get(&v[..n]).filter(|l| l.contains("fn(") && !l.contains(" {")) { at_it(l.to_string(), "()"); } } } }
@@ -628,7 +634,7 @@ fn plain(t: &str, types: &HashSet<String>) -> bool {
         let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
         let t = t.trim_start_matches("mut ").trim_start_matches(['&', ' ']);
         let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
-        for c in ["std::option::Option<", "std::result::Result<", "std::vec::Vec<", "std::boxed::Box<", "std::collections::"] { if t.starts_with(c) { let Some(i) = t.find('<') else { return false }; return split(&t[i + 1..t.len() - 1], ',').iter().all(|a| a.starts_with("std::hash") || plain(a, types)); } }
+        for c in ["std::option::Option<", "std::result::Result<", "std::vec::Vec<", "std::boxed::Box<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "std::collections::BinaryHeap<"] { if t.starts_with(c) { let Some(i) = t.find('<') else { return false }; return split(&t[i + 1..t.len() - 1], ',').iter().all(|a| a.starts_with("std::hash") || plain(a, types)); } }
         if t.starts_with('(') && t.len() > 2 { return split(&t[1..t.len() - 1], ',').iter().all(|a| plain(a, types)); }
         crate::value::T::parse(t).is_some() || ["std::string::String", "(", "[", "str", "bool", "char", "f64", "f32", "std::iter::", "std::slice::", "std::str::", "std::ops::Range", "std::vec::IntoIter", "std::cmp::Ordering", "std::fmt::Formatter"].iter().any(|p| t.starts_with(p)) || types.contains(t.split('<').next().unwrap()) || t == "!"
     }
@@ -874,7 +880,7 @@ impl Gen {
                 if let Some(item) = k.0.last() {
                     let item = if matches!(fname, "filter" | "take_while" | "skip_while" | "inspect" | "find" | "max_by_key" | "min_by_key") { let t = item.trim_start_matches('&'); if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t } } else { item };
                     let me = &c.params[0];
-                    let next = Call { file: c.file.clone(), line: c.line, col: c.col, end: c.end, params: vec![format!("&mut {me}")], ret: format!("std::option::Option<{item}>"), path: format!("<{me} as std::iter::Iterator>::next") };
+                    let next = Call { file: c.file.clone(), line: c.line, col: c.col, end: c.end, params: vec![format!("&mut {me}")], ret: format!("std::option::Option<{item}>"), path: format!("<{me} as std::iter::Iterator>::next"), wild: false };
                     let next = direct_next(&next).unwrap_or(next); if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
                 }
             }
@@ -1046,7 +1052,7 @@ impl Gen {
         // `Core<&mut Names>` of ours, handed over as a copy: what changes behind that pointer would be lost.
         if id.starts_with("fn ") && params.iter().any(|p| { let p = if let Type::Reference(r) = p { &*r.elem } else { p }; !args(p).is_empty() && crate::prog::idents(p.to_token_stream()).len() > 1 && txt(p).split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "mut") }) { return None; }
         let (out, wait) = match output(&c.ret) { Some(o) => (o, true), None => (c.ret.clone(), false) };
-        let call = |e: &[String]| format!("{callee}({})", e.join(", "));
+        let call = |e: &[String]| if c.wild { format!("unsafe {{ {callee}({}) }}", e.join(", ")) } else { format!("{callee}({})", e.join(", ")) };
         let it = if wait { None } else { items(&c.ret) };
         // `list.split(|x| ..)` gives an iterator that nobody can name, because of the closure in it.
         let nameless = !wait && it.is_none() && c.ret.contains("{closure@");
@@ -1674,7 +1680,10 @@ impl Gen {
         let mut all: BTreeMap<String, Type> = BTreeMap::new();
         let mut add = |module: &str, t: &Type| { let mut b = B(vec![]); syn::visit::Visit::visit_type(&mut b, &self.qualify(module, &self.unalias(module, t))); for t in b.0 { all.entry(fn_norm(&t)).or_insert(t); } };
         for t in self.p.types.iter().filter(|t| t.src.is_some() && self.p.mods.contains(&t.module) && !self.p.is_test(&t.module)) { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
-        for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.module, &a.ty); } } }
+        for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.module, &a.ty); } } add(&f.module, &Self::ret(&f.sig)); }
+        // And whatever rustc saw being called that way.
+        let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+        for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { add("", &t); } }
         if all.is_empty() { return vec![]; }
         // Functions named somewhere without being called.
         struct U(Vec<Vec<String>>);
@@ -1764,8 +1773,13 @@ impl Gen {
     /// Whatever is turned into a `dyn Trait` here cannot be once the interpreter has made it.
     fn no_way(&self, f: &FnE, from: &str, to: &str) -> Option<String> {
         if to == "*" { return Some(format!("use of a `{from}`")); }
+        if to == "128" { return Some("calculations with 128 bits".into()); }
         let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().collect()));
-        if to == "()" { return vague().then(|| format!("a call of whatever a `{from}` is")); }
+        if to == "()" {
+            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))));
+            return (vague() || !known()).then(|| format!("a call of whatever a `{from}` is"));
+        }
         if !to.contains("dyn ") { return if self.own_key(from).map_or(true, |k| self.p.fnames.get(&k).map_or(true, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) { Some(format!("a `{to}` out of {from}")) } else { None }; }
         let b = to.split_once("dyn ")?.1; let b = b.strip_prefix("for<").and_then(|r| r.split_once("> ")).map_or(b, |r| r.1);
         let tr = last_seg(b.split(['<', '(', ' ', ')', '>', '+', ',']).next()?).to_string();
@@ -1796,7 +1810,8 @@ impl Gen {
         let mut put = |file: &str, line: At, text: String| { let file = self.file(file); if let Some(f) = fns.get(&*file).and_then(|l| l.iter().filter(|f| f.0 <= line && line <= f.1).max_by_key(|f| f.0)) { out.entry(f.2).or_default().insert(text); } };
         let one = |s: &str| s.replace(['\n', '\t'], " ");
         for (c, n) in self.calls.iter().zip(self.notes.borrow().iter()) {
-            let kind = if n.kind == 'w' && !some(&n.id) { if n.soft { '?' } else { 'g' } } else { n.kind };
+            let theirs = || { let p = c.params.first().map_or("", |p| behind(p)); p.contains("::") && !p.starts_with(['{', '[', '(', '<']) && !p.starts_with("std::") && !p.starts_with("core::") && !p.starts_with("impl ") && !self.is_app(p) && !p.contains("rustlive") && !matches!(last_seg(&c.path), "deref" | "deref_mut" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "clone" | "to_owned" | "to_string" | "eq" | "ne" | "cmp" | "partial_cmp" | "fmt" | "next" | "into_iter" | "poll" | "into") && c.path.starts_with(p.split('<').next().unwrap().rsplit_once("::").map_or("", |x| x.0)) };
+            let kind = if n.kind == 'w' && !some(&n.id) { if n.soft && !theirs() { '?' } else { 'g' } } else { n.kind };
             // One of ours for types that it was not compiled for: the interpreter has to do that itself.
             let kind = if n.kind == 'f' && n.local.as_ref().map_or(false, |l| !some(l)) { 'F' } else { kind };
             // What the language calls by itself, like `next` in a loop, may be ours as well.
@@ -1804,6 +1819,8 @@ impl Gen {
             if let Some(k) = own { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             // In a generic function, its own wrapper is what counts.
             let kind = match &n.local { Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
+            // `let x: T = 0.into()`, with a `T` that only the caller knows.
+            let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
             // `impl From<A> for B` may be in a macro, and then only rustc has it.
             let kind = if kind == '?' && matches!(last_seg(&c.path), "into") && c.path.contains(" as std::convert::Into<") { let t = c.ret.split('<').next().unwrap(); if self.types.contains(t) && !self.p.froms.contains_key(t) && self.p.tnames.get(t).map_or(true, |i| !self.p.froms.contains_key(&self.p.types[*i as usize].name)) { 'g' } else { kind } } else { kind };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
@@ -1837,7 +1854,7 @@ impl Gen {
         let mut tail: BTreeMap<String, (String, String)> = BTreeMap::new();
         for t in &self.p.types { if self.types.contains(&strip(&t.key)) { if let Some(l) = self.conv(t, None, false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
             if let Some(l) = self.default(t).filter(ok) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); } } }
-        for (m, l) in self.pointers() { if ok(&l) { if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
+        for (m, l) in self.pointers() { if ok(&l) { self.ways.borrow_mut().insert(l.id.clone()); if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
         // `&T` to `&dyn Trait`, for the traits of the app that are used that way.
         let used: BTreeSet<String> = { struct D(BTreeSet<String>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type_trait_object(&mut self, t: &'a syn::TypeTraitObject) { self.0.insert(dyn_name(&Type::TraitObject(t.clone()))); } } let mut d = D(BTreeSet::new()); for t in &self.p.types { for v in &t.variants { for t in &v.ftypes { syn::visit::Visit::visit_type(&mut d, t); } } } for f in &self.p.fns { syn::visit::Visit::visit_signature(&mut d, &f.sig); } d.0 };
         let mut whole: Vec<(usize, String)> = self.p.types.iter().enumerate().filter(|t| self.types.contains(&strip(&t.1.key))).map(|(i, t)| { let g = match &t.src { Some(Item::Struct(s)) => s.generics.params.len(), Some(Item::Enum(s)) => s.generics.params.len(), _ => 0 }; (i, if g == 0 { t.name.clone() } else { format!("{}<{}>", t.name, vec!["'static"; g].join(", ")) }) }).collect();

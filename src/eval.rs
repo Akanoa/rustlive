@@ -222,8 +222,10 @@ impl In {
     /// Follows the interpreter's own pointers, but leaves a value in compiled memory where it is.
     /// For compiled code. A number behind a `&mut` gets a place in memory for the time of the call.
     pub fn lend(&self, v: V, back: &mut Vec<(V, V)>) -> V {
+        if let V::Ext(x) = &v { if x.vt.prim.is_some() && !x.shared { return v; } }
         if !matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { return self.strip(v); }
         let n = self.strip(v.clone());
+        // It is a reference already.
         match crate::rt::cell(&n) { Some(c) => { back.push((v, c.clone())); c } None => n }
     }
     /// And what became of it goes back.
@@ -907,12 +909,16 @@ impl In {
         match self.p.method(&t, m) { Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
     }
     fn cast(&mut self, v: V, t: &str) -> R {
+        /// `d.as_millis()`: 128 bits, which only compiled code calculates with.
+        fn big(x: &Ext) -> Option<i128> { if let Some(n) = x.find::<u128>() { return Some(unsafe { *n } as i128); } x.find::<i128>().map(|n| unsafe { *n }) }
         // C types, on the platforms we run on.
         let t = match t { "c_int" => "i32", "c_uint" => "u32", "c_long" => "i64", "c_ulong" => "u64", "c_short" => "i16", "c_ushort" => "u16", "c_schar" => "i8", "c_uchar" => "u8", t => t };
         if let Some(t) = T::parse(t) {
             if let V::F32(x) = v { return self.cast(V::F(x as f64), t.name()); }
+            if let V::Ext(x) = &v { if let Some(n) = big(x) { return Ok(V::Int(t.wrap(n), t)); } }
             return Ok(match &v { V::Int(x, s) => V::Int(t.wrap(s.wide(*x)), t), V::F(f) => { let x = if f.is_nan() { 0 } else { (*f).clamp(t.min() as f64, t.max() as f64) as i128 }; V::Int(x.clamp(t.min(), t.max()) as i64, t) } V::Char(c) => V::Int(t.wrap(*c as i128), t), V::Bool(b) => V::Int(*b as i64, t), V::D(d) if d.tid == ORDERING => V::Int(t.wrap(d.var.get() as i128 - 1), t), V::D(d) => match &self.p.types[d.tid as usize].discs { Some(l) => V::Int(t.wrap(l[d.var.get() as usize] as i128), t), None => return un("`as` on an enum with computed values") }, _ => return un("cast") });
         }
+        if let (V::Ext(x), "f64" | "f32") = (&v, t) { let n = if let Some(n) = x.find::<u128>() { Some(unsafe { *n } as f64) } else { big(x).map(|n| n as f64) }; if let Some(n) = n { return Ok(if t == "f64" { V::F(n) } else { V::F32(n as f32) }); } }
         Ok(match (t, &v) { ("f64", V::Int(x, s)) => V::F(s.wide(*x) as f64), ("f32", V::Int(x, s)) => V::F32(s.wide(*x) as f32), ("f32", V::F(x)) => V::F32(*x as f32), ("f64", V::F32(x)) => V::F(*x as f64), ("char", V::Int(x, _)) => V::Char(*x as u8 as char), _ => v })
     }
     fn default(&mut self, t: &syn::Type) -> R {

@@ -352,7 +352,8 @@ pub fn norm(t: &Type) -> String {
         Type::Path(p) => { let l = p.path.segments.last().unwrap(); let a: Vec<String> = match &l.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(norm(t)) } else { None }).collect(), _ => vec![] }; if a.is_empty() { l.ident.to_string() } else { format!("{}<{}>", l.ident, a.join(",")) } }
         Type::Reference(r) => norm(&r.elem), Type::Paren(p) => norm(&p.elem), Type::Group(p) => norm(&p.elem),
         Type::TraitObject(o) => format!("dyn {}", o.bounds.iter().filter_map(|b| if let TypeParamBound::Trait(t) = b { Some(t.path.segments.last()?.ident.to_string()) } else { None }).collect::<Vec<_>>().join("+")),
-        Type::Slice(s) => format!("[{}]", norm(&s.elem)), Type::Array(s) => format!("[{}]", norm(&s.elem)),
+        Type::Slice(s) => format!("[{}]", norm(&s.elem)), // `[u8; 4]` is not `[u8; 8]`.
+        Type::Array(s) => { let n = quote::quote!(#s).to_string(); let n = n.rsplit(';').next().unwrap().trim_end_matches(']').trim().to_string(); if n.starts_with(|c: char| c.is_ascii_digit()) { format!("[{};{}]", norm(&s.elem), n.trim_end_matches("usize").trim_end_matches('_')) } else { format!("[{}]", norm(&s.elem)) } }
         Type::Tuple(l) => format!("({})", l.elems.iter().map(norm).collect::<Vec<_>>().join(",")),
         t => ty_name(t),
     }

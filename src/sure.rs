@@ -38,6 +38,8 @@ impl Book {
         if let Some((k, s)) = open { at.insert(k, (s, i)); }
         Book { text, at, uses: OnceCell::new(), facts: Default::default() }
     }
+    /// Did rustc see this one?
+    pub fn has(&self, key: &str) -> bool { self.at.contains_key(key) }
     pub fn facts(&self, key: &str) -> Rc<Facts> {
         if let Some(f) = self.facts.borrow().get(key) { return f.clone(); }
         let mut f = Facts::default();
@@ -220,6 +222,8 @@ pub fn fields(p: &Prog, f: &FnE, book: &Book) -> Vec<(String, String)> {
 /// How the wrapper of a field is called.
 pub fn field_name(of: &str, name: &str) -> String { format!("field {} {name}", bare(of)) }
 impl Facts {
+    /// The types of its variables. Without a name: what it gives.
+    pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
     /// Generic ones that there is no compiled version of, for these types.
     pub fn bare(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'F').map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.
