@@ -38,7 +38,59 @@ fn asked(x: &dyn fmt::Display, s: &Spec, w: Option<usize>, p: Option<usize>, out
     let _ = match s.align { '<' => two!("\u{10FFFE}<"), '>' => two!("\u{10FFFE}>"), '^' => two!("\u{10FFFE}^"), _ => two!("") };
     if t.contains(FILL) { out.extend(t.chars().map(|c| if c == FILL { s.fill } else { c })); } else { out.push_str(&t); }
 }
+type Pen = fmt::Formatter<'static>;
+/// The formatter that somebody was handed: always the real one, which knows how it was asked for.
+pub fn pen(v: &V) -> Option<&mut Pen> { if let V::Ext(x) = v { x.find::<Pen>().map(|p| unsafe { &mut *p }) } else { None } }
+/// For as long as the call that it is made for.
+fn lent(f: &mut fmt::Formatter<'_>) -> V { lending(None, || Ext::lend(f as *mut fmt::Formatter<'_> as *const (), <Pen as crate::rt::Known>::VT, false)) }
+/// What a `fmt` gave.
+pub fn told(v: &V) -> fmt::Result { if matches!(v, V::D(d) if d.tid == RESULT && d.var.get() == 1) { Err(fmt::Error) } else { Ok(()) } }
+pub fn tell(r: fmt::Result) -> V { match r { Ok(()) => ok(V::Unit), Err(e) => err(Ext::own(e, <fmt::Error as crate::rt::Known>::VT)) } }
+/// A value that prints itself with a function that the interpreter runs.
+struct Own<'a>(RefCell<&'a mut In>, &'a V, bool, RefCell<Option<Box<Ctl>>>);
+impl fmt::Display for Own<'_> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { match self.0.borrow_mut().print(self.1, f, self.2) { Ok(r) => r, Err(e) => { *self.3.borrow_mut() = Some(e); Err(fmt::Error) } } } }
+/// The methods of a `Formatter` that need no wrapper.
+pub fn pens(name: &str) -> bool { matches!(name, "write_str" | "write_char" | "pad" | "alternate" | "width" | "precision" | "fill" | "sign_plus" | "sign_minus" | "sign_aware_zero_pad") }
 impl In {
+    pub fn pen(&mut self, f: &mut Pen, name: &str, a: &[V]) -> R {
+        let size = |n: Option<usize>| opt(n.map(|n| us(n)));
+        Ok(match name {
+            "write_str" => { let s = self.txt(&self.d(a[0].clone()))?; tell(f.write_str(&s)) }
+            "pad" => { let s = self.txt(&self.d(a[0].clone()))?; tell(f.pad(&s)) }
+            "write_char" => { let V::Char(c) = self.d(a[0].clone()) else { return un("write_char") }; tell(f.write_char(c)) }
+            "alternate" => V::Bool(f.alternate()), "sign_plus" => V::Bool(f.sign_plus()), "sign_minus" => V::Bool(f.sign_minus()), "sign_aware_zero_pad" => V::Bool(f.sign_aware_zero_pad()),
+            "width" => size(f.width()), "precision" => size(f.precision()), "fill" => V::Char(f.fill()),
+            _ => return un(format!("`Formatter::{name}`")),
+        })
+    }
+    /// The function of ours that prints this.
+    fn printer(&self, v: &V, debug: bool) -> R<Option<u32>> {
+        let V::D(d) = v else { return Ok(None) };
+        if d.tid <= ERROR || debug && !self.p.way(d.tid, crate::prog::DEBUG) { return Ok(None); }
+        let (n, how) = (&self.p.types[d.tid as usize].key, if debug { "Debug" } else { "Display" }); let k = format!("{n}::fmt@{how}");
+        // One for `Alias<A>` and one for `Alias<B>`: we cannot tell which this is.
+        if self.p.multi.contains_key(&k) { return un(format!("{how} for {n}, which has several")); }
+        match self.p.fnames.get(&k) { Some(&f) => Ok(Some(f)), None => un(format!("{how} for {n}")) }
+    }
+    /// In the way that `f` was asked for.
+    pub fn print(&mut self, v: &V, f: &mut fmt::Formatter<'_>, debug: bool) -> R<fmt::Result> {
+        let v = self.strip(v.clone());
+        if let Some(k) = self.printer(&v, debug)? { let r = self.call(k, vec![v, lent(f)])?; return Ok(told(&r)); }
+        if let V::Ext(x) = &v { return match x.shown(debug) { Some(x) => Ok(fmt::Display::fmt(&x, f)), None => { let o = self.d(v.clone()); if let V::Ext(x) = &o { return un(format!("{} for {}", if debug { "Debug" } else { "Display" }, x.vt.rust())); } self.print(&o, f, debug) } }; }
+        if debug { let v = self.dressed(&v, f.alternate())?.unwrap_or(v); return Ok(fmt::Debug::fmt(&Dbg(&v, &self.p), f)); }
+        Ok(match &v {
+            V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => fmt::Display::fmt(x, f),
+            V::Int(x, t) => if t.big() { fmt::Display::fmt(&(*x as u64), f) } else { fmt::Display::fmt(x, f) },
+            v => { let mut s = String::new(); self.show(v, &mut s)?; f.write_str(&s) }
+        })
+    }
+    /// One that has a function of ours for it.
+    fn with_own(&mut self, v: &V, debug: bool, g: impl FnOnce(&dyn fmt::Display)) -> R<()> {
+        let o = Own(RefCell::new(self), v, debug, RefCell::new(None)); let ended = std::cell::Cell::new(false);
+        struct Seen<'a>(&'a dyn fmt::Display, &'a std::cell::Cell<bool>); impl fmt::Display for Seen<'_> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { let r = self.0.fmt(f); self.1.set(r.is_err()); r } }
+        g(&Seen(&o, &ended));
+        match o.3.into_inner() { Some(e) => Err(e), None if ended.get() => un("a `fmt` that returned an error"), None => Ok(()) }
+    }
     pub fn show(&mut self, v: &V, out: &mut String) -> R<()> {
         match v {
             V::Str(s) => out.push_str(s), V::S(s) => out.push_str(&s.borrow()), V::Char(c) => out.push(*c),
@@ -47,39 +99,32 @@ impl In {
             V::D(d) if d.tid == ERROR => { let x = d.f.borrow()[0].clone(); return self.show(&x, out); }
             V::It(i) => { let mut c = i.borrow().dup(); while let Some(x) = self.next(&mut c)? { self.show(&x, out)?; } }
             V::D(d) => {
-                let n = self.p.types[d.tid as usize].key.clone();
-                // One for `Alias<A>` and one for `Alias<B>`: we cannot tell which this is.
-                if self.p.multi.contains_key(&format!("{n}::fmt@Display")) { return un(format!("Display for {n}, which has several")); }
-                let Some(&f) = self.p.fnames.get(&format!("{n}::fmt@Display")) else { return un(format!("Display for {n}")) };
-                let b = Rc::new(RefCell::new(std::mem::take(out)));
-                let r = self.call(f, vec![v.clone(), V::S(b.clone())]);
-                *out = std::mem::take(&mut *b.borrow_mut());
-                r?;
+                if self.printer(v, false)?.is_none() { return un(format!("Display for {}", self.p.types[d.tid as usize].key)); }
+                return self.with_own(v, false, |x| { let _ = write!(out, "{x}"); });
             }
             _ => return un("Display for this value"),
         }
         Ok(())
     }
     /// `{:?}`, in the way of `f`.
-    pub fn debug(&mut self, v: &V, f: impl Fn(&Dbg) -> String) -> R<String> { let v = self.dressed(v)?.unwrap_or_else(|| v.clone()); Ok(f(&Dbg(&v, &self.p))) }
-    fn dressed_all(&mut self, l: Vec<V>) -> R<Option<Vec<V>>> { let mut out = vec![]; let mut any = false; for x in &l { let n = self.dressed(x)?; any |= n.is_some(); out.push(n.unwrap_or_else(|| x.clone())); } Ok(if any { Some(out) } else { None }) }
+    pub fn debug(&mut self, v: &V, alt: bool, f: impl Fn(&Dbg) -> String) -> R<String> { let v = self.dressed(v, alt)?.unwrap_or_else(|| v.clone()); Ok(f(&Dbg(&v, &self.p))) }
+    fn dressed_all(&mut self, l: Vec<V>, alt: bool) -> R<Option<Vec<V>>> { let mut out = vec![]; let mut any = false; for x in &l { let n = self.dressed(x, alt)?; any |= n.is_some(); out.push(n.unwrap_or_else(|| x.clone())); } Ok(if any { Some(out) } else { None }) }
     /// The same with texts for whatever has a `Debug` of its own, if there is any in it.
-    fn dressed(&mut self, v: &V) -> R<Option<V>> {
+    fn dressed(&mut self, v: &V, alt: bool) -> R<Option<V>> {
         Ok(match v {
             V::D(d) if d.tid == ERROR => None,
             V::D(d) if self.p.way(d.tid, crate::prog::DEBUG) => {
-                let n = &self.p.types[d.tid as usize].key;
-                let Some(&f) = self.p.fnames.get(&format!("{n}::fmt@Debug")).filter(|_| !self.p.multi.contains_key(&format!("{n}::fmt@Debug"))) else { return un(format!("Debug for {n}, which has its own")) };
-                let b = Rc::new(RefCell::new(String::new())); self.call(f, vec![v.clone(), V::S(b.clone())])?;
-                let t = b.borrow().clone(); Some(data(TEXT, 0, vec![string(t)]))
+                let mut t = String::new(); self.printer(v, true)?;
+                self.with_own(v, true, |x| { let _ = if alt { write!(t, "{x:#}") } else { write!(t, "{x}") }; })?;
+                Some(data(TEXT, 0, vec![string(t)]))
             }
-            V::D(d) => { let l = d.f.borrow().clone(); self.dressed_all(l)?.map(|l| data(d.tid, d.var.get(), l)) }
-            V::A(a) => { let l = a.v.borrow().clone(); if matches!(l.first(), Some(V::D(_) | V::A(_) | V::M(_) | V::Ext(_))) { self.dressed_all(l)?.map(arr) } else { None } }
+            V::D(d) => { let l = d.f.borrow().clone(); self.dressed_all(l, alt)?.map(|l| data(d.tid, d.var.get(), l)) }
+            V::A(a) => { let l = a.v.borrow().clone(); if matches!(l.first(), Some(V::D(_) | V::A(_) | V::M(_) | V::Ext(_))) { self.dressed_all(l, alt)?.map(arr) } else { None } }
             V::M(m) => {
                 let l: Vec<V> = m.m.borrow().keys().map(|k| k.0.clone()).collect();
-                if self.dressed_all(l)?.is_some() { return un("Debug for a map with keys that have their own"); }
+                if self.dressed_all(l, alt)?.is_some() { return un("Debug for a map with keys that have their own"); }
                 let l: Vec<V> = m.m.borrow().values().cloned().collect();
-                self.dressed_all(l)?.map(|l| map(m.m.borrow().keys().map(|k| K(k.0.clone())).zip(l).collect(), m.set))
+                self.dressed_all(l, alt)?.map(|l| map(m.m.borrow().keys().map(|k| K(k.0.clone())).zip(l).collect(), m.set))
             }
             _ => None,
         })
@@ -99,10 +144,11 @@ impl In {
                 if s.kind != ' ' { return un(format!("{{:{}}} of a type that only compiled code knows", s.kind)); }
                 asked(&x, s, w, p, out); continue;
             } } }
+            if s.kind == ' ' && self.printer(&v, s.debug)?.is_some() { self.with_own(&v, s.debug, |x| asked(x, s, w, p, out))?; continue; }
             let num = matches!(v, V::Int(..) | V::F(_));
             let mut t = String::new();
             if s.debug {
-                t = self.debug(&v, |d| match (s.alt, p) { (true, None) => format!("{d:#?}"), (true, Some(p)) => format!("{d:#.p$?}"), (_, None) => format!("{d:?}"), (_, Some(p)) => format!("{d:.p$?}") })?;
+                t = self.debug(&v, s.alt, |d| match (s.alt, p) { (true, None) => format!("{d:#?}"), (true, Some(p)) => format!("{d:#.p$?}"), (_, None) => format!("{d:?}"), (_, Some(p)) => format!("{d:.p$?}") })?;
             } else { match (&v, s.kind) {
                 (V::Int(x, k), 'x' | 'X' | 'b' | 'o') => { let u = *x as u64 & if k.bits() == 64 { u64::MAX } else { (1 << k.bits()) - 1 }; let _ = match (s.kind, s.alt) { ('x', false) => write!(t, "{u:x}"), ('x', _) => write!(t, "{u:#x}"), ('X', false) => write!(t, "{u:X}"), ('X', _) => write!(t, "{u:#X}"), ('b', false) => write!(t, "{u:b}"), ('b', _) => write!(t, "{u:#b}"), (_, false) => write!(t, "{u:o}"), _ => write!(t, "{u:#o}") }; }
                 (V::F(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }

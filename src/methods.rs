@@ -62,8 +62,9 @@ impl In {
                 a.insert(0, if foreign.is_some() { me } else { r }); return self.call(f, a);
             }
         }
-        if &**name == "fmt" && a.len() == 1 { if let V::Ext(_) = &a[0] { let mut s = String::new(); self.show(&me, &mut s)?; let h = self.host.clone(); if let Some(r) = h.method(self, &a[0], "write!", &mut vec![string(s)], None) { return r; } } }
-        if &**name == "fmt" && a.len() == 1 { if let Some(V::S(b)) = a.first() { let mut s = String::new(); self.show(&r0, &mut s)?; b.borrow_mut().push_str(&s); return Ok(ok(V::Unit)); } }
+        // The name says which trait: `fmt` is `Display`, `fmt Debug` is not.
+        if let (true, [f]) = (name.starts_with("fmt"), &a[..]) { if let Some(f) = crate::eval::pen(f) { match &**name { "fmt" | "fmt Debug" => return Ok(crate::eval::tell(self.print(&me, f, &**name != "fmt")?)), n if n.starts_with("fmt ") => return un(format!("`{n}`")), _ => {} } } }
+        if crate::eval::pens(name) { if let Some(f) = crate::eval::pen(&me) { return self.pen(f, name, &a); } }
         if &**name == "source" { match &r0 { V::D(d) if d.tid == ERROR => { let c = d.f.borrow()[2].clone(); return Ok(if let V::Unit = c { none() } else { some(c) }); } _ => {} } if let V::Ext(x) = &me { if let Some(v) = x.source() { return Ok(v); } } }
         if &**name == "try_into" {
             let mut from = self.type_name(&r0);
@@ -77,7 +78,7 @@ impl In {
         let host = self.host.clone();
         // One for another type does not help. These names mean nothing to us, so there
         // is nothing below that could still work.
-        let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "source");
+        let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "fmt Debug" | "source");
         if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, said) { return v; } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
@@ -372,8 +373,8 @@ impl In {
         let wrap = |v: V| if o { some(v) } else { ok(v) };
         Ok(Some(match m {
             M::is_some | M::is_ok => V::Bool(good), M::is_none | M::is_err => V::Bool(!good), M::is_some_and | M::is_ok_and => V::Bool(good && self.test(&a[0], x)?), M::is_none_or => V::Bool(!good || self.test(&a[0], x)?), M::is_err_and => V::Bool(!good && self.test(&a[0], x)?),
-            M::unwrap => if good { x } else if o { return pn("called `Option::unwrap()` on a `None` value") } else { return pn(format!("called `Result::unwrap()` on an `Err` value: {}", self.debug(&x, |d| format!("{d:?}"))?)) },
-            M::expect => if good { x } else { let s = self.txt(&a[0])?; return pn(if o { s.to_string() } else { format!("{s}: {}", self.debug(&x, |d| format!("{d:?}"))?) }) },
+            M::unwrap => if good { x } else if o { return pn("called `Option::unwrap()` on a `None` value") } else { return pn(format!("called `Result::unwrap()` on an `Err` value: {}", self.debug(&x, false, |d| format!("{d:?}"))?)) },
+            M::expect => if good { x } else { let s = self.txt(&a[0])?; return pn(if o { s.to_string() } else { format!("{s}: {}", self.debug(&x, false, |d| format!("{d:?}"))?) }) },
             M::unwrap_err | M::expect_err => if !good { x } else { return pn("called `Result::unwrap_err()` on an `Ok` value") },
             M::unwrap_or => if good { x } else { a.remove(0) }, M::unwrap_or_else => if good { x } else { self.call_v(&a[0], if o { vec![] } else { vec![x] })? },
             M::unwrap_or_default => if good { x } else { match h { Some(h) => self.default(h)?, None => return un("unwrap_or_default() with no known type") } },

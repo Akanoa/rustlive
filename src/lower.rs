@@ -810,7 +810,7 @@ impl<'p> Lw<'p> {
             ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
             ("iter", "successors") => N::Unsupported(format!("std::iter::{f}")),
-            ("Display", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from("fmt"), a, None, Cell::new((u32::MAX, 0))) }
+            ("Display" | "Debug", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(if t == "Debug" { "fmt Debug" } else { "fmt" }), a, None, Cell::new((u32::MAX, 0))) }
             ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
             (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
@@ -844,6 +844,10 @@ impl<'p> Lw<'p> {
         let a = self.args(&m.args, &ptys);
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, hint.map(|t| (*t).clone())))), _ => hint };
+        if name == "fmt" && a.len() == 1 {
+            let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
+            return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Cell::new((u32::MAX, 0)));
+        }
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Cell::new((u32::MAX, 0))); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))

@@ -713,7 +713,7 @@ impl In {
                     FK::Print | FK::Println => { if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
-                    FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
+                    FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
             N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
@@ -721,7 +721,7 @@ impl In {
                 let (x, y) = (self.evd(a)?, self.evd(b)?);
                 if self.eq(&x, &y)? != *eq {
                     let m = match m { Some(m) => { let v = self.ev(m)?; format!(": {}", self.txt(&v)?) } None => String::new() };
-                    let (x, y) = (self.debug(&x, |d| format!("{d:?}"))?, self.debug(&y, |d| format!("{d:?}"))?);
+                    let (x, y) = (self.debug(&x, false, |d| format!("{d:?}"))?, self.debug(&y, false, |d| format!("{d:?}"))?);
                     return pn(format!("assertion `left {} right` failed{m}\n  left: {x}\n right: {y}", if *eq { "==" } else { "!=" }));
                 }
                 V::Unit

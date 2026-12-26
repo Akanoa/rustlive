@@ -1402,7 +1402,7 @@ impl Gen {
     fn native_as(&self, f: &FnE, all: bool) -> Option<Line> {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
             let me = txt(&f.imp.as_ref()?.0);
-            return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&format!("let mut a = a.into_iter(); let x = ::rustlive::arg!({me}; a.next()?, false)?; if let V::S(b) = a.next()? {{ b.borrow_mut().push_str(&format!(\"{}\", &*x)); }} Some(ok(V::Unit))", if how == "Debug" { "{:?}" } else { "{}" }))), alt: None });
+            return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&format!("let mut a = a.into_iter(); let x = ::rustlive::arg!({me}; a.next()?, false)?; let f = a.next()?; Some(rt::tell(::std::fmt::{how}::fmt(&*x, rt::pen(&f)?)))"))), alt: None });
         }
         let (mut pre, mut e) = (String::new(), vec![]);
         let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
@@ -1578,7 +1578,7 @@ impl Gen {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
             let (k, _) = (&f.key, how);
             let b = f.sig.inputs.iter().nth(1).and_then(|a| if let FnArg::Typed(t) = a { if let syn::Pat::Ident(i) = &*t.pat { Some(i.ident.to_string()) } else { None } } else { None })?;
-            return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}){sized} {{ use ::rustlive::{{rt, value::names::*}}; let s = string(\"\"); let e__ = rt::begin(&crate::__live::ME, {k:?}); let a__ = vec![{}, s.clone()]; e__.end(a__, |_| Some(())); return {b}.write_str(&rt::str_arg(&s).unwrap()); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
+            return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}){sized} {{ use ::rustlive::{{rt, value::names::*}}; let e__ = rt::begin(&crate::__live::ME, {k:?}); let a__ = vec![{}, ::rustlive::lent!(unsafe {{ &mut *({b} as *mut ::std::fmt::Formatter<'_> as *mut ::std::fmt::Formatter<'static>) }}, false)]; return e__.end(a__, |v| Some(rt::told(&v))); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
         }
         if !self.known(f) { return None; }
         let loose = if self.plain(f) { HashSet::new() } else { self.loose(f)? };

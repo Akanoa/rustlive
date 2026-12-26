@@ -79,9 +79,9 @@ impl Conv for String {
 pub struct Dyn(pub V, usize);
 unsafe impl Send for Dyn {} // see `OneThread`
 unsafe impl Sync for Dyn {}
-impl Dyn { fn text(&self, debug: bool) -> String { let _in = within(self.1); let p = current(); let mut s = String::new(); let mut i = In::new(p.clone(), Rc::new(Auto::default())); if debug || i.show(&self.0, &mut s).is_err() { s = i.debug(&self.0, |d| format!("{d:?}")).unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })); } s } }
-impl std::fmt::Display for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.text(false)) } }
-impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.text(true)) } }
+impl Dyn { fn text(&self, f: &mut std::fmt::Formatter, debug: bool) -> std::fmt::Result { let _in = within(self.1); In::new(current(), Rc::new(Auto::default())).print(&self.0, f, debug).unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })) } }
+impl std::fmt::Display for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, false) } }
+impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, true) } }
 impl std::error::Error for Dyn {}
 impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } }
 
@@ -226,23 +226,10 @@ pub(crate) fn after(now: V, v: &V) -> Result<bool, Option<bool>> {
     if let (V::Ext(a), V::Ext(b)) = (&now, v) { if a.at(b.addr(), b.vt.id) { return Err(b.flush().map(|_| false)); } }
     if same(&now, v) { Err(Some(false)) } else { Ok(inside(&now)) }
 }
-/// Runs a call that needs a real `Formatter`. Interpreted code writes to a text buffer.
-pub fn formatting<R>(v: &V, g: impl FnOnce(&mut std::fmt::Formatter<'static>) -> R) -> Option<R> {
-    type F = std::fmt::Formatter<'static>;
-    match v {
-        V::Ext(x) => x.find::<F>().map(|p| g(unsafe { &mut *p })),
-        V::S(b) => {
-            struct W<G, R>(RefCell<Option<G>>, RefCell<Option<R>>);
-            impl<R, G: FnOnce(&mut F) -> R> std::fmt::Display for W<G, R> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { let g = self.0.borrow_mut().take().unwrap(); let r = g(unsafe { &mut *(f as *mut std::fmt::Formatter<'_> as *mut F) }); *self.1.borrow_mut() = Some(r); Ok(()) } }
-            let w = W(RefCell::new(Some(g)), RefCell::new(None));
-            let s = w.to_string();
-            b.borrow_mut().push_str(&s);
-            w.1.into_inner()
-        }
-        _ => None,
-    }
-}
-pub fn formatter_ok(v: &V) -> bool { matches!(v, V::S(_)) || matches!(v, V::Ext(x) if x.find::<std::fmt::Formatter<'static>>().is_some()) }
+/// Runs a call that needs the `Formatter` in this value.
+pub fn formatting<R>(v: &V, g: impl FnOnce(&'static mut std::fmt::Formatter<'static>) -> R) -> Option<R> { crate::eval::pen(v).map(|f| g(unsafe { &mut *(f as *mut std::fmt::Formatter<'static>) })) }
+pub fn formatter_ok(v: &V) -> bool { crate::eval::pen(v).is_some() }
+pub use crate::eval::{pen, tell, told};
 pub fn dyn_ok(name: &str, v: &V) -> bool {
     let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)), _ => return false };
     let p = current();
@@ -1095,7 +1082,7 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Struct(t, ..) | N::Data(t, ..) if closed(t) => bad = Some(format!("makes a `{}`, which cannot be looked into", p.types[*t as usize].key)),
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && own_has(name) => {}
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
-            N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`{NEW}")); },
+            N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "fmt Debug" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`{NEW}")); },
             N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad, &mut more); known(q, p, g, &mut bad) }
             N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad, &mut more); known(&a.0, p, g, &mut bad) },
             _ => {}
