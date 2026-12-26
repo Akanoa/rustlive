@@ -146,6 +146,8 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(ClosureFnPointer") { if let Some((_, to)) = l.rsplit_once(" as ") { at_it("a closure".into(), to); } }
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(ReifyFnPointer") { if let Some((v, to)) = l.split_once(" = ").and_then(|x| x.1.split_once(" as ")) { at_it(v.into(), to); } }
                 if let Some((_, c)) = t.split_once(" = ") { let c = c.trim_start_matches("move ").trim_start_matches("copy "); if c.starts_with('_') || c.starts_with("(") { let v = c.trim_start_matches('('); let n = v.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(v.len()); if v[n..].trim_start_matches(')').starts_with('(') { if let Some(l) = locals.get(&v[..n]).filter(|l| l.contains("fn(") && !l.contains(" {")) { at_it(l.to_string(), "()"); } } } }
+                // `_16 = <Box<dyn Fn(i32) -> bool> as std::ops::Fn<(i32,)>>::call(move _17, move _18)`
+                if let Some((x, r)) = t.split_once(" = <").and_then(|x| x.1.split_once(" as std::ops::Fn")) { if r.contains(">>::call") && x.contains("dyn ") { at_it(x.trim_start_matches("&mut ").trim_start_matches('&').to_string(), "()"); } }
                 if let Some(c) = made(t, &locals) { calls.push(c); }
                 // A unit struct used as a value: `_3 = rand::distributions::Alphanumeric;`
                 if let Some((d, r)) = t.split_once(" = ") { if let Some((v, c)) = r.split_once(';') { if v.contains("::") && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
@@ -297,7 +299,15 @@ fn local_name(key: &str) -> String { format!("with_{:012x}", crate::ws::hash(&ke
 fn fixed(t: &Type) -> String { fixed_text(t) }
 fn fixed_text(t: &impl ToTokens) -> String {
     fn go(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter(); while let Some(t) = it.next() { match t { TokenTree::Punct(p) if p.as_char() == '\'' => { it.next(); out.extend(quote::quote!('static)); } TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), go(g.stream())); n.set_span(g.span()); out.push(TokenTree::Group(n)); } t => out.push(t) } } out.into_iter().collect() }
-    go(t.to_token_stream()).to_string()
+    each_call(go(t.to_token_stream())).to_string()
+}
+/// What a function gets by reference is borrowed for as long as each call, whoever asks:
+/// `Fn(&'static str)` is not `Fn(&str)`.
+fn each_call(t: TokenStream) -> TokenStream {
+    fn free(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter().peekable(); while let Some(t) = it.next() { let amp = matches!(&t, TokenTree::Punct(p) if p.as_char() == '&'); out.push(t); if amp && matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '\'') { it.next(); it.next(); } } out.into_iter().collect() }
+    let (mut out, mut call) = (vec![], false);
+    for t in t { let was = call; call = matches!(&t, TokenTree::Ident(i) if ["Fn", "FnMut", "FnOnce", "fn"].iter().any(|n| i == n)); out.push(match t { TokenTree::Group(g) => { let s = each_call(g.stream()); let mut n = proc_macro2::Group::new(g.delimiter(), if was && g.delimiter() == proc_macro2::Delimiter::Parenthesis { free(s) } else { s }); n.set_span(g.span()); TokenTree::Group(n) } t => t }); }
+    out.into_iter().collect()
 }
 /// Is one of these names in it?
 fn mentions(t: &impl ToTokens, names: &HashSet<String>) -> bool { !names.is_empty() && crate::prog::idents(t.to_token_stream()).iter().any(|i| names.contains(i)) }
@@ -339,6 +349,20 @@ fn goes_over(ret: &Type) -> Option<Type> { if let Type::ImplTrait(i) = ret { ite
 /// `Trait` in `dyn Trait + Send`.
 fn dyn_name(t: &Type) -> String { match t { Type::Paren(p) => dyn_name(&p.elem), Type::Group(p) => dyn_name(&p.elem), Type::TraitObject(o) => o.bounds.iter().find_map(|b| if let syn::TypeParamBound::Trait(t) = b { Some(t.path.segments.last().unwrap().ident.to_string()) } else { None }).unwrap_or_default(), _ => String::new() } }
 fn dynamic(t: &Type) -> bool { match t { Type::Paren(p) => dynamic(&p.elem), Type::Group(p) => dynamic(&p.elem), t => matches!(t, Type::TraitObject(_)) } }
+fn no_spaces(s: &str) -> String { s.replace(' ', "") }
+/// Makes a `BinaryHeap<T>` or a `Map<String, Value>` out of what an iterator gives: a `T`, or a pair.
+fn collector(t: &Type) -> Option<Line> {
+    let (x, a) = (fixed(t), args(t).iter().map(fixed).collect::<Vec<_>>());
+    let name = crate::prog::norm(t);
+    let line = |item: String| Line { id: format!("collect {x} of {item}"), code: format!("r.stat(Shim {{ name: {:?}, args: \"\", ret: \"\", full: \"\", n: 1, loose: false, fits: |_| true, call: |a| Some(::rustlive::own!(::rustlive::any::goes_over::<{item}>(a.into_iter().next()?)?.collect::<{x}>())) }});", format!("collect::{name}")), alt: None };
+    let one = line(a.first()?.clone());
+    Some(match a.get(1) { Some(b) => { let mut l = line(format!("({}, {b})", a[0])); l.alt = Some(Box::new(one)); l } None => one })
+}
+/// `Box<dyn Fn(A) -> B>`, or just the `dyn Fn(A) -> B`: which of the three, `A` and `B`, and if it is without a box.
+fn dyn_fn(t: &Type) -> Option<(String, Vec<Type>, Type, bool)> {
+    let (d, bare) = match t { Type::Paren(p) => return dyn_fn(&p.elem), Type::TraitObject(d) => (d.clone(), true), _ if ty_name(t) == "Box" => (match args(t).into_iter().next()? { Type::TraitObject(d) => d, Type::Paren(p) => match *p.elem { Type::TraitObject(d) => d, _ => return None }, _ => return None }, false), _ => return None };
+    d.bounds.iter().find_map(|b| { let syn::TypeParamBound::Trait(b) = b else { return None }; let s = b.path.segments.last()?; let n = s.ident.to_string(); let syn::PathArguments::Parenthesized(p) = &s.arguments else { return None }; if !matches!(n.as_str(), "Fn" | "FnMut" | "FnOnce") { return None; } Some((n, p.inputs.iter().cloned().collect(), if let ReturnType::Type(_, t) = &p.output { (**t).clone() } else { syn::parse_quote!(()) }, bare)) })
+}
 fn boxed(t: &Type) -> bool { ty_name(t) == "Box" && !args(t).first().map_or(true, |a| matches!(a, Type::TraitObject(_) | Type::Slice(_)) || txt(a) == "str") }
 
 thread_local!(static OPEN: std::cell::RefCell<HashSet<String>> = Default::default());
@@ -440,7 +464,7 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
         Type::Reference(r) if txt(&r.elem) == "str" => return format!("sstr(&**{e})"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "Path" | "OsStr") => return ref_v(&r.elem, &format!("(*{e})")),
         Type::Reference(r) if dynamic(&r.elem) || matches!(&*r.elem, Type::ImplTrait(_)) || matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_some() => return format!("::rustlive::lend!({e}, {sh})"),
-        Type::Reference(r) if !matches!(&*r.elem, Type::Slice(_)) => return see(&r.elem, &format!("(&**{e})"), if r.mutability.is_some() { sh } else { "true" }),
+        Type::Reference(r) if !matches!(&*r.elem, Type::Slice(_)) => return if r.mutability.is_some() { format!("::rustlive::value::far({})", see(&r.elem, &format!("(&**{e})"), sh)) } else { see(&r.elem, &format!("(&**{e})"), "true") },
         Type::Tuple(p) if p.elems.is_empty() => return format!("{{ let _ = {e}; V::Unit }}"),
         _ => {}
     }
@@ -854,6 +878,16 @@ impl Gen {
                 });
                 if let Some(l) = l { if seen.insert(l.id.clone()) { nk += 1; out.push(l); } }
             }
+            // Into a type of others: what comes out of the iterator is ours, and they make one of it.
+            if fname == "collect" && c.path.contains(" as std::iter::Iterator>::collect::<") {
+                if let Some(t) = clean(&c.ret, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|t| !self.collects(t)) {
+                    let l = if self.vague(c, &n.generics) { None } else { collector(&t) };
+                    self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: l.as_ref().map(|l| l.id.clone()) });
+                    note(if l.is_some() { 'w' } else { 'g' }, l.as_ref().map_or("", |l| l.id.as_str()));
+                    if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
+                    continue;
+                }
+            }
             let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
             let at = if looped { Some((fname.to_string(), true)) } else { ident_at(src, c.line, c.col) }.filter(|x| x.0.rsplit("::").next() == Some(fname));
             // Our own types have a function for it, which can be interpreted.
@@ -892,6 +926,9 @@ impl Gen {
             // What has to do with a `T` may well work for the types that it stands for.
             // An iterator that is only passed on is one that we made, and we have to have the method.
             let ours_only = c.path.contains("Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::Iter", "std::str::"].iter().any(|s| behind(p).starts_with(s))) && !crate::lower::has_method("iter_method", fname) && !matches!(fname, "next" | "next_back" | "nth" | "as_str" | "by_ref" | "size_hint");
+            // For us a `&mut` is what it points to, so that would be swapped instead.
+            let refs = matches!(fname, "swap" | "replace" | "take") && c.path.contains("mem::") && c.params.first().map_or(false, |p| p.split_once("mut ").map_or(false, |p| p.1.starts_with('&') && p.1.split_once("mut ").map_or(false, |t| p.1[..p.1.len() - t.1.len()].split(' ').count() <= 3 && !t.1.starts_with('['))));
+            if refs { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             if ours_only { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             let soft = !(c.path.contains("ptr::NonNull") || c.path.contains("mem::MaybeUninit")) && (matches!(fname, "deref" | "as_ref" | "as_mut" | "borrow" | "by_ref") || ours(&two_plain(&c.path)) || two_plain(&c.path) == "Box::new" || c.path.split_once(" as ").map_or(false, |t| self.is_app(t.1)) || has || Self::own_way(c) || looped && c.params.iter().any(|p| p.contains("{closure@")) || M::of(fname) != M::Other && (self.vague(c, &n.generics) || c.path.contains("impl ") || c.params.iter().any(|p| p.contains("impl "))));
             // We would go over it with its `next`, and there is none for a type with a `T` in it.
@@ -1033,6 +1070,17 @@ impl Gen {
     /// The interpreter has its own version of what takes a closure here: iterator adaptors,
     /// and theirs have no name, or a thread.
     fn own_way(c: &Call) -> bool { let name = last_seg(&c.path); c.params.iter().any(|p| p.starts_with("{closure@")) && (name == "spawn" || c.path.contains(" as std::iter::Iterator>::") && M::of(name) != M::Other) }
+    /// The interpreter can make one of these out of an iterator.
+    fn collects(&self, t: &Type) -> bool {
+        let a = args(t);
+        match ty_name(t).as_str() {
+            _ if matches!(t, Type::Tuple(l) if l.elems.is_empty()) => true,
+            "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "String" | "PathBuf" => true,
+            "Option" | "Result" => a.first().map_or(false, |t| self.collects(t)),
+            "Box" | "Rc" | "Arc" | "Cow" => a.first().map_or(false, |t| matches!(t, Type::Slice(_)) || txt(t) == "str"),
+            _ => self.is_app(no_spaces(&txt(t)).trim_start_matches("::").trim_start_matches("crate::")),
+        }
+    }
     fn shim(&self, c: &Call, n: &Names, id: &str, method: bool) -> Option<Line> {
         let callee = no_lifetimes(&clean(&c.path, n, true)?);
         let bare = if callee.ends_with('>') { callee[..callee.len() - last_generics(&callee)].trim_end_matches(':') } else { &callee };
@@ -1331,12 +1379,16 @@ impl Gen {
                     } }
                     // `anyhow::Result<T>` is short for `Result<T, anyhow::Error>`, and most
                     // libraries do it like this. For others, rustc rejects the line.
-                    if q[0] == "Result" && args(t).len() == 1 {
+                    if q[0] == "Result" && args(t).len() < 2 {
                         let first = p.path.segments[0].ident.to_string();
                         let p_ = &self.0.p;
                         let from = p_.around(self.1).find_map(|m| p_.used(m, &first, q.len() > 1).cloned()).unwrap_or(if q.len() > 1 { first } else { String::new() });
                         let mut l: Vec<&str> = from.split("::").filter(|s| !s.is_empty()).chain(p.path.segments.iter().skip(1).map(|_| "Result").take(1)).collect();
                         if l.last() == Some(&"Result") { l.pop(); }
+                        // `use std::io::Result;`
+                        if matches!(l[..], ["std" | "core", "fmt"]) { *t = syn::parse_quote!(::std::result::Result<(), ::std::fmt::Error>); break; }
+                        if args(t).is_empty() { break; }
+                        if l[..] == ["std", "io"] { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, ::std::io::Error>); break; }
                         if l.first().map_or(false, |f: &&str| !matches!(*f, "std" | "core" | "crate" | "self" | "super") && !p_.mods.contains(*f)) {
                             if let Ok(e) = syn::parse_str::<syn::Path>(&format!("::{}::Error", l.join("::"))) { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, #e>); break; }
                         }
@@ -1685,14 +1737,29 @@ impl Gen {
     fn pointers(&self) -> Vec<(String, Line)> {
         struct B(Vec<Type>);
         impl<'a> syn::visit::Visit<'a> for B { fn visit_type(&mut self, t: &'a Type) { if let Type::BareFn(f) = t { if f.unsafety.is_none() && f.abi.is_none() { self.0.push(t.clone()); } } syn::visit::visit_type(self, t); } }
-        let mut all: BTreeMap<String, Type> = BTreeMap::new();
+        let (mut all, mut boxes): (BTreeMap<String, Type>, BTreeMap<String, Type>) = Default::default();
         let mut add = |module: &str, t: &Type| { let mut b = B(vec![]); syn::visit::Visit::visit_type(&mut b, &self.qualify(module, &self.unalias(module, t))); for t in b.0 { all.entry(fn_norm(&t)).or_insert(t); } };
         for t in self.p.types.iter().filter(|t| t.src.is_some() && self.p.mods.contains(&t.module) && !self.p.is_test(&t.module)) { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
         for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.module, &a.ty); } } add(&f.module, &Self::ret(&f.sig)); }
         // And whatever rustc saw being called that way.
         let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
-        for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { add("", &t); } }
-        if all.is_empty() { return vec![]; }
+        for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { if dyn_fn(&t).is_some() { boxes.entry(fixed(&t)).or_insert(t); } else { add("", &t); } } }
+        // What to do with the arguments, what to call it with, and how to tell that they are the right ones.
+        let args_of = |l: &[Type]| l.iter().enumerate().map(|(i, t)| { let (p, e) = arg(t, i + 1, "a.next()?", For::Call)?; Some((p, e, fits(t, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>()));
+        let mut out = vec![];
+        for (id, t) in &boxes {
+            let Some((tr, inputs, ret, bare)) = dyn_fn(t) else { continue };
+            let r = txt(&ret); if r.contains('&') && !matches!(r.as_str(), "& str" | "& 'static str") { continue; }
+            let Some((pre, e, fit)) = args_of(&inputs) else { continue };
+            let d = fixed(t);
+            // `Rc<dyn Fn()>` cannot be called itself, but what is in it can.
+            let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if self.src.values().any(|t| t.contains(&format!("{n}<dyn "))) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
+            for (i, x) in holds.iter().enumerate() {
+                let f = match tr.as_str() { "Fn" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &**p0 }};"), "FnMut" if x.starts_with("::std::rc") || x.starts_with("::std::sync") || x.starts_with("&'static dyn") || x.starts_with("&'static (") => continue, "FnMut" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &mut **p0 }};"), _ if bare => continue, _ => format!("let a0 = <{x} as rt::Of>::take(a.next()?)?;") };
+                out.push((String::new(), Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); {f} {pre} Some({}) }} }});", inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }));
+            }
+        }
+        if all.is_empty() { return out; }
         // Functions named somewhere without being called.
         struct U(Vec<Vec<String>>);
         impl<'a> syn::visit::Visit<'a> for U {
@@ -1701,11 +1768,10 @@ impl Gen {
         }
         let mut used = BTreeSet::new();
         for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { let mut u = U(vec![]); syn::visit::Visit::visit_block(&mut u, &f.body); for s in u.0 { if let Some(i) = self.p.resolve_fn(&f.scope, &s) { used.insert(i); } } }
-        let mut out = vec![];
         for (n, t) in &all {
             let Type::BareFn(b) = t else { continue };
             let ret = if let ReturnType::Type(_, t) = &b.output { (**t).clone() } else { syn::parse_quote!(()) };
-            if let Some((pre, e, fit)) = b.inputs.iter().enumerate().map(|(i, a)| { let (p, e) = arg(&a.ty, i + 1, "a.next()?", For::Call)?; Some((p, e, fits(&a.ty, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>())) {
+            if let Some((pre, e, fit)) = args_of(&b.inputs.iter().map(|a| a.ty.clone()).collect::<Vec<_>>()) {
                 let x = txt(t);
                 out.push((String::new(), Line { id: format!("call {n}"), code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); let a0 = <{x} as rt::Of>::fn_from(a.next()?, {n:?})?; {pre} Some({}) }} }});", b.inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }));
             }
@@ -1785,7 +1851,7 @@ impl Gen {
         let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().collect()));
         if to == "()" {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
-            let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))));
+            let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| match dyn_fn(&t) { Some(_) => self.ways.borrow().contains(&format!("call {}", fixed(&t))), None => !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))) });
             return (vague() || !known()).then(|| format!("a call of whatever a `{from}` is"));
         }
         if !to.contains("dyn ") { return if self.own_key(from).map_or(true, |k| self.p.fnames.get(&k).map_or(true, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) { Some(format!("a `{to}` out of {from}")) } else { None }; }

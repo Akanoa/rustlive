@@ -18,7 +18,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
  is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
- filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold is_none_or is_ok_and is_err_and
+ filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold inspect_err fill_with resize_with is_none_or is_ok_and is_err_and
  elapsed as_secs_f64 as_millis as_micros then then_some then_with is_eq is_lt is_gt is_le is_ge }
 
 pub enum Ctl { Break(u32, Option<V>), Continue(u32), Return(V), Panic(String), Unsupported(String), Exit(i32) }
@@ -61,7 +61,7 @@ pub struct In { /** Parts of lists that are being changed: which list, where, an
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
-fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), _ => new } }
+fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(n, T::Lit)) => V::Int(*n, *t), (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
 /// The function behind an operator.
@@ -333,10 +333,10 @@ impl In {
     fn store(&mut self, p: &Pl, v: V) -> R<()> {
         match p {
             Pl::Local(s) => { let i = self.base + *s as usize; self.stack[i] = as_was(&self.stack[i], v); }
-            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } let (d, i) = self.field_mut(b, f)?; let x = &mut d.f.borrow_mut()[i as usize]; *x = as_was(x, v); }
+            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
             Pl::Index(b, i) => {
-                let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.ev(i)?; let i = self.d(i);
-                match &b { V::A(a) => { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; a[i] = as_was(&a[i], v); } _ => return un("assigning through this index") }
+                let b = self.reach(b)?; let at = home(&b); let b = self.list_mut(b)?; let i = self.ev(i)?; let i = self.d(i);
+                match &b { V::A(a) => { let old = { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; let v = as_was(&a[i], v); std::mem::replace(&mut a[i], v) }; over(old, at); } _ => return un("assigning through this index") }
             }
             Pl::Deref(e) => { let t = self.reach(e)?; let t = self.target(t, Some(&v))?; self.write(&t, v)?; }
             Pl::Wild => {}
@@ -535,10 +535,9 @@ impl In {
             }
             N::Assign(Pl::Index(b, i), e) => {
                 let v = self.ev(e)?;
-                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(t) = a.v.borrow_mut().get_mut(*k as usize) { *t = v; return Ok(V::Unit); } }
-                let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
-                let V::A(a) = &b else { return un("assigning through this index") };
-                let mut a = a.v.borrow_mut(); let k = self.idx(&i, a.len())?; a[k] = v; Ok(V::Unit)
+                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(t) = a.v.borrow_mut().get_mut(*k as usize) { *t = as_was(t, v); return Ok(V::Unit); } }
+                let N::Assign(p, _) = n else { unreachable!() };
+                self.store(p, v)?; Ok(V::Unit)
             }
             N::OpAssign(op, Pl::Local(s), e) => {
                 let i = self.base + *s as usize;

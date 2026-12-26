@@ -115,6 +115,8 @@ pub struct Vt {
     /// And the crate that calls it so.
     pub me: Option<fn() -> &'static crate::rt::Me>,
     pub drop: unsafe fn(*mut ()),
+    /// Dropping one does something.
+    pub drops: bool,
     pub clone: Option<unsafe fn(*const ()) -> *mut ()>,
     pub display: Option<Show>,
     pub debug: Option<Show>,
@@ -140,7 +142,7 @@ impl Vt {
     fn known(&self) -> bool { self.me.map_or(true, |m| m().tid(self.key) != u32::MAX) }
 }
 /// Memory that belongs to us, freed when nothing points into it any more.
-struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, drop: unsafe fn(*mut ()) }
+struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, drop: unsafe fn(*mut ()) }
 impl Drop for Mem { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { (self.drop)(self.ptr.get()) } } } }
 /// A value in compiled code's memory. Reading a field gives another of these that
 /// points at the field, so nothing is copied and nothing needs to be cloneable.
@@ -156,6 +158,8 @@ pub struct Ext {
     /// The value this one is a part of, and itself.
     root: Weak<Ext>,
     me: Weak<Ext>,
+    /// Behind a `&mut` that is there: this is not a part of what we were looking into.
+    far: Cell<bool>,
     /// Behind a `&`: never written to.
     pub shared: bool,
     busy: Cell<bool>,
@@ -226,10 +230,38 @@ impl Outer { pub fn new() -> Outer { Outer(if aliased() { SOME.with(|s| s.set(fa
 impl Drop for Outer { fn drop(&mut self) { if !aliased() && self.0.is_empty() { return; } let mine = ALIASES.with(|l| std::mem::replace(&mut **l.borrow_mut(), std::mem::take(&mut self.0))); SOME.with(|s| s.set(ALIASES.with(|l| !l.borrow().is_empty()))); if std::thread::panicking() { std::mem::forget(mine); } } }
 /// Its memory is not what they have seen of it any more.
 fn over_for(x: &Ext) { ALIASES.with(|l| l.borrow().iter().for_each(|a| if a.owner.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if std::ptr::eq(&**o, x) || o.at(x.addr(), x.vt.id))) { a.close(); })); }
-impl Drop for Ext { fn drop(&mut self) { if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && Rc::strong_count(m) > 1)) && !std::thread::panicking() { self.flush(); } } }
+// ---- Whose is it? ----
+// An `Ext` stands for a value in its place as well as for a reference to one. Whoever takes one out
+// of a list, or puts something else there, has to know: the value is moved or dropped, and what a
+// reference points to is not.
+/// What the value that this is or that this is a part of is called: see `at_home`.
+pub fn home(v: &V) -> Option<*const Ext> { if let V::Ext(x) = v { Some(x.top()) } else { None } }
+/// It is a part of that, where it was from the start.
+fn at_home(v: &V, home: Option<*const Ext>) -> bool { matches!((v, home), (V::Ext(x), Some(h)) if !x.shared && !x.far.get() && x.root.as_ptr() == h && !x.ptr.get().is_null()) }
+/// Nobody else has it, or a part of it.
+fn lone(v: &V) -> bool {
+    match v {
+        V::A(a) => Rc::strong_count(a) == 1 && a.v.borrow().iter().all(lone), V::D(d) => Rc::strong_count(d) == 1 && d.f.borrow().iter().all(lone), V::M(m) => Rc::strong_count(m) == 1 && m.m.borrow().values().all(lone), V::S(s) => Rc::strong_count(s) == 1,
+        V::Ext(x) => x.shared || x.far.get() || Rc::strong_count(x) == 1 && x.parts.borrow().iter().all(lone_part) && x.seen.borrow().as_ref().map_or(true, lone),
+        _ => true,
+    }
+}
+/// The same for one that a list has.
+fn lone_part(x: &Rc<Ext>) -> bool { Rc::strong_count(x) == 1 && x.parts.borrow().iter().all(lone_part) && x.seen.borrow().as_ref().map_or(true, lone) }
+/// It was taken out of where it was: it gets a place of its own.
+pub fn out(v: V, home: Option<*const Ext>) -> V { if at_home(&v, home) { if let V::Ext(x) = &v { if x.vt.drops { if let Some(n) = x.ended() { return n; } } } } v }
+/// Something else takes its place, or nothing: it is dropped now, unless somebody has a part of it.
+pub fn over(v: V, home: Option<*const Ext>) { if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
+/// The same as `out`, for a place that is filled again at once.
+pub fn leave(v: V, home: Option<*const Ext>) -> V { if at_home(&v, home) { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } } v }
+/// What a `&mut` in a value points to.
+pub fn far(v: V) -> V { if let V::Ext(x) = &v { x.far.set(true); } v }
+/// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
+pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
+impl Drop for Ext { fn drop(&mut self) { if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } } } }
 impl Ext {
-    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, me: me.clone(), shared, busy: Cell::new(false), owner })) }
-    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
+    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
+    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), left: Cell::new(false), part: Cell::new(false), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
     pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
     pub fn owned(p: *mut (), vt: &'static Vt) -> V { Self::boxed(vt, p, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
@@ -287,6 +319,7 @@ impl Ext {
             return Got::Read(p);
         };
         m.own.set(false);
+        if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize)); }
         // Others still point into it: leave the memory where it is.
         if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
@@ -294,7 +327,8 @@ impl Ext {
     /// place waits for a new value.
     pub fn move_out(&self) -> Option<V> {
         if self.ptr.get().is_null() || self.shared { return None; }
-        self.sync();
+        self.flush()?;
+        if let Some(m) = &self.mem { m.left.set(true); }
         let p = self.ptr.get();
         let q = if self.vt.size == 0 { std::ptr::NonNull::<u64>::dangling().as_ptr() as *mut () } else { unsafe { let l = std::alloc::Layout::from_size_align_unchecked(self.vt.size, self.vt.align); let q = std::alloc::alloc(l) as *mut (); std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, self.vt.size); q } };
         MOVED.with(|m| m.borrow_mut().insert(p as usize));
@@ -303,6 +337,8 @@ impl Ext {
     /// Pointer to `X`, following `Deref` like the compiler would.
     #[inline(always)]
     pub fn find<X>(&self) -> Option<*mut X> { match self.find_as(id_of::<X>()) { Some(p) => Some(p as *mut X), None => None } }
+    /// It is one of those, or `Deref`s to one.
+    pub fn leads_to(&self, id: TypeId) -> bool { let mut vt = self.vt; if self.ptr.get().is_null() { return false; } while vt.id != id { let Some((_, next)) = &vt.deref else { return false }; vt = next(); } true }
     pub fn find_as(&self, id: TypeId) -> Option<*mut ()> {
         let (mut vt, mut n) = (self.vt, 0);
         if self.ptr.get().is_null() { return None; }
@@ -351,10 +387,41 @@ impl Ext {
         if !vacant_at(self.ptr.get() as usize, self.vt.size) { self.sync(); }
         let p = self.ptr.get();
         let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
+        let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.parts.borrow().iter().all(lone_part) && self.seen.borrow().as_ref().map_or(true, lone) { self.move_out().into_iter().collect() } else { vec![] };
         let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| unsafe { s(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
         self.refresh();
+        if ok { drop(old); } else { std::mem::forget(old); }
         ok
     }
+    /// What it is a part of, or itself.
+    fn top(&self) -> *const Ext { if self.root.ptr_eq(&Weak::new()) { self.me.as_ptr() } else { self.root.as_ptr() } }
+    /// What is in a value that is about to be overwritten, as far as nobody else has it.
+    fn shed(&self) -> Vec<V> {
+        if !self.vt.drops || !self.opens() || self.busy.get() || vacant_at(self.ptr.get() as usize, self.vt.size) { return vec![]; }
+        let Some(o) = self.open() else { return vec![] };
+        let (home, mut l) = (Some(self.top()), vec![]);
+        let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(x) = v { if x.vt.drops { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } } };
+        match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => a.v.borrow_mut().iter_mut().for_each(one), V::M(m) => m.m.borrow_mut().values_mut().for_each(one), _ => {} }
+        l.into_iter().filter_map(|x| x.ended()).collect()
+    }
+    /// All of a value that belongs to us.
+    pub fn whole(&self) -> bool { !self.shared && !self.ptr.get().is_null() && self.root.ptr_eq(&Weak::new()) && self.mem.as_ref().map_or(false, |m| m.own.get() && m.ptr.get() == self.ptr.get()) }
+    /// It was moved out of here, and now that is it again.
+    fn back(&self, now: &Ext) -> bool {
+        let (Some(m), Some(n)) = (&self.mem, &now.mem) else { return false };
+        if self.vt.id != now.vt.id || !self.ptr.get().is_null() || !self.root.ptr_eq(&Weak::new()) || m.own.get() || m.part.get() || !now.whole() || Rc::strong_count(n) > 1 { return false; }
+        m.ptr.set(n.ptr.get()); m.own.set(true); n.own.set(false); self.ptr.set(now.ptr.get()); self.refresh(); true
+    }
+    /// Drops what is left of a value that a part was moved out of.
+    fn rest(&self, home: Option<*const Ext>) {
+        let Some(o) = self.seen.borrow_mut().take() else { return };
+        let mut l = vec![];
+        let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(_) = v { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } };
+        if let V::D(d) = &o { d.f.borrow_mut().iter_mut().for_each(one) }
+        for x in l { if !x.vt.drops { continue; } if vacant_at(x.ptr.get() as usize, x.vt.size) { x.rest(home); } else { drop(x.ended()); } }
+    }
+    /// The value, out of its place for good.
+    fn ended(&self) -> Option<V> { self.flush()?; if self.ptr.get().is_null() || vacant_at(self.ptr.get() as usize, self.vt.size) { return None; } self.move_out() }
     /// Memory gets what the interpreter changed. `None` if that is not possible.
     pub fn flush(&self) -> Option<()> {
         if self.shared || self.busy.get() { return Some(()); }
@@ -435,6 +502,8 @@ pub fn graft(old: &V, new: V) {
             // A list that grew when it was written back is somewhere else now, and so is what is in
             // it. Whoever has one of its elements has to know.
             (V::Ext(a), V::Ext(b)) if a.vt.id == b.vt.id && !a.addr().is_null() && !a.root.ptr_eq(&Weak::new()) && a.root.ptr_eq(&b.root) => { a.ptr.set(b.ptr.get()); a.refresh(); o.clone() }
+            // It was lent to compiled code as a part of something, and is back.
+            (V::Ext(a), V::Ext(b)) if a.back(b) => o.clone(),
             (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) | (V::D(_), V::D(_)) => { graft(o, n); o.clone() }
             _ => n,
         }
@@ -573,7 +642,7 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some() => x.cmp(y).unwrap_or(Ordering::Less),
         // Equal or not is no order. What we can look into has one.
         (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && SORTS.with(|s| s.get()) && x.open().is_some() && y.open().is_some() => cmp_v(&x.open().unwrap(), &y.open().unwrap()),
-        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some() => { let o = x.cmp(y).unwrap_or(Ordering::Less); if o != Ordering::Equal && SORTS.with(|s| s.get()) && x.vt.debug.is_none() { ODD.with(|o| o.set((true, o.get().1, true))); } o }
+        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some() => { let o = x.cmp(y).unwrap_or(Ordering::Less); if o != Ordering::Equal { let no = SORTS.with(|s| s.get()) && x.vt.debug.is_none(); ODD.with(|o| { let was = o.get(); o.set((was.0 || no, was.1, true)) }); } o }
         (V::Ext(x), _) if x.opens() => x.open().map_or(Ordering::Less, |x| cmp_v(&x, b)),
         (_, V::Ext(y)) if y.opens() => y.open().map_or(Ordering::Less, |y| cmp_v(a, &y)),
         (V::Unit, V::Unit) => Ordering::Equal,

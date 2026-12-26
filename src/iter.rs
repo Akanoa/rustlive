@@ -154,6 +154,9 @@ impl In {
         let t = h.map(|h| self.wanted(h)).unwrap_or_default();
         Ok(match t.as_str() {
             "String" => { let mut s = String::new(); while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => s.push(c), x => match str_of(&x) { Some(t) => s.push_str(&t), None => return un("collect into String") } } } string(s) }
+            "Box" | "Rc" | "Arc" | "Cow" if h.and_then(|h| generic(h, 0)).map_or(false, |t| ty_name(t) == "str") => { let s: syn::Type = syn::parse_quote!(String); let V::S(s) = self.collect(i, Some(&s))? else { return un("collect") }; let s = sstr(&s.borrow()); s }
+            "PathBuf" => { let mut p = std::path::PathBuf::new(); while let Some(x) = self.next(&mut i)? { let x = self.d(x); match str_of(&x) { Some(s) => p.push(&*s), None => match &x { V::Ext(e) if e.is_a(crate::value::id_of::<std::path::PathBuf>()) => p.push(unsafe { &*e.find::<std::path::PathBuf>().unwrap() }), _ => return un("collect into PathBuf") } } } crate::rt::Of::own(p) }
+            "()" => { self.drain(&mut i)?; V::Unit }
             "HashMap" | "BTreeMap" => { let mut m = BTreeMap::new(); while let Some(V::D(d)) = self.next(&mut i)? { let d = d.f.borrow(); m.insert(K(d[0].clone()), d[1].clone()); } map(m, false) }
             "HashSet" | "BTreeSet" => { let mut m = BTreeMap::new(); while let Some(x) = self.next(&mut i)? { m.insert(K(self.d(x)), V::Unit); } map(m, true) }
             "Result" | "Option" => {
@@ -165,6 +168,7 @@ impl In {
             _ => {
                 // The app's own `FromIterator`.
                 if let Some(f) = self.p.resolve_ty("", &t).and_then(|x| self.p.method(&self.p.types[x as usize].key, "from_iter")) { return self.call(f, vec![it(i)]); }
+                if !matches!(t.as_str(), "" | "_" | "Vec" | "VecDeque" | "Box" | "Rc" | "Arc" | "Cow") && !self.p.aliases.contains_key(&t) { let g = self.host.clone(); if let Some(r) = g.call(self, &format!("collect::{}", crate::prog::norm(h.unwrap())), &mut vec![it(i)], None) { return r; } return un(format!("collect into {t}")); }
                 arr(self.drain(&mut i)?)
             }
         })

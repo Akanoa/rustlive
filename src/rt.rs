@@ -138,9 +138,9 @@ pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); i
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }
 /// So many of them?
 pub fn many(v: &V, n: usize) -> bool { list_of(v.clone()).map_or(false, |l| l.len() == n) }
-pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { a.v.borrow().first().map_or(true, f) } else { false } }
+pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { let x = a.v.borrow().first().cloned(); x.as_ref().map_or(true, f) } else { false } }
 pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v) else { return None }; if d.tid != TUPLE { return None; } let f = d.f.borrow().clone(); f.try_into().ok() }
-pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
+pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow().clone(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
 pub fn vals() -> Vec<V> { vec![] }
 pub fn pairs_v() -> Vec<(V, V)> { vec![] }
 pub fn map_v(l: Vec<(V, V)>, set: bool) -> V { map(l.into_iter().map(|(k, v)| (K(k), v)).collect(), set) }
@@ -194,7 +194,7 @@ pub(crate) fn copy_as(v: &V, plain: bool, id: TypeId) -> Option<Got> {
     match x.copy_as(id) { Got::No => None, g => Some(g) }
 }
 pub(crate) fn fits_as(v: &V, id: TypeId, plain: Option<fn(&V) -> bool>, mine: Option<(fn() -> &'static Me, &'static str)>, by_ref: bool) -> bool {
-    if let V::Ext(x) = v { if if by_ref { x.find_as(id).is_some() } else { x.is_a(id) } { return true; } if plain.is_none() { return false; } }
+    if let V::Ext(x) = v { if if by_ref { x.leads_to(id) } else { x.is_a(id) } { return true; } if plain.is_none() { return false; } }
     if let Some(ok) = plain { return ok(&look(v.clone())); }
     match mine { Some((me, key)) => is_type(me(), key, v), None => false }
 }
@@ -225,6 +225,7 @@ pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
 }
 /// `Ok`: it has to be written. `true` if somebody may still look into the old one.
 pub(crate) fn after(now: V, v: &V) -> Result<bool, Option<bool>> {
+    if crate::value::hollow(&now) { return Ok(true); }
     if let (V::Ext(a), V::Ext(b)) = (&now, v) { if a.at(b.addr(), b.vt.id) { return Err(b.flush().map(|_| false)); } }
     if same(&now, v) { Err(Some(false)) } else { Ok(inside(&now)) }
 }
@@ -256,7 +257,7 @@ pub trait Known: Sized {
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, clone: None, display: None, debug: None, eq: None, cmp: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.

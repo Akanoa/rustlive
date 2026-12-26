@@ -103,7 +103,7 @@ fn key<K>(k: &K) -> V { copy(k) }
 pub fn arg<X>(v: V, mutable: bool) -> Option<Arg<X>> { Shape::arg(v, mutable) }
 pub fn fits<X>(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) }
 fn whole(v: &V) -> bool {
-    match v { V::Ext(_) => false, V::A(a) => a.v.borrow().iter().all(whole), V::D(d) => d.f.borrow().iter().all(whole), V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
+    match v { V::Ext(x) => x.whole(), V::A(a) => a.v.borrow().iter().all(whole), V::D(d) => d.f.borrow().iter().all(whole), V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
 }
 /// An argument that has to stay for good.
 pub fn stay<X>(a: Arg<X>) -> *mut X { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }
@@ -168,7 +168,7 @@ other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x
     // The interpreter has what it points to.
     fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
     fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::No)) });
-other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| Shape::see(&**x, s), |v| at(v, true).map(|p| unsafe { &mut *p });
+other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| crate::value::far(Shape::see(&**x, s)), |v| at(v, true).map(|p| unsafe { &mut *p });
     fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
     fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::Seen)) });
 impl<'a, X> Shape for &'a [X] {

@@ -510,7 +510,7 @@ impl Prog {
             Item::Static(c) => { let fixed = !matches!(c.mutability, StaticMutability::None) || !never_changes(&c.ty); self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, fixed) }
             Item::Type(t) => self.alias(module, &t),
             Item::Use(u) => self.import(module, &u),
-            Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); self.mods.insert(n.clone()); for i in items { self.item(&n, i); } } }
+            Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; self.mods.insert(n.clone()); for i in items { self.item(&n, i); } } }
             _ => {}
         }
     }

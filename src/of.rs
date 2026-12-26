@@ -141,7 +141,7 @@ pub trait Of: Sized {
     /// The whole value was replaced, by another variant for instance.
     fn renew(p: &mut Self, v: &V, from: impl Fn(V) -> Option<Self>) -> Option<bool> { let gone = vacant(p); let n = from(v.clone())?; Of::set(p, n, gone, true); Some(true) }
     fn put_opt(p: &mut Option<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
-        if is_var(v, OPTION, 0).is_some() { return match p { None => Some(false), Some(x) => { let (gone, deep) = (vacant(x), inside(&see(x))); Of::set(p, None, gone, deep); Some(true) } }; }
+        if is_var(v, OPTION, 0).is_some() { return match p { None => Some(false), Some(x) => { let (gone, now) = (vacant(x), see(x)); let deep = crate::value::hollow(&now) || inside(&now); Of::set(p, None, gone, deep); Some(true) } }; }
         let x = is_var(v, OPTION, 1)?;
         match p { Some(p) => Of::put(p, &x, see, from), None => { *p = Some(from(x)?); Some(true) } }
     }
@@ -200,21 +200,32 @@ pub trait Of: Sized {
             });
         }
         let out = out.into_iter().map(|x| unsafe { x.assume_init() }).collect::<Vec<Self>>();
+        vacant_in(base, len * size);
         // Elements that were taken out may still be in use, so their memory stays.
         std::mem::forget(std::mem::replace(p, out));
         Some(true)
     }
     fn put_deque(p: &mut std::collections::VecDeque<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
-        let lost = vacant(p);
-        if let (false, V::A(a)) = (lost, &look(v.clone())) {
-            let new = a.v.borrow().clone();
-            if new.iter().any(gone) { return Some(false); }
-            if new.len() == p.len() && p.iter().zip(&new).all(|(x, v)| match (see(x), v) { (V::Ext(a), V::Ext(b)) => a.at(b.addr(), b.vt.id), (V::Ext(_), _) => false, _ => true }) {
-                let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c);
-            }
+        let V::A(a) = &look(v.clone()) else { return None };
+        let new = a.v.borrow().clone();
+        if new.iter().any(gone) { return Some(false); }
+        if vacant(p) { let n = new.into_iter().map(from).collect::<Option<Vec<Self>>>()?; Of::set(p, n.into(), true, false); return Some(true); }
+        if new.len() == p.len() && p.iter().zip(&new).all(|(x, v)| match (see(x), v) { (V::Ext(a), V::Ext(b)) => a.at(b.addr(), b.vt.id), (V::Ext(_), _) => false, _ => true }) {
+            let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c);
         }
-        let n = Of::vec_from(v.clone(), from)?;
-        Of::set(p, n.into(), lost, true);
+        if p.front().map_or(true, |x| !matches!(see(x), V::Ext(_))) { *p = new.into_iter().map(from).collect::<Option<_>>()?; return Some(true); }
+        // Like in a `Vec`, but it may be in two parts. What is behind a `Box` is found there.
+        let size = std::mem::size_of::<Self>();
+        let mut place: std::collections::HashMap<usize, *const Self> = p.iter().filter_map(|x| if let V::Ext(e) = see(x) { Some((e.addr() as usize, x as *const Self)) } else { None }).collect();
+        let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(new.len());
+        for v in &new {
+            out.push(match if let V::Ext(e) = v { if size > 0 { place.remove(&(e.addr() as usize)) } else { None } } else { None } {
+                Some(x) => { if let V::Ext(e) = v { e.flush()?; } std::mem::MaybeUninit::new(unsafe { std::ptr::read(x) }) }
+                None => std::mem::MaybeUninit::new(from(v.clone())?),
+            });
+        }
+        for x in place.into_values() { vacant_in(x as usize, size); }
+        std::mem::forget(std::mem::replace(p, out.into_iter().map(|x| unsafe { x.assume_init() }).collect()));
         Some(true)
     }
     /// Maps and sets are looked at through a copy of their keys.

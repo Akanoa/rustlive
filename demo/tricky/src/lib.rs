@@ -9,9 +9,11 @@ mod lent;
 mod names;
 mod numbers;
 mod own_way;
+mod owned;
 mod same;
 mod shapes;
 mod slices;
+mod small;
 mod state;
 mod text;
 
