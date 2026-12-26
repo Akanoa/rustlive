@@ -82,7 +82,7 @@ macro_rules! map { ([$($g:tt)*] $t:ty, $k:ty, $x:ty) => {
     }
 } }
 macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
-    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } map_v(m, true) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, |_| Some(())).map(|l| l.into_iter().map(|x| x.0).collect())));
+    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } map_v(m, true) }, |v| Of::or_whole(v, |v| Of::singles(v, from).map(|l| l.into_iter().collect())));
     impl<$($g)*> Look for $t {
         fn open(x: &Self) -> V { let mut m = pairs_v(); for k in x.iter() { m.push((key(k), V::Unit)); } map_v(m, true) }
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }

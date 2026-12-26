@@ -230,9 +230,9 @@ impl Ext {
     /// `mem::take` and friends: the value gets a place of its own, and the old
     /// place waits for a new value.
     pub fn move_out(&self) -> Option<V> {
-        let p = self.ptr.get();
-        if p.is_null() || self.shared { return None; }
+        if self.ptr.get().is_null() || self.shared { return None; }
         self.sync();
+        let p = self.ptr.get();
         let q = if self.vt.size == 0 { std::ptr::NonNull::<u64>::dangling().as_ptr() as *mut () } else { unsafe { let l = std::alloc::Layout::from_size_align_unchecked(self.vt.size, self.vt.align); let q = std::alloc::alloc(l) as *mut (); std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, self.vt.size); q } };
         MOVED.with(|m| m.borrow_mut().insert(p as usize));
         Some(Self::boxed(self.vt, q, self.owner.clone()))
@@ -241,21 +241,22 @@ impl Ext {
     #[inline(always)]
     pub fn find<X>(&self) -> Option<*mut X> { match self.find_as(id_of::<X>()) { Some(p) => Some(p as *mut X), None => None } }
     pub fn find_as(&self, id: TypeId) -> Option<*mut ()> {
+        let (mut vt, mut n) = (self.vt, 0);
+        if self.ptr.get().is_null() { return None; }
+        while vt.id != id { vt = (vt.deref.as_ref()?.1)(); n += 1; }
+        // Only now: it may be somewhere else afterwards.
+        self.sync();
         let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
-        if p.is_null() { return None; }
-        loop {
-            if vt.id == id { self.sync(); return Some(p as *mut ()); }
-            let (f, next) = vt.deref.as_ref()?;
-            p = unsafe { f(p) }; vt = next();
-        }
+        for _ in 0..n { let (f, next) = vt.deref.as_ref()?; p = unsafe { f(p) }; vt = next(); }
+        Some(p as *mut ())
     }
     /// `*name` where a `Token` is needed and `Name` derefs to one. Only copies come out of a `Deref`.
     #[inline(always)]
     pub fn copy_out<X>(&self) -> Option<X> { unsafe { self.copy_as(id_of::<X>()).get() } }
     pub fn copy_as(&self, id: TypeId) -> Got {
-        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
-        if p.is_null() { return Got::No; }
+        if self.ptr.get().is_null() { return Got::No; }
         self.sync();
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         while let Some((f, next)) = &vt.deref { p = unsafe { f(p) }; vt = next(); if vt.id == id { return if vt.copy { Got::Read(p) } else { Got::No }; } }
         Got::No
     }
@@ -327,16 +328,16 @@ impl Ext {
         Some(Self::boxed(self.vt, unsafe { c(self.ptr.get()) }, self.owner.clone()))
     }
     pub fn show(&self, debug: bool, out: &mut String) -> bool {
-        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
-        if p.is_null() { return false; }
+        if self.ptr.get().is_null() { return false; }
         self.sync();
+        let (mut p, mut vt) = (self.ptr.get() as *const (), self.vt);
         loop {
             if let Some(f) = if debug { vt.debug } else { vt.display } { unsafe { f(p, out) }; return true; }
             let Some((f, next)) = &vt.deref else { return false };
             p = unsafe { f(p) }; vt = next();
         }
     }
-    pub fn source(&self) -> Option<V> { let p = self.ptr.get(); if p.is_null() { return None; } self.sync(); self.vt.source.map(|f| unsafe { f(p) }) }
+    pub fn source(&self) -> Option<V> { if self.ptr.get().is_null() { return None; } self.sync(); let p = self.ptr.get(); self.vt.source.map(|f| unsafe { f(p) }) }
     pub fn cmp(&self, o: &Ext) -> Option<Ordering> {
         if self.vt.id != o.vt.id || self.ptr.get().is_null() || o.ptr.get().is_null() { return None; }
         self.sync(); o.sync();
@@ -357,6 +358,9 @@ pub fn graft(old: &V, new: V) {
     fn keep(o: &V, n: V) -> V {
         match (o, &n) {
             (V::Ext(a), V::Ext(b)) if a.at(b.addr(), b.vt.id) => { a.refresh(); o.clone() }
+            // A list that grew when it was written back is somewhere else now, and so is what is in
+            // it. Whoever has one of its elements has to know.
+            (V::Ext(a), V::Ext(b)) if a.vt.id == b.vt.id && !a.addr().is_null() && !a.root.ptr_eq(&Weak::new()) && a.root.ptr_eq(&b.root) => { a.ptr.set(b.ptr.get()); a.refresh(); o.clone() }
             (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) | (V::D(_), V::D(_)) => { graft(o, n); o.clone() }
             _ => n,
         }

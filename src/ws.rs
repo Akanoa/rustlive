@@ -269,7 +269,7 @@ impl Ws {
         io(std::fs::create_dir_all(&dir), &dir)?;
         // Those of versions before this one.
         let mut old = false;
-        for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, |n| n.starts_with("rustc-") && !n.starts_with("rustc-dump.") && !n.contains(&id)) { let _ = std::fs::remove_file(e.path()); old = true; } }
+        for e in std::fs::read_dir(&self.out).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, |n| n.starts_with("rustc-") && !n.starts_with("rustc-dump") && !n.contains(&id)) { let _ = std::fs::remove_file(e.path()); old = true; } }
         // Nothing they built is of any use, and cargo never cleans up.
         if old { let _ = std::fs::remove_dir_all(&dir); io(std::fs::create_dir_all(&dir), &dir)?; let d = self.out.join("target/debug"); let _ = std::fs::remove_dir_all(d.join("incremental")); for m in &self.mine { let _ = std::fs::remove_dir_all(d.join("build").join(m)); } for e in std::fs::read_dir(d.join("deps")).into_iter().flatten().flatten() { if e.file_name().to_str().map_or(false, |n| self.is_mine(n)) { let _ = std::fs::remove_file(e.path()); } } }
         let mut job = self.job(if check { "check" } else { "keep" }, dir);

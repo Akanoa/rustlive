@@ -98,7 +98,16 @@ impl In {
         let f = &self.p.fns[id as usize];
         // What `T` is, only its compiled version knows. If the function was edited, that one
         // comes back to us, with the wrappers for this `T`.
-        if self.live && !std::mem::take(&mut self.direct) && crate::prog::is_generic(f) {
+        let direct = std::mem::take(&mut self.direct);
+        // Where its `static` is, only the function itself can say. It comes back to us as well.
+        if self.live && !direct && f.scope != f.module && f.native.get().is_some() && self.p.globals.iter().any(|g| g.fixed && g.module == f.scope) {
+            let n = f.native.get().unwrap();
+            let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();
+            let key = f.key.clone();
+            self.host.note(&key);
+            return match n(a) { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
+        }
+        if self.live && !direct && crate::prog::is_generic(f) {
             let a: Vec<V> = self.stack[nb..].iter().map(|v| self.strip(v.clone())).collect();
             let h = self.host.clone();
             if let Some(r) = h.instance(&f.key, &a) { self.stack.truncate(nb); return r; }

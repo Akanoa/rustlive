@@ -60,7 +60,11 @@ impl Conv for String {
     const TEXT: bool = true;
     fn to_v(self) -> V { string(self) }
     fn ref_v(&self) -> V { string(self.as_str()) }
-    fn from_v(v: V) -> Option<String> { str_arg(&v).map(|s| s.to_string()) }
+    fn from_v(v: V) -> Option<String> {
+        // `.collect()` of characters or parts, and it was not clear into what.
+        if let V::A(a) = &v { return a.v.borrow().iter().map(|x| match look(x.clone()) { V::Char(c) => Some(c.to_string()), x => str_of(&x).map(|s| s.to_string()) }).collect(); }
+        str_arg(&v).map(|s| s.to_string())
+    }
     fn ok(v: &V) -> bool { str_ok(v) }
 }
 /// Stands in for a type that has no name (a query row, a closure's type, a type
@@ -100,7 +104,11 @@ pub(crate) fn is_var(v: &V, t: u32, var: u32) -> Option<V> { if let V::D(d) = &l
 pub fn opt_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { is_var(v, OPTION, 0).is_some() || is_var(v, OPTION, 1).map_or(false, |x| f(&x)) }
 pub fn res_ok(v: &V, f: impl Fn(&V) -> bool, g: impl Fn(&V) -> bool) -> bool { match is_var(v, RESULT, 0) { Some(x) => f(&x), None => is_var(v, RESULT, 1).map_or(false, |x| g(&x)) } }
 pub(crate) fn list_of(v: V) -> Option<Vec<V>> { let V::A(a) = &look(v) else { return None }; let a = a.v.borrow().clone(); Some(a) }
-pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> { let V::M(m) = &look(v.clone()) else { return None }; let l = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); Some(l) }
+pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> {
+    let v = look(v.clone());
+    // `.collect()`, and it was not clear into what: a list of pairs.
+    if let V::A(a) = &v { return a.v.borrow().iter().map(|x| if let V::D(d) = look(x.clone()) { let f = d.f.borrow(); if d.tid == TUPLE && f.len() == 2 { Some((f[0].clone(), f[1].clone())) } else { None } } else { None }).collect(); }
+    let V::M(m) = &v else { return None }; let l = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); Some(l) }
 /// What an iterator from compiled code gives.
 pub fn items(l: Vec<V>) -> V { it(It::Own(l.into())) }
 pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }

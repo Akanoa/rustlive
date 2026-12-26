@@ -52,10 +52,12 @@ pub trait Of: Sized {
     fn slice_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<&'static [Self]> where Self: 'static {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
-        if let Some(r) = <Self as Of>::row(&v) { return Some(r); }
+        // All of them are in the same piece of memory, which has to stay.
+        if let Some(r) = <Self as Of>::row(&v) { if let V::A(a) = &v { if let Some(V::Ext(e)) = a.v.borrow().first() { e.keep(); } } return Some(r); }
         Of::vec_from(v, from).map(|x| &*x.leak())
     }
     fn pairs<B>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(Self, B)>> { let l = map_of(&v)?; let mut out = Vec::with_capacity(l.len()); for (k, v) in l { match (f(k), g(v)) { (Some(k), Some(v)) => out.push((k, v)), _ => return None } } Some(out) }
+    fn singles(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { if let V::A(a) = &look(v.clone()) { let l = a.v.borrow().clone(); return Of::all(l, f); } Of::all(map_of(&v)?.into_iter().map(|x| x.0).collect(), f) }
     fn path_from(v: V) -> Option<Self> where Self: From<String> { if let V::Ext(_) = &v { return Of::whole(&v).or_else(|| miss::<Self, Self>(&v)); } str_of(&v).map(|s| Self::from(s.to_string())) }
     /// `&Path` and `&OsStr`: the interpreter may still have it as text.
     fn path_arg(v: V) -> Option<Arg<Self>> where Self: From<String> {

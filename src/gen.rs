@@ -447,7 +447,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::str_arg(&v).map(|s| ::std::borrow::Cow::Owned(s.to_string())))"),
         ("VecDeque", [x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
-        ("HashSet" | "BTreeSet", [k]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |_| Some(())).map(|l| l.into_iter().map(|x| x.0).collect()))", from_v(k, "v")?),
+        ("HashSet" | "BTreeSet", [k]) => format!("rt::Of::or_whole({v}, |v| rt::Of::singles(v, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?),
         ("Box", [x]) if boxed(t) => format!("{}.map(Box::new)", from_v(x, v)?),
         ("Range" | "RangeInclusive", [x]) => format!("rt::Of::or_whole({v}, |v| {{ let V::Range(r) = v else {{ return None }}; let (a, b) = ({}?, {}?); if r.2 != {inc} {{ return None; }} Some(a{dots}b) }})", from_v(x, "r.0.clone()")?, from_v(x, "r.1.clone()")?, inc = ty_name(t) == "RangeInclusive", dots = if ty_name(t) == "Range" { ".." } else { "..=" }),
         // Errors made by an interpreted `anyhow!` start out as plain text.

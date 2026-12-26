@@ -18,6 +18,9 @@ $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
 export LIVE_SKIP=state::Shelf::put,generic::sinks; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
 # What it prints, alone: tests that run at the same time write into the middle of each other's lines.
 for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done
+# Without a change, nothing is compiled again.
+$R hybrid tricky build > /dev/null 2>&1; touch $T/then; sleep 1; $R hybrid tricky build > /dev/null 2>&1
+[ -z "$(find tricky/target/rustlive/target/debug/deps -name '*tricky*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"
 # These have to be refused, with a message: never a wrong result without one.
 all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
 [ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 3 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }

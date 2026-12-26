@@ -85,9 +85,42 @@ fn shelf() -> String {
     let last = s.last.as_ref().unwrap();
     format!("{} {} {:?} {} {}{} {}", s.books.len(), s.books[1].title, s.books[0].pages, s.by["b"].pages[0], last.title, last.pages[0], s.books[2].mark.get())
 }
+/// A list that gets another place in memory when it grows, and elements that are in use meanwhile.
+#[derive(Clone, Debug, PartialEq)] pub struct Entry { pub name: String, pub path: std::path::PathBuf }
+pub struct Log { pub entries: Vec<Entry>, pub inner: Vec<Vec<Entry>> }
+fn entry(i: usize) -> Entry { Entry { name: format!("entry number {i}"), path: format!("/a/long/path/{i}").into() } }
+impl Log {
+    pub fn grow(&mut self, n: usize) -> Vec<String> {
+        let mut out = vec![];
+        for i in 0..n {
+            self.entries.push(entry(i + 1)); self.inner[0].push(entry(i));
+            let first = self.entries[0].clone();
+            let deep = self.inner.first().and_then(|l| l.first()).cloned().unwrap();
+            let seen = self.entries.iter().cloned().filter(|e| e.path.ends_with("0")).count();
+            if i % 8 == 0 { let old = self.entries.remove(0); let same = self.entries[0].clone(); self.entries.insert(0, old); out.push(same.name); }
+            out.push(format!("{} {} {} {seen}", first.name, first.path.display(), deep.path.display()));
+        }
+        out
+    }
+}
+/// `collect` gets the type from whoever asked for the closure. And a `static` of its own.
+pub fn table() -> &'static HashMap<&'static str, u32> {
+    static TABLE: std::sync::OnceLock<HashMap<&str, u32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| { [("one", 1), ("two", 2), ("one", 3)].iter().map(|(k, v)| (*k, *v)).collect() })
+}
+pub fn asked() -> u32 { table()["one"] * 10 + table()["two"] }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn t_grow() {
+        let mut l = Log { entries: vec![entry(0)], inner: vec![vec![entry(0)]] };
+        let got = l.grow(40);
+        let mut want = vec![];
+        for i in 0..40 { if i % 8 == 0 { want.push("entry number 1".to_string()); } want.push("entry number 0 /a/long/path/0 /a/long/path/0 1".to_string()); }
+        assert_eq!(got, want);
+        assert_eq!(l.entries, (0..41).map(entry).collect::<Vec<_>>());
+    }
+    #[test] fn t_asked() { assert_eq!(asked(), 32); }
     #[test]
     fn a_parser_that_changes_itself() {
         let text = String::from("a b a c");
