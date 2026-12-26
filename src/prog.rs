@@ -309,7 +309,9 @@ pub fn derives(attrs: &[Attribute], what: &str) -> bool {
 pub const EQ: u8 = 1; pub const ORD: u8 = 2; pub const DEBUG: u8 = 4; pub const CLONE: u8 = 8; pub const DROP: u8 = 16;
 /// It has no order, or one that we do not see.
 pub const NO_ORD: u8 = 32;
-fn derived(a: &[Attribute]) -> u8 { [("PartialEq", EQ), ("PartialOrd", ORD), ("Debug", DEBUG), ("Clone", CLONE)].iter().filter(|x| derives(a, x.0)).map(|x| x.1).sum() }
+/// `#[derive(Ord)]`, whatever its `partial_cmp` is.
+pub const FULL_ORD: u8 = 64;
+fn derived(a: &[Attribute]) -> u8 { [("PartialEq", EQ), ("PartialOrd", ORD), ("Debug", DEBUG), ("Clone", CLONE), ("Ord", FULL_ORD)].iter().filter(|x| derives(a, x.0)).map(|x| x.1).sum() }
 fn has_attr(attrs: &[Attribute], what: &str) -> bool { attrs.iter().any(|a| a.path().is_ident(what)) }
 
 fn imports(t: &UseTree, at: String, out: &mut HashMap<String, String>) {

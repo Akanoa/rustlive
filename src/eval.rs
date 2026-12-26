@@ -18,7 +18,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
  is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
- filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold inspect_err fill_with resize_with is_none_or is_ok_and is_err_and
+ filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold inspect_err fill_with resize_with next_back nth_back is_none_or is_ok_and is_err_and
  elapsed as_secs_f64 as_millis as_micros then then_some then_with is_eq is_lt is_gt is_le is_ge }
 
 pub enum Ctl { Break(u32, Option<V>), Continue(u32), Return(V), Panic(String), Unsupported(String), Exit(i32) }
@@ -872,12 +872,15 @@ impl In {
             _ => Ok(()),
         }
     }
-    pub fn cmp(&mut self, a: &V, b: &V) -> R<Ordering> {
+    pub fn cmp(&mut self, a: &V, b: &V) -> R<Ordering> { self.cmp_as(a, b, false) }
+    /// `full`: what `cmp` says, for a type that has none that we can see. Its `partial_cmp` may
+    /// well ask for that.
+    pub fn cmp_as(&mut self, a: &V, b: &V, full: bool) -> R<Ordering> {
         self.comparable(a, b)?;
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some()) { (a, b) } else { (&oa, &ob) };
         if let (V::D(d), V::D(_)) = (a, b) {
-            if d.tid > ERROR { let tb = self.type_name(b); for m in ["cmp", "partial_cmp"] { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
+            if d.tid > ERROR { let tb = self.type_name(b); let has = self.p.types[d.tid as usize].derived; if full && has & crate::prog::FULL_ORD != 0 && has & crate::prog::ORD == 0 { let (V::D(x), V::D(y)) = (a, b) else { unreachable!() }; if x.tid == y.tid { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); return self.cmp_all(&x, &y); } } for m in ["cmp", "partial_cmp"] { if full && m == "partial_cmp" { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
         }
         if let Some(o) = ordered(a, b) { return Ok(o); }
         match (a, b) {

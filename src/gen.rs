@@ -349,6 +349,23 @@ fn goes_over(ret: &Type) -> Option<Type> { if let Type::ImplTrait(i) = ret { ite
 /// `Trait` in `dyn Trait + Send`.
 fn dyn_name(t: &Type) -> String { match t { Type::Paren(p) => dyn_name(&p.elem), Type::Group(p) => dyn_name(&p.elem), Type::TraitObject(o) => o.bounds.iter().find_map(|b| if let syn::TypeParamBound::Trait(t) = b { Some(t.path.segments.last().unwrap().ident.to_string()) } else { None }).unwrap_or_default(), _ => String::new() } }
 fn dynamic(t: &Type) -> bool { match t { Type::Paren(p) => dynamic(&p.elem), Type::Group(p) => dynamic(&p.elem), t => matches!(t, Type::TraitObject(_)) } }
+/// What to do with the arguments of a call, what to call it with, and how to tell that they are the right ones.
+fn args_of(l: &[Type]) -> Option<(String, String, String)> { l.iter().enumerate().map(|(i, t)| { let (p, e) = arg(t, i + 1, "a.next()?", For::Call)?; Some((p, e, fits(t, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>())) }
+/// Calls whatever is in a `Box<dyn Fn(A) -> B>`, or in another place for a `dyn Fn(A) -> B`.
+fn boxed_calls(t: &Type, shared: &[&str]) -> Vec<Line> {
+    let mut out = vec![]; let id = &fixed(t);
+    let Some((tr, inputs, ret, bare)) = dyn_fn(t) else { return out };
+    let r = txt(&ret); if r.contains('&') && !matches!(r.as_str(), "& str" | "& 'static str") { return out; }
+    let Some((pre, e, fit)) = args_of(&inputs) else { return out };
+    let d = fixed(t);
+    // `Rc<dyn Fn()>` cannot be called itself, but what is in it can.
+    let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if shared.contains(&n) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
+    for (i, x) in holds.iter().enumerate() {
+        let f = match tr.as_str() { "Fn" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &**p0 }};"), "FnMut" if x.starts_with("::std::rc") || x.starts_with("::std::sync") || x.starts_with("&'static dyn") || x.starts_with("&'static (") => continue, "FnMut" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &mut **p0 }};"), _ if bare => continue, _ => format!("let a0 = <{x} as rt::Of>::take(a.next()?)?;") };
+        out.push(Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); {f} {pre} Some({}) }} }});", inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None });
+    }
+    out
+}
 fn no_spaces(s: &str) -> String { s.replace(' ', "") }
 /// Makes a `BinaryHeap<T>` or a `Map<String, Value>` out of what an iterator gives: a `T`, or a pair.
 fn collector(t: &Type) -> Option<Line> {
@@ -938,6 +955,13 @@ impl Gen {
                 Some(l) => { if !soft { place(Some(&l.id)); } self.notes.borrow_mut()[at_] = Note { kind: 'w', id: l.id.clone(), soft, local: lid.clone() }; if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
                 None => if !soft { place(None); } else if lid.is_some() { self.notes.borrow_mut()[at_] = Note { kind: '?', id: String::new(), soft, local: lid.clone() }; }
             }
+        }
+        for (from, _, file, at) in self.coerced.iter().filter(|c| c.1 == "()" && c.0.contains("dyn ")) {
+            let generics = self.generics(file, *at); if generics.is_empty() || !from.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| generics.contains(w)) { continue; }
+            let whole = self.file(file); let Some(f) = self.p.fns.iter().filter(|f| *f.file == whole && extent(f).0 <= *at && *at <= extent(f).1).last() else { continue };
+            let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
+            let Some(t) = self.boxed_at(f, from) else { continue };
+            for l in boxed_calls(&t, &self.shares()) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } }
         }
         // `bail!("text")` makes the real thing as well: with a chain, and with its own way to be printed.
         let mut errs = self.errs.clone();
@@ -1732,6 +1756,15 @@ impl Gen {
         let x = txt(t);
         x.contains(['\'', '&']) || x.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| self.p.resolve_ty(&f.module, w).map_or(false, |i| match &self.p.types[i as usize].src { Some(Item::Struct(s)) => !s.generics.params.is_empty(), Some(Item::Enum(e)) => !e.generics.params.is_empty(), _ => false }))
     }
+    /// Which of these a function is kept in somewhere.
+    fn shares(&self) -> Vec<&'static str> { ["Rc", "Arc"].into_iter().filter(|n| self.src.values().any(|t| t.contains(&format!("{n}<dyn ")))).collect() }
+    /// A boxed function that has to do with a `T` of this function, as its wrappers call it.
+    fn boxed_at(&self, f: &FnE, from: &str) -> Option<Type> {
+        let generics: HashSet<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
+        if f.sig.asyncness.is_some() || f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
+        let n = Names { top: self.top.clone(), generics, alias: &self.alias };
+        clean(from, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|t| dyn_fn(t).is_some())
+    }
     /// Function pointers: calling the ones that compiled code has, and making them
     /// from our functions wherever one is used as a value.
     fn pointers(&self) -> Vec<(String, Line)> {
@@ -1744,21 +1777,7 @@ impl Gen {
         // And whatever rustc saw being called that way.
         let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
         for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { if dyn_fn(&t).is_some() { boxes.entry(fixed(&t)).or_insert(t); } else { add("", &t); } } }
-        // What to do with the arguments, what to call it with, and how to tell that they are the right ones.
-        let args_of = |l: &[Type]| l.iter().enumerate().map(|(i, t)| { let (p, e) = arg(t, i + 1, "a.next()?", For::Call)?; Some((p, e, fits(t, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>()));
-        let mut out = vec![];
-        for (id, t) in &boxes {
-            let Some((tr, inputs, ret, bare)) = dyn_fn(t) else { continue };
-            let r = txt(&ret); if r.contains('&') && !matches!(r.as_str(), "& str" | "& 'static str") { continue; }
-            let Some((pre, e, fit)) = args_of(&inputs) else { continue };
-            let d = fixed(t);
-            // `Rc<dyn Fn()>` cannot be called itself, but what is in it can.
-            let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if self.src.values().any(|t| t.contains(&format!("{n}<dyn "))) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
-            for (i, x) in holds.iter().enumerate() {
-                let f = match tr.as_str() { "Fn" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &**p0 }};"), "FnMut" if x.starts_with("::std::rc") || x.starts_with("::std::sync") || x.starts_with("&'static dyn") || x.starts_with("&'static (") => continue, "FnMut" => format!("let p0 = <{x} as rt::Of>::ptr_to(&a.next()?)?; let a0 = unsafe {{ &mut **p0 }};"), _ if bare => continue, _ => format!("let a0 = <{x} as rt::Of>::take(a.next()?)?;") };
-                out.push((String::new(), Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); {f} {pre} Some({}) }} }});", inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }));
-            }
-        }
+        let mut out: Vec<(String, Line)> = boxes.values().flat_map(|t| boxed_calls(t, &self.shares())).map(|l| (String::new(), l)).collect();
         if all.is_empty() { return out; }
         // Functions named somewhere without being called.
         struct U(Vec<Vec<String>>);
@@ -1845,14 +1864,15 @@ impl Gen {
     /// What rustc knows about every place in the functions of the app, for `sure`: what is
     /// called there, who runs that, and the types. And of which type the variables are.
     /// Whatever is turned into a `dyn Trait` here cannot be once the interpreter has made it.
-    fn no_way(&self, f: &FnE, from: &str, to: &str) -> Option<String> {
+    fn no_way(&self, f: &FnE, from: &str, to: &str, bad: &HashSet<String>) -> Option<String> {
         if to == "*" { return Some(format!("use of a `{from}`")); }
         if to == "128" { return Some("calculations with 128 bits".into()); }
         let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().collect()));
         if to == "()" {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| match dyn_fn(&t) { Some(_) => self.ways.borrow().contains(&format!("call {}", fixed(&t))), None => !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))) });
-            return (vague() || !known()).then(|| format!("a call of whatever a `{from}` is"));
+            let named = || { let _open = Open::new(crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).map(|g| ours(&g)).collect()); from.contains("dyn ") && self.has_locals(f, bad) && self.boxed_at(f, from).map_or(false, |t| { let id = format!("call {}", fixed(&t)); self.locals.borrow()[&f.key].iter().any(|l| l.id == id) && !bad.contains(&format!("local {} {id}", f.key)) }) };
+            return (if vague() { !named() } else { !known() }).then(|| format!("a call of whatever a `{from}` is"));
         }
         if !to.contains("dyn ") { return if self.own_key(from).map_or(true, |k| self.p.fnames.get(&k).map_or(true, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) { Some(format!("a `{to}` out of {from}")) } else { None }; }
         let b = to.split_once("dyn ")?.1; let b = b.strip_prefix("for<").and_then(|r| r.split_once("> ")).map_or(b, |r| r.1);
@@ -1902,7 +1922,7 @@ impl Gen {
         for (from, to, file, line) in &self.coerced {
             if !file.starts_with("src/") { continue; }
             let path = self.file(file); let Some(f) = self.p.fns.iter().filter(|f| *f.file == *path && extent(f).0 <= *line && *line <= extent(f).1).max_by_key(|f| extent(f).0) else { continue };
-            if let Some(w) = self.no_way(f, from, to) { put(file, *line, format!("d\t{}", one(&w))); }
+            if let Some(w) = self.no_way(f, from, to, bad) { put(file, *line, format!("d\t{}", one(&w))); }
         }
         for v in &self.vars { put(&v.file, (v.line, v.col), format!("v\t{}\t{}\t{}\t{}", v.line, v.col, v.name, one(&v.ty))); }
         let mut s = String::new();

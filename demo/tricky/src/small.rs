@@ -55,3 +55,22 @@ pub fn c1(f: &mut Box<dyn FnMut(i32) -> i32 + '_>) -> i32 { f(3) } pub fn c2(f: 
 #[test] fn fns() { let mut n = 0; assert_eq!(c1(&mut (Box::new(|x| { n += x; n }) as Box<dyn FnMut(i32) -> i32>)), 3); assert_eq!(c2(&(Rc::new(|a: &str, b: &[i32]| a.len() + b.len()) as Rc<dyn Fn(&str, &[i32]) -> usize>)), 5); assert_eq!((c3(&|s| s.len()), c4(Box::new(|s| s.len())), c5(&mut |v| v.push(1))), (3, 3, 3)); let c = Rc::new(std::cell::Cell::new(0u8)); let d = c.clone(); c6(&(Rc::new(move |x| d.set(d.get() + x)) as Rc<dyn Fn(u8)>)); assert_eq!(c.get(), 7); }
 #[test] fn again_and_again() { assert_eq!((n1(), n2(), n3(), n4()), (1, 2, 31, (false, 2))); let (k, n) = (Rank::King, Rank::Number(9)); assert_eq!((r1(k, n), r2(Some(k), Some(n)), r3(Some(k), Some(n)), r4(Some(5), Some(3))), ("Some(Greater)".into(), "Some(Greater)".into(), "Some(Greater)".into(), "Greater".into())); }
 }
+#[derive(Debug, PartialEq)] pub struct Tr<T> { v: T, l: Vec<Box<Tr<T>>> }
+impl<T: Ord + std::fmt::Debug> Tr<T> {
+    pub fn to(&mut self, from: &T) -> Option<Vec<usize>> {
+        if &self.v == from { return Some(vec![]); }
+        let (at, mut way) = self.l.iter_mut().enumerate().find_map(|(i, c)| c.to(from).map(|l| (i, l)))?;
+        let mut old = self.l.remove(at); std::mem::swap(self, &mut old);
+        let mut p = self; for i in way.iter().rev() { p = &mut p.l[*i]; }
+        let k = p.l.binary_search_by(|c| c.v.cmp(&old.v)).unwrap_err(); p.l.insert(k, old); way.push(k); Some(way)
+    }
+}
+macro_rules! orders { ($t:ty) => { impl Ord for $t { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.0.cmp(&self.0) } } } }
+#[derive(Debug, PartialEq, Eq)] pub struct Back(u8); orders!(Back); impl PartialOrd for Back { fn partial_cmp(&self, o: &Back) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+pub fn least(l: &[Back]) -> Option<&Back> { l.iter().min() } pub fn less(a: &Back, b: &Back) -> bool { a < b }
+#[cfg(test)] mod turned { use super::*; fn t(v: &'static str, l: Vec<Tr<&'static str>>) -> Tr<&'static str> { Tr { v, l: l.into_iter().map(Box::new).collect() } }
+#[test] fn turn() { let mut x = t("p", vec![t("a", vec![t("k", vec![]), t("x", vec![t("y", vec![])])]), t("s", vec![])]); assert!(x.to(&"x").is_some()); assert_eq!(x, t("x", vec![t("a", vec![t("k", vec![]), t("p", vec![t("s", vec![])])]), t("y", vec![])])); assert_eq!(x.to(&"no"), None); }
+#[test] fn back() { let l = [Back(1), Back(3), Back(2)]; assert_eq!(least(&l), Some(&Back(3))); assert!(less(&Back(3), &Back(1))); assert_eq!(Back(3).partial_cmp(&Back(1)), Some(std::cmp::Ordering::Less)); } }
+#[derive(Debug, PartialEq, Eq, Ord, Clone)] pub struct Ver { a: u8, b: String } impl PartialOrd for Ver { fn partial_cmp(&self, o: &Ver) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+pub fn newest(l: &[Ver]) -> Ver { let mut l = l.to_vec(); l.push(Ver { a: 1, b: "z".into() }); l.sort(); let m = l.iter().max().unwrap().clone(); assert!(l[0] < m || l.len() == 1); assert_eq!(l[0].cmp(&m), l[0].partial_cmp(&m).unwrap()); m }
+#[test] fn versions() { let v = |a, b: &str| Ver { a, b: b.into() }; assert_eq!(newest(&[v(2, "a"), v(2, "c"), v(2, "b")]), v(2, "c")); assert_eq!(newest(&[]), v(1, "z")); assert!(v(1, "a") < v(1, "b")); }

@@ -152,6 +152,12 @@ pub trait Of: Sized {
             _ => Of::renew(p, v, |v| Of::res_from(v, &from, &from2)),
         }
     }
+    /// For a list of `Box`es: which one it is that has its content there.
+    fn behind_boxes(p: &[Self], see: &impl Fn(&Self) -> V) -> Option<std::collections::HashMap<usize, usize>> {
+        let first = p.first()?;
+        match see(first) { V::Ext(e) if e.addr() != first as *const Self as *const () && e.vt.size > 0 => {} _ => return None }
+        Some(p.iter().enumerate().filter_map(|(i, x)| if let V::Ext(e) = see(x) { Some((e.addr() as usize, i)) } else { None }).collect())
+    }
     /// The same for a list that cannot grow: elements may have changed places.
     fn put_row(p: &mut [Self], v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
         let V::A(a) = &look(v.clone()) else { return None };
@@ -159,7 +165,8 @@ pub trait Of: Sized {
         if new.len() != p.len() { return None; }
         if new.iter().any(gone) { return Some(false); }
         let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<Self>());
-        let at = |v: &V| if let V::Ext(e) = v { let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
+        let boxed = Of::behind_boxes(p, &see);
+        let at = |v: &V| if let V::Ext(e) = v { if let Some(l) = &boxed { return l.get(&(e.addr() as usize)).copied(); } let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
         let plain = p.first().map_or(true, |x| !matches!(see(x), V::Ext(_)));
         if plain || size == 0 || new.iter().enumerate().all(|(i, v)| at(v).map_or(true, |k| k == i)) { let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c); }
         let mut used = vec![false; len]; let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(len);
@@ -181,7 +188,8 @@ pub trait Of: Sized {
         if vacant(p) { let n = new.into_iter().map(from).collect::<Option<Vec<Self>>>()?; Of::set(p, n, true, false); return Some(true); }
         let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<Self>());
         // Which element of the old list is this?
-        let at = |v: &V| if let V::Ext(e) = v { let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
+        let boxed = Of::behind_boxes(p, &see);
+        let at = |v: &V| if let V::Ext(e) = v { if let Some(l) = &boxed { return l.get(&(e.addr() as usize)).copied(); } let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
         let plain = p.first().map_or(true, |x| !matches!(see(x), V::Ext(_)));
         if new.len() >= len && (plain || new[..len].iter().enumerate().all(|(i, v)| at(v) == Some(i))) {
             // Nothing moved. There may be changes inside, and more at the end.

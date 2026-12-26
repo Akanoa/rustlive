@@ -50,7 +50,8 @@ impl In {
             match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; v.v.borrow_mut().push(x); return Ok(V::Unit); } _ => {} }
         }
         let mut a = self.args(an)?;
-        if let (V::It(i), "next_back") = (&r0, &**name) { let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut l = self.drain(&mut c)?; let x = l.pop(); *i.borrow_mut() = It::Own(l.into()); return Ok(opt(x)); }
+        if let (V::It(i), M::len) = (&r0, m) { return match Self::left(&i.borrow()) { Some(n) => Ok(us(n)), None => un("how many this iterator gives") }; }
+        if let (V::It(i), "next_back" | "nth_back") = (&r0, &**name) { let skip = if let Some(V::Int(n, _)) = a.first().map(|x| self.d(x.clone())) { n } else { 0 }; let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut x = self.from_end(&mut c)?; for _ in 0..skip { if x.is_none() { break; } x = self.from_end(&mut c)?; } *i.borrow_mut() = c; return Ok(opt(x)); }
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
         if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
             let t = self.type_name(&r0);
@@ -132,7 +133,7 @@ impl In {
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne | M::cmp if matches!(r0, V::It(_)) => { let own = self.to_it(r0, false)?; return self.finish_iter(own, m, &mut a, h, name); }
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
-            M::cmp | M::partial_cmp | M::total_cmp => { let b = self.d(a.remove(0)); let o = ord(self.cmp(&r0, &b)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
+            M::cmp | M::partial_cmp | M::total_cmp => { let b = self.strip(a.remove(0)); let o = ord(self.cmp_as(&me, &b, m == M::cmp)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
             _ => {}
         }
         let res = match &r0 {

@@ -1034,6 +1034,8 @@ impl Auto {
         if a.is_empty() && path.starts_with("static ") { if let Some(v) = KNOWN.with(|k| k.borrow().iter().find(|x| x.0.0 == cur() && x.0.1 == path).map(|x| x.1.clone())) { return Some(Ok(v)); } }
         let (path, full) = named(path);
         let path = last_two(path);
+        // Of those only we have something.
+        if matches!((path, &a[..]), ("mem::drop" | "drop", [V::It(_) | V::Clo(_) | V::FnP(_) | V::Ctor(..)])) { return Some(Ok(V::Unit)); }
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { return Some(Ok((l.iter().find(|x| x.0 == p)?.1)())); } } }
         if aliased() { settle_aliases(a); }
         let whole = a.clone();

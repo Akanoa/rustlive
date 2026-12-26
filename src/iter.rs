@@ -77,6 +77,34 @@ impl In {
         })
     }
 
+    /// How many are left, of one that knows.
+    pub fn left(i: &It) -> Option<usize> {
+        Some(match i {
+            It::Range(a, b, _) | It::RevRange(a, b, _) => (b - a).max(0) as usize, It::Own(q) => q.len(), It::Arr(a, k, _) => a.v.borrow().len().saturating_sub(*k),
+            It::Map(i, _) | It::Inspect(i, _) | It::Enumerate(i, _) | It::Cloned(i) => Self::left(i)?, It::Zip(a, b) => Self::left(a)?.min(Self::left(b)?),
+            It::Take(i, n) => Self::left(i)?.min(*n), It::Skip(i, n) => Self::left(i)?.saturating_sub(*n), It::Peek(i, p) => Self::left(i)? + matches!(p, Some(Some(_))) as usize,
+            It::StepBy(i, n, first) => { let l = Self::left(i)?; if *first { l.div_ceil(*n) } else { l / n } } It::Dyn(V::It(i)) => Self::left(&i.borrow())?, _ => return None,
+        })
+    }
+    /// The last one that is left. A closure is only asked about what comes out of it.
+    pub fn from_end(&mut self, i: &mut It) -> R<Option<V>> {
+        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b), _ => true } }
+        Ok(match i {
+            It::Range(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
+            It::RevRange(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
+            It::Own(q) => q.pop_back(),
+            It::Map(i, f) => match self.from_end(i)? { Some(x) => Some(self.call_v(f, vec![x])?), None => None },
+            It::Filter(i, f) => loop { match self.from_end(i)? { Some(x) => if self.test(f, x.clone())? { break Some(x); }, None => break None } },
+            It::FilterMap(i, f) => loop { match self.from_end(i)? { Some(x) => if let V::D(d) = self.call_v(f, vec![x])? { if d.var.get() == (d.tid == OPTION) as u32 { break Some(d.f.borrow()[0].clone()); } }, None => break None } },
+            It::Inspect(i, f) => match self.from_end(i)? { Some(x) => { self.call_v(f, vec![x.clone()])?; Some(x) } None => None },
+            It::Cloned(i) => match self.from_end(i)? { Some(x) => { let x = self.strip(x); Some(self.cloned(&x)?) } None => None },
+            It::Chain(a, b, _) => match self.from_end(b)? { Some(x) => Some(x), None => self.from_end(a)? },
+            It::Dyn(V::It(rc)) => { let rc = rc.clone(); let mut inner = std::mem::replace(&mut *rc.borrow_mut(), It::Own(VecDeque::new())); let r = self.from_end(&mut inner); *rc.borrow_mut() = inner; r? }
+            i if !asks(i) => { let mut l: VecDeque<V> = self.drain(i)?.into(); let x = l.pop_back(); *i = It::Own(l); x }
+            _ => return un("the last one of this iterator"),
+        })
+    }
+
     /// Adaptors and consumers. `Ok(None)` means "not an iterator method".
     fn iter_method(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
         let mut i = i;
@@ -96,6 +124,9 @@ impl In {
             M::peekable => it(It::Peek(bi(i), None)), M::cloned | M::copied => it(It::Cloned(bi(i))),
             M::count => us(self.drain(&mut i)?.len()),
             M::last => opt(self.drain(&mut i)?.pop()),
+            M::len => match Self::left(&i) { Some(n) => us(n), None => return un("how many this iterator gives") },
+            // Of one that sits in a variable: see `method_in`.
+            M::next_back | M::nth_back => return un("the last one of this"),
             M::nth => { let k = n(&f()); for _ in 0..k { if self.next(&mut i)?.is_none() { return Ok(Some(none())); } } opt(self.next(&mut i)?) }
             M::sum | M::product => {
                 let t = h.map(|h| self.wanted(h)).unwrap_or_default();
