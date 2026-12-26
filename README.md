@@ -10,10 +10,10 @@ changed. Everything else, including every crate you depend on, stays compiled.
     cargo build --release
     ./target/release/rustlive hybrid path/to/your/crate run
 
-Then edit any file under `src/`. In a workspace, name the crate with the program:
+Then edit any source file. In a workspace, name the crate with the program:
 every crate of the workspace that it uses can be edited as well. If an edit needs something that was never
 compiled before, rustlive compiles only that and loads it into the running app,
-in about a second. Changed types and signatures need a new build of the app. The
+in about a second (on x86-64 Linux; elsewhere it builds the app again). Changed types and signatures need a new build of the app. The
 old version keeps running until the new one is ready.
 
 **This is a development toy. Never use it in production.** It holds raw pointers
@@ -30,11 +30,9 @@ into compiled code and trusts that your code would pass the borrow checker.
 3. rustc compiles the result, and the wrappers it rejects are dropped.
 
 When you save, the edit runs interpreted right away. In the background, rustc
-checks it, shows its errors, and tells whether something is missing:
-
-- A call that the app never made gets its wrapper.
-- A function that the interpreter cannot run (`json!`, `select!`, threads...) is
-  compiled in its new version, with the types and helpers you added next to it.
+checks it, shows its errors, and compiles the edited functions in their new version,
+with the types and helpers you added next to them. They take over as soon as they are
+ready. A call that the app never made gets its wrapper.
 
 This becomes a small library. What the app already has is replaced by its address
 in the app, so there is one copy of every counter and setting. If that cannot be
@@ -50,8 +48,13 @@ can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
 Locks and other values end when they would in Rust.
 
+A generic function is compiled for some types, and only rustc knows for which. So next
+to it there is a second function with the same type parameters. It makes the wrappers
+for the `T` at hand, while the first one is interpreted.
+
 Every crate of a workspace is interpreted by itself, with its own names: a `Config`
-here is not the `Config` there. Each knows the types of the crates it uses, so it can
+here is not the `Config` there. The same goes for modules: names are looked up like
+Rust does it, through `use`, `super` and globs. Each knows the types of the crates it uses, so it can
 read their fields and match their variants.
 
 An interpreter does what `#[derive(..)]` would do. For a type that compares, orders,
@@ -77,49 +80,77 @@ lines, with no code written for it:
 |---|---|---|
 | Edit a handler, get the new HTTP response | 4.2 ms | 3.2 s (build + restart) |
 | Edit an SQL query, get the new HTTP response | 4.8 ms | not measured |
-| Edit that needs a call never compiled before | 0.9 s, no restart | not measured |
+| Edit that needs a call never compiled before | 0.8 s, no restart | not measured |
 | Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
 | Changed signature | 8 to 9 s, the old version answers meanwhile | not measured |
-| First run, in a project that plain cargo built before | 23 s, 0.5 GB more | |
+| First run, in a project that plain cargo built before | 22 s, 0.6 GB more | |
 | First run, from an empty folder | 1.8 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
 | 36 HTTP requests compared with plain cargo | 36 identical | |
 | The same with every editable function compiled alone | 36 identical | |
 
-75 of its 83 functions can be edited live.
+81 of its 83 functions can be edited live.
+
+### axum
+
+A small app in the usual style, with everything in `main.rs`: `Json(user): Json<User>`
+as a parameter, `State`, a lock from tokio, `-> impl IntoResponse`, an error type. 15 of
+its 16 functions can be edited live, all but `main`. Interpreted, it gives the same
+answers to 21 requests.
+
+| Edit | |
+|---|---|
+| Handlers, the `Json` ones too, a default method of a trait, an `impl Iterator` | 6 to 33 ms |
+| Something never compiled before (another status, `json!`, a new helper) | 0.6 to 1.4 s, no restart |
+| Another type behind `impl IntoResponse` | 5 to 9 s, a rebuild |
 
 ### mdBook, a workspace
 
 mdBook (github.com/rust-lang/mdBook, commit fa459cc) has 8 crates that the program
-uses. 218 of their 326 functions can be edited live, in all 8.
+uses. 270 of their 326 functions can be edited live, in all 8.
 
 | | rustlive | cargo |
 |---|---|---|
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
 | Edit that needs new compiled code | 1 to 2.5 s, no restart | |
-| Changed signature, 3 files | 4 to 5 s, the old version runs meanwhile | not measured |
-| New field in a type of the core crate | 11 to 12 s, the old version runs meanwhile | 6.5 s |
-| First run, in a project that plain cargo built before | 40 s, 1.1 GB more | |
+| Changed signature, 3 files | 5 to 7 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 11 to 13 s, the old version runs meanwhile | 6.5 s |
+| First run, in a project that plain cargo built before | 44 s, 1.1 GB more | |
 | The guide, built with nothing edited | 78 files, all identical | 78 files |
 
 So a changed type in a crate that all others use takes about twice as long as with cargo.
 
-Building the guide with each of the 218 interpreted alone:
+Building the guide with each of the 270 interpreted alone:
 
 | Functions | |
 |---|---|
-| 78 | reached, and all 78 files are identical |
-| 63 | not reached by this |
+| 105 | reached, and all 78 files are identical |
+| 88 | not reached by this |
 | 60 | refused before running, so they would be compiled |
 | 17 | stop while running, with an error that says why |
 
+### ripgrep
+
+ripgrep (github.com/BurntSushi/ripgrep, commit 496a9db) has 10 crates, many generic
+functions, and a program without a library in `crates/core/main.rs`. 2,130 of its 2,335
+functions can be edited live. The first run takes 89 s after a plain build of 17 s, and
+1.1 GB more. Nothing edited, its 504 tests pass.
+
+Each of the 2,130 interpreted alone, on 13 command lines, compared with the real `rg`:
+
+| Functions | |
+|---|---|
+| 1,204 | reached, and output and exit code are the same |
+| 671 | not reached |
+| 214 | refused before running, so they would be compiled |
+| 41 | stop while running, with an error that says why |
+
 ### just
 
-`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 448 of its 542
-functions can be edited live. Most of the others are generic functions (33) and
-methods of generic types (49).
+`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 511 of its 542
+functions can be edited live.
 
 | | rustlive | cargo |
 |---|---|---|
@@ -137,32 +168,38 @@ same: 506 and 922 pass. Those 11 use something that is not supported, and say so
 If they are too much for the interpreter, most can be compiled alone: 383 of 447 when
 that was last counted. That they compile was checked, not that they behave the same.
 
-Interpreting each of the 448 alone, and running the 506 unit tests each time:
+Interpreting each of the 511 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
-| 254 | reached by these tests, and all 506 pass |
-| 161 | not reached by these tests |
-| 31 | refused before running, so they would be compiled |
-| 2 | stop while running, with an error that says why |
+| 294 | reached by these tests, and all 506 pass |
+| 176 | not reached by these tests |
+| 41 | refused before running, so they would be compiled |
 
 ## Limits
 
 - The interpreter checks neither types nor borrows. rustc's errors show a moment
   after you save, and by then the edit is already running.
 - These need a new build of the app: changed signatures, changed types that
-  compiled code knows, `main`, generic functions called from compiled code,
-  methods of generic types, functions that return iterators or trait objects.
+  compiled code knows, another type behind `impl Trait`, `main`, and functions that
+  return a specific iterator of the standard library, like `slice::Iter`.
+- A generic function has to do without knowing its type: it cannot be edited live if
+  it names its type parameter (`T::default()`), takes a closure, an iterator, a future
+  or a `Hasher`, or makes a value of that type with `parse`, `into`, `collect` and the
+  like. It is not compiled alone either.
 - The interpreter does not support closures handed to other threads, creating an
   `Rc` or `RefCell`, user macros, `select!`, `join!`, `&mut` slices, 128-bit
   integers, fields of other crates' types, `query!` columns with a type override.
-  Functions that use them are compiled alone, or with the app if that fails.
+  Functions that use them are compiled alone, or with the app if that fails. It fails
+  if they use something new from another module.
 - Some of this only shows when the code runs. That one call then panics, and the
-  next one gets the compiled version.
+  next one gets the compiled version. On x86-64 Linux that can only happen in the first
+  second after saving, or in a generic function.
 - Loading code into the running app works on x86-64 Linux only, and with
-  `hybrid ... run`. Compiling single functions needs a `src/lib.rs`. Without these,
-  the app is built again.
-- New files under `src/` are only seen by the next build.
+  `hybrid ... run`. Without that, the app is built again.
+- A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
+  a `main` that a macro makes (`#[launch]`) keeps single functions from being compiled.
+- New source files are only seen by the next build.
 - The app has only the debug information that backtraces need. For a debugger, use
   plain cargo.
 - It uses features of rustc that are not stable (`specialization`, `-Zshare-generics`),
@@ -190,9 +227,9 @@ Interpreting each of the 448 alone, and running the 506 unit tests each time:
 - Two functions with the same name in different crates are told apart by what `use`
   says. After `use some::prelude::*` that can fail, and then it refuses if there are
   several.
-- Developed on Linux. On macOS (Apple silicon) `check.sh` passes as well, but code
-  cannot be loaded into the running app there: whatever needs new compiled code builds
-  the app again. It does not compile on Windows yet.
+- Developed on Linux. On macOS (Apple silicon) and Windows, `check.sh` passes as well,
+  but code cannot be loaded into the running app there: whatever needs new compiled code
+  builds the app again.
 - It depends on how cargo and rustc work inside, so a new version can break it. All
   checks pass with Rust 1.97 and 1.101.
 
@@ -203,6 +240,7 @@ Interpreting each of the 448 alone, and running the 506 unit tests each time:
     ./check.sh                                             # everything below, and more
     ./demo/live/run.sh                                     # edit a program while it runs
     ./demo/many/run.sh                                     # the same with a workspace
+    ./demo/solo/run.sh                                     # and with a program without a library
 
 ## Debugging
 
