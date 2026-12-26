@@ -243,7 +243,7 @@ pub fn has_method(kind: &str, name: &str) -> bool {
 pub const OF_CLAP: [(&str, &str); 3] = [("crate_version", "CARGO_PKG_VERSION"), ("crate_name", "CARGO_PKG_NAME"), ("crate_description", "CARGO_PKG_DESCRIPTION")];
 /// Functions of `std` that the interpreter has itself. The others are compiled code like any other.
 pub fn has_static(t: &str, f: &str) -> bool {
-    matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "BinaryHeap" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
+    matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
         || T::parse(t).is_some() && f == "from" || (t == "f64" || t == "f32") && f == "from"
         || (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "slice")) && crate::eval::M::of(f) != crate::eval::M::Other
 }
@@ -838,7 +838,7 @@ impl<'p> Lw<'p> {
         match (t, f) {
             ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),
             ("String", "from") => N::Method(bx(a.remove(0)), crate::eval::M::to_string, Rc::from("to_string"), vec![], None, Cell::new((u32::MAX, 0))),
-            ("Vec" | "VecDeque" | "BinaryHeap", "new" | "with_capacity") => N::Array(vec![], false),
+            ("Vec" | "VecDeque", "new" | "with_capacity") => N::Array(vec![], false),
             ("HashMap" | "BTreeMap", "new" | "with_capacity") => b("map_new", vec![]),
             ("HashSet" | "BTreeSet", "new" | "with_capacity") => b("set_new", vec![]),
             ("Box" | "Some" | "Cow", "new" | "pin" | "from") => a.remove(0),

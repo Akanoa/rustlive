@@ -400,7 +400,7 @@ fn prim(t: &Type) -> bool { matches!(t, Type::Path(p) if p.qself.is_none() && p.
 /// Loops, because every closure and every iterator adaptor is a type of its own, with
 /// machine code of its own.
 fn list_v(e: &str, x: &str) -> String { format!("{{ let mut l__ = rt::vals(); for x in {e} {{ l__.push({x}); }} arr(l__) }}") }
-fn map_v(p: &str, e: &str, k: &str, v: &str, set: bool) -> String { format!("{{ let mut m__ = rt::pairs_v(); for {p} in {e} {{ m__.push(({k}, {v})); }} rt::map_v(m__, {set}) }}") }
+fn map_v(of: &Type, p: &str, e: &str, k: &str, v: &str, set: bool) -> String { let f = if ty_name(of).starts_with('B') { "tree_v" } else { "map_v" }; format!("{{ let mut m__ = rt::pairs_v(); for {p} in {e} {{ m__.push(({k}, {v})); }} rt::{f}(m__, {set}) }}") }
 /// A function where a closure would do. A closure needs a second function to be called by.
 /// But a function cannot use the type parameters around it, and a closure can.
 fn native(body: &str) -> String { if any_open() { return format!("|a: Vec<V>| -> Option<V> {{ {body} }}"); } format!("{{ fn f__(a: Vec<V>) -> Option<V> {{ {body} }} f__ }}") }
@@ -428,8 +428,8 @@ fn to_v(t: &Type, e: &str) -> String {
         ("Option", [x]) => format!("match {e} {{ Some(x) => some({}), None => none() }}", to_v(x, "x")),
         ("Result", [x, y]) => format!("match {e} {{ Ok(x) => ok({}), Err(x) => err({}) }}", to_v(x, "x"), to_v(y, "x")),
         ("Vec" | "VecDeque", [x]) => list_v(&e, &to_v(x, "x")),
-        ("HashMap" | "BTreeMap", [k, v]) => map_v("(k, x)", &e, &to_v(k, "k"), &to_v(v, "x"), false),
-        ("HashSet" | "BTreeSet", [k]) => map_v("k", &e, &to_v(k, "k"), "V::Unit", true),
+        ("HashMap" | "BTreeMap", [k, v]) => map_v(t, "(k, x)", &e, &to_v(k, "k"), &to_v(v, "x"), false),
+        ("HashSet" | "BTreeSet", [k]) => map_v(t, "k", &e, &to_v(k, "k"), "V::Unit", true),
         ("Range", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, false) }}", to_v(x, "r.start"), to_v(x, "r.end")),
         ("RangeInclusive", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, true) }}", ref_v(x, "r.start()"), ref_v(x, "r.end()")),
         ("Box", [x]) if boxed(t) => to_v(x, &format!("(*{e})")),
@@ -459,8 +459,8 @@ fn ref_v(t: &Type, e: &str) -> String {
         ("Option", [x]) => format!("match {e} {{ Some(x) => some({}), None => none() }}", ref_v(x, "x")),
         ("Result", [x, y]) => format!("match {e} {{ Ok(x) => ok({}), Err(x) => err({}) }}", ref_v(x, "x"), ref_v(y, "x")),
         ("Vec" | "VecDeque", [x]) => list_v(&format!("{e}.iter()"), &ref_v(x, "x")),
-        ("HashMap" | "BTreeMap", [k, v]) => map_v("(k, x)", &format!("{e}.iter()"), &ref_v(k, "k"), &ref_v(v, "x"), false),
-        ("HashSet" | "BTreeSet", [k]) => map_v("k", &format!("{e}.iter()"), &ref_v(k, "k"), "V::Unit", true),
+        ("HashMap" | "BTreeMap", [k, v]) => map_v(t, "(k, x)", &format!("{e}.iter()"), &ref_v(k, "k"), &ref_v(v, "x"), false),
+        ("HashSet" | "BTreeSet", [k]) => map_v(t, "k", &format!("{e}.iter()"), &ref_v(k, "k"), "V::Unit", true),
         ("Range", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, false) }}", ref_v(x, "(&r.start)"), ref_v(x, "(&r.end)")),
         ("RangeInclusive", [x]) if prim(x) => format!("{{ let r = {e}; rt::range({}, {}, true) }}", ref_v(x, "r.start()"), ref_v(x, "r.end()")),
         ("Box", [x]) if boxed(t) => ref_v(x, &format!("(&**{e})")),
@@ -514,8 +514,8 @@ fn shape_vt(t: &Type) -> String {
                 "Result" => (format!("|x| match x {{ Ok(x) => ok({sx}), Err(x) => err({}) }}", see(&a[1], "x", "false")), format!("|x, v| rt::Of::put_res(x, v, |x| {sx}, {fx}, |x| {}, {})", see(&a[1], "x", "false"), from_or_none(&a[1]))),
                 "Vec" => (list(x), format!("|x, v| rt::Of::put_vec(x, v, |x| {sx}, {fx})")),
                 "VecDeque" => (list(x), format!("|x, v| rt::Of::put_deque(x, v, |x| {sx}, {fx})")),
-                "HashMap" | "BTreeMap" => (format!("|x| {}", map_v("(k, x)", "x.iter()", &ref_v(x, "k"), &see(&a[1], "x", "false"), false)), format!("|x, v| rt::Of::put_map(x, v, false, |m| m.len(), |m, k| m.get_mut(k).map(|x| x as *mut _), |m, k, v| {{ m.insert(k, v); }}, {fx}, |x| {}, {})", see(&a[1], "x", "false"), from_or_none(&a[1]))),
-                _ => (format!("|x| {}", map_v("k", "x.iter()", &ref_v(x, "k"), "V::Unit", true)), format!("|x, v| rt::Of::put_map(x, v, true, |m| m.len(), |m, k| if m.contains(k) {{ Some(::std::ptr::NonNull::<()>::dangling().as_ptr()) }} else {{ None }}, |m, k, _| {{ m.insert(k); }}, {fx}, |_| V::Unit, |_| Some(()))")),
+                "HashMap" | "BTreeMap" => (format!("|x| {}", map_v(t, "(k, x)", "x.iter()", &ref_v(x, "k"), &see(&a[1], "x", "false"), false)), format!("|x, v| rt::Of::put_map(x, v, false, |m| m.len(), |m, k| m.get_mut(k).map(|x| x as *mut _), |m, k, v| {{ m.insert(k, v); }}, {fx}, |x| {}, {})", see(&a[1], "x", "false"), from_or_none(&a[1]))),
+                _ => (format!("|x| {}", map_v(t, "k", "x.iter()", &ref_v(x, "k"), "V::Unit", true)), format!("|x, v| rt::Of::put_map(x, v, true, |m| m.len(), |m, k| if m.contains(k) {{ Some(::std::ptr::NonNull::<()>::dangling().as_ptr()) }} else {{ None }}, |m, k, _| {{ m.insert(k); }}, {fx}, |_| V::Unit, |_| Some(()))")),
             }
         }
     };
@@ -675,7 +675,7 @@ fn plain(t: &str, types: &HashSet<String>) -> bool {
         let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
         let t = t.trim_start_matches("mut ").trim_start_matches(['&', ' ']);
         let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
-        for c in ["std::option::Option<", "std::result::Result<", "std::vec::Vec<", "std::boxed::Box<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "std::collections::BinaryHeap<"] { if t.starts_with(c) { let Some(i) = t.find('<') else { return false }; return split(&t[i + 1..t.len() - 1], ',').iter().all(|a| a.starts_with("std::hash") || plain(a, types)); } }
+        for c in ["std::option::Option<", "std::result::Result<", "std::vec::Vec<", "std::boxed::Box<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<"] { if t.starts_with(c) { let Some(i) = t.find('<') else { return false }; return split(&t[i + 1..t.len() - 1], ',').iter().all(|a| a.starts_with("std::hash") || plain(a, types)); } }
         if t.starts_with('(') && t.len() > 2 { return split(&t[1..t.len() - 1], ',').iter().all(|a| plain(a, types)); }
         crate::value::T::parse(t).is_some() || ["std::string::String", "(", "[", "str", "bool", "char", "f64", "f32", "std::iter::", "std::slice::", "std::str::", "std::ops::Range", "std::vec::IntoIter", "std::cmp::Ordering", "std::fmt::Formatter"].iter().any(|p| t.starts_with(p)) || types.contains(t.split('<').next().unwrap()) || t == "!"
     }

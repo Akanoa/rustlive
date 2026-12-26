@@ -143,6 +143,8 @@ pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v)
 pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow().clone(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
 pub fn vals() -> Vec<V> { vec![] }
 pub fn pairs_v() -> Vec<(V, V)> { vec![] }
+/// The same for a `BTreeMap` or a `BTreeSet`.
+pub fn tree_v(l: Vec<(V, V)>, set: bool) -> V { if let Some(x) = l.first() { crate::value::ranked(&x.0); } map_v(l, set) }
 pub fn map_v(l: Vec<(V, V)>, set: bool) -> V { map(l.into_iter().map(|(k, v)| (K(k), v)).collect(), set) }
 pub fn fut(f: impl std::future::Future<Output = Option<V>> + 'static) -> Option<V> { Some(Ext::own(Box::pin(f) as Fut, &<Fut as Known>::BLANK)) }
 /// Only the lifetime changes; the value is used no longer than the original borrow.
@@ -1094,6 +1096,9 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
         for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
             // `Option<&mut T>`, with a number for `T`.
             if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); } }
+            // Our maps are in the order of what is in the keys.
+            struct Keys<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for Keys<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if matches!(ty_name(t).as_str(), "BTreeMap" | "BTreeSet") { if let Some(k) = crate::prog::generic(t, 0).and_then(|k| self.0.said(k)) { if self.0.way(k, crate::prog::ORD) && !self.0.way(k, crate::prog::FULL_ORD) { self.1 = Some(self.0.types[k as usize].key.clone()); } } } syn::visit::visit_type(self, t); } }
+            let mut k = Keys(p, None); syn::visit::Visit::visit_type(&mut k, &t); if let Some(k) = k.1 { return Err(format!("keeps `{k}`, which has an order of its own, in that order")); }
             let mut t = &t; while let syn::Type::Reference(r) = t { t = &r.elem; }
             if let Some(t) = p.said(t).map(|i| &p.types[i as usize]).filter(|t| g.closed.contains(&*t.key)) { struct U<'a>(&'a crate::prog::Ty, bool); impl<'a> syn::visit::Visit<'a> for U<'_> { fn visit_expr_field(&mut self, f: &'a syn::ExprField) { if let syn::Member::Named(m) = &f.member { self.1 |= self.0.variants.iter().any(|v| v.fields.iter().any(|x| **x == *m.to_string())); } syn::visit::visit_expr_field(self, f); } } let mut u = U(t, false); syn::visit::Visit::visit_block(&mut u, &f.body); if u.1 { return Err(format!("uses a field of a `{}`, which cannot be looked into", t.key)); } }
         }

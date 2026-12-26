@@ -608,6 +608,8 @@ pub fn ways(w: &[u8]) { WAYS.with(|l| { let (mut l, i) = (l.borrow_mut(), crate:
 fn way(t: u32, what: u8) -> bool { t > ERROR && WAYS.with(|w| w.borrow().get(crate::rt::cur()).and_then(|w| w.get(t as usize)).map_or(false, |w| w & what != 0)) }
 /// The result of `cmp_v` or `deep`, if only derived code was asked for.
 pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o.replace((false, false, false))); let x = f(); let now = ODD.with(|o| o.replace(was)); if now.0 || now.1 { None } else { Some(x) } }
+/// Keys of a map that is in their order, which is not ours.
+pub fn ranked(k: &V) { let k = if let V::Ext(x) = k { x.open() } else { Some(k.clone()) }; if let Some(V::D(d)) = k { if way(d.tid, crate::prog::ORD) && !way(d.tid, crate::prog::FULL_ORD) { ODD.with(|o| o.set((true, o.get().1, true))); } } }
 /// The order of two values, if all of it is derived.
 pub fn ordered(a: &V, b: &V) -> Option<Ordering> { let was = ODD.with(|o| o.replace((false, false, false))); let x = cmp_v(a, b); let now = ODD.with(|o| o.replace(was)); if now == (false, false, false) { Some(x) } else { None } }
 /// Did that happen where nobody looked?
@@ -628,7 +630,8 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::S(x), V::Str(y)) => x.borrow().as_str().cmp(y),
         (V::S(x), V::S(y)) => if Rc::ptr_eq(x, y) { Ordering::Equal } else { x.borrow().cmp(&y.borrow()) },
         (V::A(x), V::A(y)) => cmp_s(&x.v.borrow(), &y.v.borrow()),
-        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ | crate::prog::ORD) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
+        // Keys that only have another order: a `HashMap` has none, and for others see `ranked`.
+        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ) || way(x.tid, crate::prog::ORD) && !SORTS.with(|s| s.get()) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::NO_ORD) && !ODD.with(|o| o.replace((o.get().0, o.get().1, true)).2) => cmp_v(a, b),
         (V::D(x), V::D(y)) => x.var.get().cmp(&y.var.get()).then_with(|| cmp_s(&x.f.borrow(), &y.f.borrow())),
         (V::M(x), V::M(y)) => {
@@ -639,6 +642,8 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
             }
             x.len().cmp(&y.len())
         }
+        // The one order for all keys of a map, wherever they are.
+        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some() && !x.vt.key.is_empty() && x.opens() && SORTS.with(|s| s.get()) && matches!(x.open(), Some(V::D(d)) if way(d.tid, crate::prog::ORD)) => cmp_v(&x.open().unwrap(), &y.open().unwrap_or(V::Unit)),
         (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some() => x.cmp(y).unwrap_or(Ordering::Less),
         // Equal or not is no order. What we can look into has one.
         (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && SORTS.with(|s| s.get()) && x.open().is_some() && y.open().is_some() => cmp_v(&x.open().unwrap(), &y.open().unwrap()),

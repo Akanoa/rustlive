@@ -76,17 +76,17 @@ impl<X> Look for Option<X> { fn open(x: &Self) -> V { match x { Some(x) => some(
 shape!([X, Y] Result<X, Y>, |x| match x { Ok(x) => ok(Shape::to_v(x)), Err(x) => err(Shape::to_v(x)) }, |v| Of::res_from(v, from, from));
 impl<X, Y> Look for Result<X, Y> { fn open(x: &Self) -> V { match x { Ok(x) => ok(see(x)), Err(x) => err(see(x)) } } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_res(x, v, see, from, see, from) } }
 
-macro_rules! map { ([$($g:tt)*] $t:ty, $k:ty, $x:ty) => {
-    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for (k, x) in x { m.push((Shape::to_v(k), Shape::to_v(x))); } map_v(m, false) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, from).map(|l| l.into_iter().collect())));
+macro_rules! map { ($made:ident [$($g:tt)*] $t:ty, $k:ty, $x:ty) => {
+    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for (k, x) in x { m.push((Shape::to_v(k), Shape::to_v(x))); } $made(m, false) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, from).map(|l| l.into_iter().collect())));
     impl<$($g)*> Look for $t {
-        fn open(x: &Self) -> V { let mut m = pairs_v(); for (k, x) in x.iter() { m.push((key(k), see(x))); } map_v(m, false) }
+        fn open(x: &Self) -> V { let mut m = pairs_v(); for (k, x) in x.iter() { m.push((key(k), see(x))); } $made(m, false) }
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, false, |m| m.len(), |m, k: &$k| m.get_mut(k).map(|x| x as *mut $x), |m, k, v| { m.insert(k, v); }, from, see, from) }
     }
 } }
-macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
-    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } map_v(m, true) }, |v| Of::or_whole(v, |v| Of::singles(v, from).map(|l| l.into_iter().collect())));
+macro_rules! set { ($made:ident [$($g:tt)*] $t:ty, $k:ty) => {
+    shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } $made(m, true) }, |v| Of::or_whole(v, |v| Of::singles(v, from).map(|l| l.into_iter().collect())));
     impl<$($g)*> Look for $t {
-        fn open(x: &Self) -> V { let mut m = pairs_v(); for k in x.iter() { m.push((key(k), V::Unit)); } map_v(m, true) }
+        fn open(x: &Self) -> V { let mut m = pairs_v(); for k in x.iter() { m.push((key(k), V::Unit)); } $made(m, true) }
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
     }
 } }
@@ -107,10 +107,10 @@ fn whole(v: &V) -> bool {
 }
 /// An argument that has to stay for good.
 pub fn stay<X>(a: Arg<X>) -> *mut X { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }
-map!([K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
-map!([K: Ord, X] BTreeMap<K, X>, K, X);
-set!([K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
-set!([K: Ord] BTreeSet<K>, K);
+map!(map_v [K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
+map!(tree_v [K: Ord, X] BTreeMap<K, X>, K, X);
+set!(map_v [K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
+set!(tree_v [K: Ord] BTreeSet<K>, K);
 
 shape!([X] Box<[X]>, |x| Ext::own(x, <Self as Look>::LOOK), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(Vec::into_boxed_slice)));
 impl<X> Look for Box<[X]> {

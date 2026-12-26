@@ -961,7 +961,7 @@ impl Prog {
             if t.src.is_none() && !t.kin { return 0; }
             let has = |n: &str| t.traits.iter().any(|t| t == n);
             // An order that we do not see only matters where one is asked for.
-            (if has("PartialEq") || t.derived & EQ == 0 { EQ } else { 0 }) | (if has("PartialOrd") || has("Ord") { ORD } else { 0 }) | (if has("Debug") || t.derived & DEBUG == 0 { DEBUG } else { 0 }) | (if has("Clone") || t.derived & CLONE == 0 { CLONE } else { 0 }) | (if has("Drop") { DROP } else { 0 }) | (if t.derived & ORD == 0 { NO_ORD } else { 0 })
+            (t.derived & FULL_ORD) | (if has("PartialEq") || t.derived & EQ == 0 { EQ } else { 0 }) | (if has("PartialOrd") || has("Ord") { ORD } else { 0 }) | (if has("Debug") || t.derived & DEBUG == 0 { DEBUG } else { 0 }) | (if has("Clone") || t.derived & CLONE == 0 { CLONE } else { 0 }) | (if has("Drop") { DROP } else { 0 }) | (if t.derived & ORD == 0 { NO_ORD } else { 0 })
         }).collect();
         crate::value::ways(&self.ways);
         std::mem::take(&mut self.changed)
