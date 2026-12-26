@@ -10,6 +10,18 @@ fn add_all(l: &mut [i64], n: i64) { for x in l.iter_mut() { *x += n; } if let So
 fn wipe(l: &mut [String]) -> Vec<String> { let mut out = vec![]; for s in l { if s.len() > 2 { out.push(std::mem::take(s)); } } out }
 fn both(l: &mut [i64], names: &mut [String]) { add_all(l, 1); let n = wipe(names).len() as i64; add_all(l, n); }
 
+// ---- a part of a list, changed where it is ----
+fn pancake<T: Ord + Clone>(l: &mut [T]) -> Vec<T> { for i in (0..l.len()).rev() { let k = l.iter().take(i + 1).enumerate().max_by_key(|&(_, x)| x).map(|(k, _)| k).unwrap(); if k != i { l[0..=k].reverse(); l[0..=i].reverse(); } } l.to_vec() }
+fn into_place<T: Ord + Clone>(l: &mut [T]) { for i in 1..l.len() { let x = l[i].clone(); let at = l[..i].iter().filter(|y| **y <= x).count(); l[at..=i].rotate_right(1); l[at] = x; } }
+fn merge_sort<T: Ord + Clone>(l: &mut [T]) { let n = l.len(); if n < 2 { return; } let m = n / 2; merge_sort(&mut l[..m]); merge_sort(&mut l[m..]); let (a, b) = (l[..m].to_vec(), l[m..].to_vec()); let (mut i, mut j) = (0, 0); for x in l.iter_mut() { if j == b.len() || i < a.len() && a[i] <= b[j] { *x = a[i].clone(); i += 1; } else { *x = b[j].clone(); j += 1; } } }
+fn pieces() -> (Vec<i32>, [u32; 6], usize) {
+    let mut l: Vec<i32> = (0..10).collect(); l[2..5].copy_from_slice(&[7, 8, 9]); for x in &mut l[5..7] { *x *= 10; } for x in l[8..].iter_mut() { *x = -*x; } let r = 0..2; l[r].swap(0, 1);
+    let mut w = [0u32; 6]; w[..3].copy_from_slice(&[1, 2, 3]); w[3..].fill(4); let n = filled(&mut w[4..], 9) + w[5] as usize; w[1..4][1..].reverse(); if let Some(x) = l[3..].first_mut() { *x = 100; } l[7..9].sort(); (l, w, n)
+}
+fn filled(l: &mut [u32], n: u32) -> usize { for x in l.iter_mut() { *x = n; } l[0] += 1; l.len() }
+fn swapped(m: &mut Vec<Vec<u8>>) { m[1][..2].reverse(); m[..2].reverse(); let n = m.len(); double(&mut m[n - 1][1..]); }
+fn double(l: &mut [u8]) { for x in l { *x *= 2; } }
+
 type Word = [u8; 4];
 fn split(n: u32) -> Word { [(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, n as u8] }
 fn turned(n: u32) -> u32 { let mut w = split(n); let first = w[0]; w[0] = w[1]; w[1] = w[2]; w[2] = w[3]; w[3] = first; joined(&w) }
@@ -40,6 +52,24 @@ fn reach(edges: &[(u32, u32)], from: Node, to: Node) -> Option<Vec<u32>> {
     let (mut seen, mut path, mut todo) = (HashSet::new(), Vec::new(), VecDeque::new()); seen.insert(from); todo.push_back(from);
     while let Some(n) = todo.pop_front() { path.push(n.0); if n == to { return Some(path); } for m in edges.iter().filter(|e| e.0 == n.0).map(|e| Node(e.1)) { if seen.insert(m) { todo.push_back(m); } } }
     None
+}
+fn nodes(edges: &[(u32, u32)], of: Node) -> Vec<Bare> { edges.iter().filter(|e| e.0 == of.0).map(|e| Bare(e.1)).collect() }
+#[derive(Clone, Copy, PartialEq, Eq, Hash)] pub struct Bare(u32);
+fn once(edges: &[(u32, u32)], of: u32) -> Vec<u32> { let mut seen = HashSet::new(); let mut out = vec![]; for _ in 0..2 { for b in nodes(edges, Node(of)) { if seen.insert(b) { out.push(b.0); } } } out }
+pub trait Table { fn table(&mut self) -> &mut HashMap<String, Vec<i32>>; fn see(&self) -> &HashMap<String, Vec<i32>>; fn name(&mut self, n: &str) -> bool { match self.see().get(n) { None => { self.table().insert(n.to_string(), vec![]); true } _ => false } } fn tie(&mut self, a: &str, n: i32) { self.name(a); self.table().entry(a.to_string()).and_modify(|l| { l.push(n); }); } }
+pub struct Tied { t: HashMap<String, Vec<i32>> } impl Table for Tied { fn table(&mut self) -> &mut HashMap<String, Vec<i32>> { &mut self.t } fn see(&self) -> &HashMap<String, Vec<i32>> { &self.t } }
+// ---- a `&mut` from a function, and what changes through it ----
+pub struct Shelf { t: HashMap<String, Vec<i32>>, n: HashMap<String, i32>, l: Vec<i32>, s: Vec<(i32, String)> }
+impl Shelf { fn table(&mut self) -> &mut HashMap<String, Vec<i32>> { &mut self.t } fn counts(&mut self) -> &mut HashMap<String, i32> { &mut self.n } fn list(&mut self) -> &mut Vec<i32> { &mut self.l } fn pairs(&mut self) -> &mut Vec<(i32, String)> { &mut self.s } fn total(&self) -> i32 { self.n.values().sum::<i32>() + self.l.iter().sum::<i32>() } }
+impl Shelf {
+    fn kept_number(&mut self) { let n = self.counts().entry("x".into()).or_insert(5); *n += 1; *n += 1; }
+    fn kept_list(&mut self) { let v = self.table().get_mut("x").unwrap(); v.push(3); v.push(4); }
+    fn if_there(&mut self) { if let Some(v) = self.table().get_mut("x") { v.push(1); } if let Some(n) = self.counts().get_mut("x") { *n += 7; } }
+    fn each(&mut self) { for v in self.table().values_mut() { v.push(1); } for n in self.counts().values_mut() { *n *= 2; } for x in self.list().iter_mut() { *x += 1; } }
+    fn in_place(&mut self) { *self.counts().entry("x".into()).or_insert(0) += 1; self.list()[1] = 9; self.list()[0] += 5; self.pairs()[0].1.push('z'); self.pairs()[0].0 = 4; }
+    fn then_compiled(&mut self) -> i32 { let x = &mut self.list()[0]; *x += 1; *x += 1; let p = self.pairs().last_mut().unwrap(); p.0 += 1; p.1 = "new".into(); self.total() }
+    fn in_turn(&mut self) { let (a, b) = (self.list().pop(), self.list().len()); self.list().push(a.unwrap() + b as i32); let l = self.list(); l.sort(); l.push(0); self.l.push(self.l.len() as i32); }
+    fn matched(&mut self) { match self.counts().get_mut("x") { Some(n) if *n > 0 => *n = -1, _ => {} } let first = self.list().first_mut(); if let Some(x) = first { *x = 42; } }
 }
 fn link(table: &mut HashMap<String, Vec<(String, i32)>>, e: (&str, &str, i32)) { for n in [e.0, e.1] { table.entry(n.to_string()).or_default(); } table.entry(e.0.to_string()).and_modify(|l| { l.push((e.1.to_string(), e.2)); }); }
 
@@ -73,6 +103,11 @@ mod tests {
         let mut l = [1, 2, 3]; add_all(&mut l[..2], 10); assert_eq!(l, [12, -11, 3]); let mut s = ["a".to_string(), "bcd".into(), "efgh".into()]; both(&mut l, &mut s); assert_eq!(s, ["a", "", ""]); assert_eq!(l, [-11, -8, -6]);
         assert_eq!(nested(vec![vec![-1, 8], vec![14]]), [vec![6, 1], vec![0]]);
     }
+    #[test] fn parts() {
+        for f in [pancake::<i32>, |l: &mut [i32]| { into_place(l); l.to_vec() }, |l: &mut [i32]| { merge_sort(l); l.to_vec() }] { let mut l = [6, 5, -8, 3, 2, 3]; assert_eq!(f(&mut l), [-8, 2, 3, 3, 5, 6]); assert_eq!(l, [-8, 2, 3, 3, 5, 6]); }
+        let names = || ["pear", "fig", "apple", "date"].map(String::from); let mut s = names(); pancake(&mut s); assert_eq!(s, ["apple", "date", "fig", "pear"]); let mut s = names(); into_place(&mut s); assert_eq!(s, ["apple", "date", "fig", "pear"]); let mut s = names(); merge_sort(&mut s); assert_eq!(s, ["apple", "date", "fig", "pear"]);
+        assert_eq!(pieces(), (vec![1, 0, 7, 100, 9, 50, 60, -8, 7, -9], [1, 2, 4, 3, 10, 9], 11)); let mut m = vec![vec![1, 2, 3], vec![4, 5, 6], vec![7, 8, 9]]; swapped(&mut m); assert_eq!(m, [vec![5, 4, 6], vec![1, 2, 3], vec![7, 16, 18]]);
+    }
     #[test] fn arrays() { assert_eq!(turned(0x01020304), 0x02030401); assert_eq!(copied(0x01020304), ([1, 2, 3, 4], [2, 0xfd, 0xfc, 0xfb])); assert_eq!(words(&[1, 0x0a000000]), [0, 0, 0, 1, 10, 0, 0, 0]); }
     #[test] fn others() {
         let mut t = Tree::new("m".to_string()); for s in ["c", "x", "a", "d", "z"] { t.add(s.into()); } assert_eq!(t.walk(), ["a", "c", "d", "m", "x", "z"]);
@@ -80,6 +115,12 @@ mod tests {
         let mut h = Heap::small(); for x in [5, 2, 8, 1] { h.put(x); } assert_eq!(h.l, [1, 2, 8, 5]); assert_eq!(nearest(&[('a', 5), ('b', 1), ('c', 5), ('d', 3)]), ['b', 'd', 'c', 'a']);
         let e = [(1, 2), (1, 3), (2, 4), (3, 4), (4, 1)]; assert_eq!(reach(&e, Node(1), Node(4)), Some(vec![1, 2, 3, 4])); assert_eq!(reach(&e, Node(1), Node(9)), None);
         let mut t = HashMap::new(); link(&mut t, ("a", "b", 3)); link(&mut t, ("a", "c", 4)); assert_eq!(t["a"], [("b".into(), 3), ("c".into(), 4)]); assert!(t["b"].is_empty());
+        assert_eq!(once(&[(1, 9), (1, 3), (2, 4), (1, 9), (1, 5)], 1), [9, 3, 5]); let mut t = Tied { t: HashMap::new() }; t.tie("x", 1); t.tie("x", 2); t.tie("y", 3); assert_eq!((&t.t["x"][..], &t.t["y"][..]), (&[1, 2][..], &[3][..]));
+    }
+    #[test] fn through_a_function() {
+        let new = || Shelf { t: [("x".to_string(), vec![0])].into(), n: [("x".to_string(), 1)].into(), l: vec![3, 2, 1], s: vec![(1, "a".into())] }; let run = |f: fn(&mut Shelf)| { let mut s = new(); f(&mut s); (s.t["x"].clone(), s.n["x"], s.l, s.s.remove(0)) }; let a = || (1, "a".to_string());
+        assert_eq!(run(Shelf::kept_number), (vec![0], 3, vec![3, 2, 1], a())); assert_eq!(run(Shelf::kept_list), (vec![0, 3, 4], 1, vec![3, 2, 1], a())); assert_eq!(run(Shelf::if_there), (vec![0, 1], 8, vec![3, 2, 1], a())); assert_eq!(run(Shelf::each), (vec![0, 1], 2, vec![4, 3, 2], a()));
+        assert_eq!(run(Shelf::in_place), (vec![0], 2, vec![8, 9, 1], (4, "az".into()))); assert_eq!(run(|s| assert_eq!(s.then_compiled(), 9)), (vec![0], 1, vec![5, 2, 1], (2, "new".into()))); assert_eq!(run(Shelf::in_turn), (vec![0], 1, vec![2, 3, 3, 0, 4], a())); assert_eq!(run(Shelf::matched), (vec![0], -1, vec![42, 2, 1], a()));
     }
     #[test] fn numbers_behind_a_reference() { assert_eq!(euclid(101, 13), (1, 4, -31)); assert_eq!(walk(2), [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (0, 2)]); }
     #[test] fn sizes() { let mut g = Grid::<2, 3>::one(); g.at[1][2] = 5; assert_eq!((g.sum(), g[[1, 2]], g[[0, 1]]), (7, 5, 0)); let r = Raw::new(4); assert_eq!(r.get(), 4); r.free(); }

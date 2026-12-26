@@ -807,7 +807,7 @@ fn finish_as(key: &str, r: R, had: bool) -> V {
     }
 }
 /// Memory gets the changes made through `&mut` arguments.
-fn settle(key: &str, lent: &[V], failed: bool) { for v in lent { if let V::Ext(x) = v { let r = x.flush(); x.close(); if r.is_none() && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } } }
+fn settle(key: &str, lent: &[V], failed: bool) { if aliased() && !failed { settle_aliases(&[]); } for v in lent { if let V::Ext(x) = v { let r = x.flush(); x.close(); if r.is_none() && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } } }
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { wrong_as(key, false) }
 fn wrong_as(key: &str, had: bool) -> ! { finish_as(key, un(format!("the value it returned has an unexpected type{}", missed())), had); unreachable!() }
@@ -855,8 +855,10 @@ impl Entry {
         self.had = p.fns[id as usize].over.get();
         let mut i = In::new(p, Rc::new(Auto::default())); i.live = true;
         let lent = a.clone();
+        let _outer = Outer::new();
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
         drop(i);
+        if self.lazy && aliased() && r.is_ok() { settle_aliases(&[]); }
         if self.lazy { for v in &lent { if let V::Ext(x) = v { x.flush(); } } } else { settle(key, &lent, r.is_err()); }
         finish_as(key, r, self.had)
     }
@@ -1004,6 +1006,7 @@ impl Auto {
         let (path, full) = named(path);
         let path = last_two(path);
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { return Some(Ok((l.iter().find(|x| x.0 == p)?.1)())); } } }
+        if aliased() { settle_aliases(a); }
         let whole = a.clone();
         let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(v.clone(), &mut back); }
         if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
@@ -1017,6 +1020,7 @@ impl Auto {
         let l = g.methods.get(name)?;
         let mut all = vec![r.clone()];
         let mut back = vec![]; for v in a.iter() { all.push(i.lend(v.clone(), &mut back)); }
+        if aliased() { settle_aliases(&all); }
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         let r = { let _on = Active::new(i); (s.call)(all) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }

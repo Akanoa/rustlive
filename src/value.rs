@@ -184,7 +184,49 @@ pub fn vacant<X>(p: *const X) -> bool { vacant_in(p as usize, std::mem::size_of:
 pub fn vacant_in(a: usize, n: usize) -> bool {
     MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<usize> = m.range(a..a + n.max(1)).copied().collect(); for x in &l { m.remove(x); } !l.is_empty() })
 }
-impl Drop for Ext { fn drop(&mut self) { if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.ptr_eq(&Weak::new()) && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && Rc::strong_count(m) > 1)) && !std::thread::panicking() { self.flush(); } } }
+// ---- `&mut` that a function gave us ----
+thread_local! {
+    /// They point into something that we see as well, and what changes through them has to get there:
+    /// no later than when the statement is over. After that it is whoever they borrow from who changes it.
+    // Left alone at the end of a thread, when there is nothing to write back to.
+    static ALIASES: RefCell<std::mem::ManuallyDrop<Vec<Rc<Ext>>>> = const { RefCell::new(std::mem::ManuallyDrop::new(vec![])) };
+    static SOME: Cell<bool> = const { Cell::new(false) };
+}
+#[inline(always)]
+pub fn aliased() -> bool { SOME.with(|s| s.get()) }
+impl V { fn hold(&self) { if let V::Ext(x) = self { ALIASES.with(|l| l.borrow_mut().push(x.clone())); SOME.with(|s| s.set(true)); } } }
+/// Does somebody else have what is in it, or a part of that?
+fn used(v: &V) -> bool { match v { V::A(x) => Rc::strong_count(x) > 1, V::D(x) => Rc::strong_count(x) > 1 || x.f.borrow().iter().any(|v| !matches!(v, V::Ext(_)) && used(v)), V::M(x) => Rc::strong_count(x) > 1, V::S(x) => Rc::strong_count(x) > 1, _ => false } }
+/// Everything that was changed through one goes to memory, and whoever it was borrowed from sees it.
+/// `now`: these are used again, so that nobody can use what was borrowed from them any more.
+#[cold]
+pub fn settle_aliases(now: &[V]) {
+    let l = ALIASES.with(|l| std::mem::take(&mut **l.borrow_mut())); let mut stay = vec![];
+    for x in l {
+        // Whoever it is a part of does that.
+        let part = x.root.upgrade().map_or(false, |r| r.seen.borrow().is_some());
+        if !part && x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
+        let over = x.owner.iter().flat_map(|o| o.iter()).any(|o| if let V::Ext(o) = o { now.iter().any(|n| matches!(n, V::Ext(n) if Rc::ptr_eq(n, o) || n.at(o.addr(), o.vt.id))) } else { false });
+        if over { x.close(); continue; }
+        if part { stay.push(x); continue; }
+        // Parts of it that somebody has go on without it.
+        if !x.seen.borrow().as_ref().map_or(false, used) {
+            let seen = x.seen.borrow_mut().take();
+            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if Rc::strong_count(x) > 1 && !x.shared && x.opens() { out.push(x.clone()); } }; match v { V::A(a) => a.v.borrow().iter().for_each(&mut one), V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
+            if let Some(v) = &seen { parts(v, &mut stay); }
+            if Rc::strong_count(&x) == 1 { continue; }
+        }
+        stay.push(x);
+    }
+    ALIASES.with(|l| { let mut l = l.borrow_mut(); l.append(&mut stay); SOME.with(|s| s.set(!l.is_empty())); });
+}
+/// Those of the function that called us, while this lives.
+pub struct Outer(Vec<Rc<Ext>>);
+impl Outer { pub fn new() -> Outer { Outer(if aliased() { SOME.with(|s| s.set(false)); ALIASES.with(|l| std::mem::take(&mut **l.borrow_mut())) } else { vec![] }) } }
+impl Drop for Outer { fn drop(&mut self) { if !aliased() && self.0.is_empty() { return; } let mine = ALIASES.with(|l| std::mem::replace(&mut **l.borrow_mut(), std::mem::take(&mut self.0))); SOME.with(|s| s.set(ALIASES.with(|l| !l.borrow().is_empty()))); if std::thread::panicking() { std::mem::forget(mine); } } }
+/// Its memory is not what they have seen of it any more.
+fn over_for(x: &Ext) { ALIASES.with(|l| l.borrow().iter().for_each(|a| if a.owner.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if std::ptr::eq(&**o, x) || o.at(x.addr(), x.vt.id))) { a.close(); })); }
+impl Drop for Ext { fn drop(&mut self) { if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && Rc::strong_count(m) > 1)) && !std::thread::panicking() { self.flush(); } } }
 impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, me: me.clone(), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), drop: vt.drop })), Weak::new(), false, owner) }
@@ -194,7 +236,10 @@ impl Ext {
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
         let (mem, root, up, owner) = CTX.with(|c| c.borrow().as_ref().map_or((None, Weak::new(), false, None), |c| (c.mem.clone(), c.root.clone(), c.shared, c.owner.clone())));
-        Self::make(vt, p as *mut (), mem, root, shared || up, owner)
+        let alias = owner.is_some() && !shared && !up && vt.open.is_some() && root.strong_count() == 0;
+        let v = Self::make(vt, p as *mut (), mem, root, shared || up, owner);
+        if alias { v.hold(); }
+        v
     }
     fn within<X>(&self, f: impl FnOnce() -> X) -> X {
         let root = if self.root.strong_count() > 0 { self.root.clone() } else { self.me.clone() };
@@ -320,7 +365,7 @@ impl Ext {
         self.busy.set(true);
         let r = self.within(|| unsafe { s(p as *mut (), &v) });
         self.busy.set(false);
-        if r? { self.refresh(); for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
+        if r? { self.refresh(); if aliased() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
     }
     /// Called before compiled code can see this value.
@@ -376,6 +421,13 @@ impl Ext {
 fn vacant_at(a: usize, n: usize) -> bool { MOVED.with(|m| m.borrow().range(a..a + n.max(1)).next().is_some()) }
 /// Puts new contents into objects the interpreter already holds.
 pub fn graft(old: &V, new: V) {
+    // Compiled code only put them in another order: these are the very same ones.
+    fn moved(o: &[V], n: &[V]) -> bool {
+        let id = |v: &V| match v { V::D(x) => Rc::as_ptr(x) as *const () as usize, V::A(x) => Rc::as_ptr(x) as *const () as usize, V::S(x) => Rc::as_ptr(x) as *const () as usize, V::M(x) => Rc::as_ptr(x) as *const () as usize, V::Ext(x) => Rc::as_ptr(x) as *const () as usize, _ => 0 };
+        if o.iter().zip(n).all(|(o, n)| id(n) == 0 || id(o) == id(n)) && o.len() >= n.len() { return false; }
+        let had: std::collections::HashSet<usize> = o.iter().map(id).filter(|i| *i != 0).collect();
+        n.iter().any(|n| had.contains(&id(n)))
+    }
     // Someone may hold a pointer to this very field: it stays the same pointer.
     fn keep(o: &V, n: V) -> V {
         match (o, &n) {
@@ -387,7 +439,7 @@ pub fn graft(old: &V, new: V) {
             _ => n,
         }
     }
-    let list = |a: &RefCell<Vec<V>>, b: &RefCell<Vec<V>>| { let o = std::mem::take(&mut *a.borrow_mut()); let n = std::mem::take(&mut *b.borrow_mut()); let r = n.into_iter().enumerate().map(|(i, n)| match o.get(i) { Some(o) => keep(o, n), None => n }).collect(); *a.borrow_mut() = r; };
+    let list = |a: &RefCell<Vec<V>>, b: &RefCell<Vec<V>>| { let o = std::mem::take(&mut *a.borrow_mut()); let n = std::mem::take(&mut *b.borrow_mut()); if moved(&o, &n) { *a.borrow_mut() = n; return; } let r = n.into_iter().enumerate().map(|(i, n)| match o.get(i) { Some(o) => keep(o, n), None => n }).collect(); *a.borrow_mut() = r; };
     match (old, &new) {
         (V::D(a), V::D(b)) if Rc::ptr_eq(a, b) => {}
         (V::D(a), V::D(b)) => { if a.var.get() == b.var.get() { list(&a.f, &b.f) } else { a.var.set(b.var.get()); a.f.swap(&b.f) } }
@@ -400,6 +452,8 @@ pub fn graft(old: &V, new: V) {
         }
         (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) => {}
         (V::Ext(a), V::Ext(b)) if Rc::ptr_eq(a, b) || a.at(b.addr(), b.vt.id) => {}
+        // It goes into its memory when somebody looks there.
+        (V::Ext(a), V::A(_)) if !a.shared && a.vt.key.is_empty() && matches!(a.open(), Some(V::A(_))) => graft(&a.open().unwrap(), new),
         // An argument that was only to look at.
         (_, V::Unit) => {}
         // It has no place where the change could go. Nobody may believe that it did.
@@ -466,7 +520,9 @@ pub struct K(pub V);
 impl PartialEq for K { fn eq(&self, o: &K) -> bool { cmp_v(&self.0, &o.0) == Ordering::Equal } }
 impl Eq for K {}
 impl PartialOrd for K { fn partial_cmp(&self, o: &K) -> Option<Ordering> { Some(self.cmp(o)) } }
-impl Ord for K { fn cmp(&self, o: &K) -> Ordering { cmp_v(&self.0, &o.0) } }
+impl Ord for K { fn cmp(&self, o: &K) -> Ordering { let was = SORTS.with(|s| s.replace(true)); let r = cmp_v(&self.0, &o.0); SORTS.with(|s| s.set(was)); r } }
+// A map of ours needs an order, whatever its keys have.
+thread_local!(static SORTS: Cell<bool> = const { Cell::new(false) });
 
 pub fn str_of(v: &V) -> Option<Rc<str>> {
     match v { V::Str(s) => Some(s.clone()), V::S(s) => Some(Rc::from(s.borrow().as_str())), _ => None }
@@ -514,7 +570,10 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
             }
             x.len().cmp(&y.len())
         }
-        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) => x.cmp(y).unwrap_or(Ordering::Less),
+        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some() => x.cmp(y).unwrap_or(Ordering::Less),
+        // Equal or not is no order. What we can look into has one.
+        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && SORTS.with(|s| s.get()) && x.open().is_some() && y.open().is_some() => cmp_v(&x.open().unwrap(), &y.open().unwrap()),
+        (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some() => { let o = x.cmp(y).unwrap_or(Ordering::Less); if o != Ordering::Equal && SORTS.with(|s| s.get()) && x.vt.debug.is_none() { ODD.with(|o| o.set((true, o.get().1, true))); } o }
         (V::Ext(x), _) if x.opens() => x.open().map_or(Ordering::Less, |x| cmp_v(&x, b)),
         (_, V::Ext(y)) if y.opens() => y.open().map_or(Ordering::Less, |y| cmp_v(a, &y)),
         (V::Unit, V::Unit) => Ordering::Equal,

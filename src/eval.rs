@@ -55,7 +55,7 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { /** The next call is one that compiled code sent us. */ pub direct: bool, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
+pub struct In { /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
@@ -89,7 +89,7 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 }
 
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { direct: false, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -112,7 +112,7 @@ impl In {
             let mut back = vec![];
             let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect();
             let key = f.key.clone();
-            self.host.note(&key);
+            self.host.note(&key); if aliased() { settle_aliases(&a); }
             let r = n(a); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
@@ -121,13 +121,14 @@ impl In {
             let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             let h = self.host.clone();
             let key = f.key.clone();
+            if aliased() { settle_aliases(&a); }
             if let Some(r) = h.instance(self, &key, &a) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
         }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             let had = self.stack.split_off(nb); let mut back = vec![];
             let a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect();
-            self.host.note(&self.p.fns[id as usize].key);
+            self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
             let r = n(a.clone()); if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
@@ -146,9 +147,9 @@ impl In {
         let old = std::mem::replace(&mut self.base, nb);
         let mut r = Ok(V::Unit);
         for (i, p) in &c.pats { let v = self.stack[nb + *i as usize].clone(); if let Err(e) = self.bind(p, v) { r = Err(e); } }
-        let n = self.temps.len();
+        let (n, k) = (self.temps.len(), self.parts.len());
         if r.is_ok() { r = self.ev(&c.body); }
-        self.release(n);
+        self.release(n); if self.parts.len() > k { self.settle(k); }
         match &r { Ok(v) => self.leave(v, nb, c.nslots), Err(e) => if let Ctl::Return(v) = &**e { self.leave(v, nb, c.nslots) } }
         self.stack.truncate(nb);
         self.base = old;
@@ -368,6 +369,9 @@ impl In {
         if self.p.guards { return match self.through(b, f)? { Ok(x) => Ok(x), Err(b) => { let o = self.inside(b); self.field(&o, f) } }; }
         let o = self.inside(b); self.field(&o, f)
     }
+    /// What changed in parts of lists goes back to where it belongs.
+    #[inline(never)]
+    fn settle(&mut self, n: usize) { while self.parts.len() > n { let (to, at, l) = self.parts.pop().unwrap(); let l = l.v.borrow().clone(); let mut to = to.v.borrow_mut(); if let Some(t) = to.get_mut(at..at + l.len()) { t.clone_from_slice(&l); } } }
     /// What will be changed: on the way there, everything goes through `DerefMut`.
     fn reach(&mut self, n: &N) -> R {
         if !self.p.guards { return self.ev(n); }
@@ -498,7 +502,7 @@ impl In {
             }
             N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
             N::If(c, t, e) => if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
-            N::Block(v, t) => { let n = self.temps.len(); for s in v { self.ev(s)?; self.release(n); } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
+            N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
             N::Call(f, a) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
@@ -582,7 +586,7 @@ impl In {
             }
             N::Scope(..) => unreachable!("handled in ev"),
             N::If(c, t, e) => return if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
-            N::Block(v, t) => { let n = self.temps.len(); for s in v { self.ev(s)?; self.release(n); } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
+            N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
             N::Call(f, a) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
@@ -607,6 +611,18 @@ impl In {
             }
             N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
             N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
+            N::Part(b, i) => {
+                let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
+                let (V::A(a), V::Range(r)) = (&b, &i) else { return if let V::Range(_) = &i { un("a `&mut` to a part of something that is not a list") } else { self.index(b, i) } };
+                let (s, e) = self.bounds(r, a.v.borrow().len())?;
+                let l = Rc::new(Arr { v: RefCell::new(a.v.borrow()[s..e].to_vec()), copy: false });
+                self.parts.push((a.clone(), s, l.clone())); V::A(l)
+            }
+            N::Within(x) => {
+                /// Is there something in it that still points into a list?
+                fn holds(v: &V) -> bool { match v { V::It(_) => true, V::D(d) if d.tid <= ERROR || d.tid == TUPLE => d.f.borrow().iter().any(holds), v => v.is_ptr() } }
+                let k = self.parts.len(); let v = self.ev(x)?; if !holds(&v) { self.settle(k); } return Ok(v);
+            }
             N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v);
                 // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
                 if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; /* Only a `Copy` type can come out of a reference this way. */ if d.tid > ERROR && !t.copy && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
