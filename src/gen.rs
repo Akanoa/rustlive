@@ -190,6 +190,13 @@ fn clean(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
 }
 /// A module of `core` or `alloc`.
 fn of_std(x: &str) -> bool { matches!(x, "str" | "slice" | "num" | "char" | "f32" | "f64" | "bool" | "array" | "option" | "result" | "iter" | "fmt" | "cmp" | "ops" | "mem" | "ptr" | "cell" | "hash" | "convert" | "default" | "clone" | "marker" | "any" | "borrow" | "ascii" | "time" | "net" | "pin" | "future" | "task" | "panic" | "vec" | "string" | "boxed" | "rc" | "sync" | "collections") }
+/// A parameter that is a source of bytes: it is another one after each call.
+fn streams(f: &FnE, t: &Type) -> bool {
+    let is = |t: TokenStream| crate::prog::idents(t).iter().any(|i| matches!(i.as_str(), "Read" | "BufRead" | "Seek"));
+    if let Type::ImplTrait(t) = t { return is(t.bounds.to_token_stream()); }
+    let s = txt(t); let of = |g: &syn::Generics| g.type_params().any(|p| p.ident == s && is(p.bounds.to_token_stream())) || g.where_clause.iter().flat_map(|w| &w.predicates).any(|w| matches!(w, syn::WherePredicate::Type(w) if txt(&w.bounded_ty) == s && is(w.bounds.to_token_stream())));
+    of(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| of(&i.2))
+}
 fn squeezed(s: &str) -> String { s.chars().filter(|c| !c.is_whitespace()).collect() }
 /// `&mut impl Write` to `&mut Impl0`.
 fn named_impls(s: &mut String, l: &[(String, String)]) {
@@ -496,6 +503,8 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("VecDeque", [x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
         ("HashSet" | "BTreeSet", [k]) => format!("rt::Of::or_whole({v}, |v| rt::Of::singles(v, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?),
+        ("RangeFrom" | "RangeTo" | "RangeToInclusive", [x]) => { let n = ty_name(t); let (a, b, k) = match &*n { "RangeFrom" => (0, 1, "x.."), "RangeTo" => (1, 0, "..x"), _ => (1, 0, "..=x") }; format!("rt::Of::or_whole({v}, |v| {{ let V::Range(r) = v else {{ return None }}; if r.2 != {} || !matches!(r.{b}, V::Unit) {{ return None; }} let x = {}?; Some({k}) }})", n == "RangeToInclusive", from_v(x, &format!("r.{a}.clone()"))?) }
+        ("RangeFull", []) => format!("{{ let _ = {v}; Some(..) }}"),
         ("Box", [x]) if boxed(t) => format!("{}.map(Box::new)", from_v(x, v)?),
         ("Range" | "RangeInclusive", [x]) => format!("rt::Of::or_whole({v}, |v| {{ let V::Range(r) = v else {{ return None }}; let (a, b) = ({}?, {}?); if r.2 != {inc} {{ return None; }} Some(a{dots}b) }})", from_v(x, "r.0.clone()")?, from_v(x, "r.1.clone()")?, inc = ty_name(t) == "RangeInclusive", dots = if ty_name(t) == "Range" { ".." } else { "..=" }),
         // Errors made by an interpreted `anyhow!` start out as plain text.
@@ -529,6 +538,8 @@ fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> {
         ("Vec" | "VecDeque", [x]) => format!("rt::vec_ok({v}, |v| {})", fits(x, "v", by_ref)?),
         ("HashMap" | "BTreeMap", [_, _]) | ("HashSet" | "BTreeSet", [_]) => format!("rt::map_ok({v})"),
         ("Range" | "RangeInclusive", [x]) if prim(x) => format!("rt::range_ok({v}, {}, |v| {})", ty_name(t) == "RangeInclusive", fits(x, "v", by_ref)?),
+        ("RangeFrom" | "RangeTo" | "RangeToInclusive", [x]) => { let n = ty_name(t); let (a, b) = if n == "RangeFrom" { (0, 1) } else { (1, 0) }; format!("(::rustlive::fits!({}; {v}, {by_ref}) || matches!({v}, V::Range(r) if r.2 == {} && matches!(r.{b}, V::Unit) && {}))", fixed(t), n == "RangeToInclusive", fits(x, &format!("&r.{a}"), by_ref)?) }
+        ("RangeFull", []) => format!("matches!({v}, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit)))"),
         ("Box", [x]) if boxed(t) => fits(x, v, by_ref)?,
         ("Error", _) if txt(t).replace(' ', "").ends_with("anyhow::Error") => format!("(::rustlive::fits!({}; {v}, {by_ref}) || matches!({v}, V::D(d) if d.tid == ERROR))", fixed(t)),
         _ if open(t) => format!("::rustlive::any::fits::<{}>({v}, {by_ref})", txt(t)),
@@ -1584,6 +1595,8 @@ impl Gen {
                 // It may be a `Self` without a size.
                 Type::Reference(r) if f.of_trait.is_some() && k == 0 && n == "self" => format!("::rustlive::any::Any::{}({n})", if r.mutability.is_some() { "me_mut" } else { "me" }),
                 Type::Reference(r) if mentions(&t, &loose) || txt(&t).contains("impl ") => format!("::rustlive::any::Shape::to_v(&{}*{n})", if r.mutability.is_some() { "mut " } else { "" }),
+                // What is read of it is gone, also if it is a `&[u8]`.
+                t if streams(f, t) => format!("::rustlive::any::as_it_is({n})"),
                 t if mentions(t, &loose) || txt(t).contains("impl ") => format!("::rustlive::any::Shape::to_v({n})"),
                 Type::Reference(r) => {
                     let (e, mu) = (&*r.elem, r.mutability.is_some());

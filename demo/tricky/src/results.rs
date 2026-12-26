@@ -123,6 +123,11 @@ impl Quiet for std::io::Result<()> {
 }
 fn closed(k: Option<std::io::ErrorKind>) -> Result<(), String> { let r = match k { Some(k) => Err(std::io::Error::from(k)), None => Ok(()) }; r.quiet("me") }
 
+struct Shown(Option<std::path::PathBuf>);
+impl std::fmt::Display for Shown { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { let p = self.0.clone(); write!(f, "[{}] {}", p.clone().unwrap_or_default().display(), p.unwrap_or_default().iter().count()) } }
+#[derive(Debug, PartialEq)] struct Left(u8); impl Default for Left { fn default() -> Self { Left(9) } }
+#[derive(Debug, PartialEq)] struct Kept { at: std::path::PathBuf, n: Left, l: Vec<u8> }
+impl Kept { fn empty(&mut self) -> (std::path::PathBuf, Left, Vec<u8>) { (std::mem::take(&mut self.at), std::mem::take(&mut self.n), std::mem::replace(&mut self.l, vec![5])) } }
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +136,6 @@ mod tests {
     #[test] fn t_defaults() { assert_eq!(defaults(), "hello pen!; welcome!; hello byte 7!; true hello new false; hello TEXT; Some(10) Some(2); Some(\"pen\") 5 Some(5) 3 [5, 1, 2]"); }
     #[test] fn t_iterators() { assert_eq!(iterators(), "(3, Some(\"pad\"), Some(\"pen\"), 1) [\"pen\", \"pad\"] [(\"pen\", 2), (\"ink\", 19)] 0 2 0 \"aabb\" [4, 7, 10, 4, 7, 10] pad-ink-pen"); }
     #[test] fn t_others() { assert_eq!(others(), "[12.0, 9.0] 1 12 nothing there,broken 4,broken 5,123456 is too long,invalid digit found in string,42 Ok('q') empty only 3 many (12) 5-"); }
+    #[test] fn nothing_there() { assert_eq!(Shown(None).to_string(), "[] 0"); assert_eq!(Shown(Some("a".into())).to_string(), "[a] 1"); let mut k = Kept { at: "/x".into(), n: Left(7), l: vec![1] }; assert_eq!(k.empty(), ("/x".into(), Left(7), vec![1])); assert_eq!(k, Kept { at: "".into(), n: Left(9), l: vec![5] }); }
     #[test] fn t_what_is_left() { use std::io::ErrorKind::*; assert_eq!((closed(None), closed(Some(BrokenPipe)), closed(Some(NotFound))), (Ok(()), Err("gone".into()), Err("me: NotFound".into()))); }
 }

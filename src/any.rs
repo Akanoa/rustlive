@@ -90,6 +90,8 @@ macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
     }
 } }
+/// The value itself, and nobody looks into it: a `&[u8]` that is read from gets shorter.
+pub fn as_it_is<X>(x: X) -> V { Ext::own(x, X::VT) }
 /// All that an iterator gives.
 /// An iterator that we made, for compiled code to go over: all that is in it, one after the other.
 pub fn goes_over<X>(v: V) -> Option<std::vec::IntoIter<X>> { let l = match &v { V::It(i) => crate::rt::drained(i)?, _ => list_of(v.clone())? }; Of::all(l, from).map(|l: Vec<X>| l.into_iter()) }
@@ -151,6 +153,16 @@ other!([X] std::ops::Range<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.s
     |x, s| if X::PLAIN.is_some() { range(see(&x.start), see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, false).map(|x| x.0..x.1)));
 other!([X] std::ops::RangeInclusive<X>, |x| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::own(x) },
     |x, s| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, true).map(|x| x.0..=x.1)));
+// Open on one side.
+fn end<X>(v: V, inc: bool, first: bool) -> Option<X> { let V::Range(r) = v else { return None }; let (x, no) = if first { (&r.0, &r.1) } else { (&r.1, &r.0) }; if r.2 != inc || !matches!(no, V::Unit) { return None; } from(x.clone()) }
+other!([X] std::ops::RangeFrom<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.start), V::Unit, false) } else { Of::own(x) },
+    |x, s| if X::PLAIN.is_some() { range(see(&x.start), V::Unit, false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, true).map(|x| x..)));
+other!([X] std::ops::RangeTo<X>, |x| if X::PLAIN.is_some() { range(V::Unit, Shape::to_v(x.end), false) } else { Of::own(x) },
+    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, false).map(|x| ..x)));
+other!([X] std::ops::RangeToInclusive<X>, |x| if X::PLAIN.is_some() { range(V::Unit, Shape::to_v(x.end), true) } else { Of::own(x) },
+    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, true, false).map(|x| ..=x)));
+other!([] std::ops::RangeFull, |x| { let _: std::ops::RangeFull = x; range(V::Unit, V::Unit, false) }, |x, s| { let _ = (x, s); range(V::Unit, V::Unit, false) },
+    |v| Of::or_whole(v, |v| matches!(v, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit))).then_some(..)));
 // What a reference points to stays for good: nobody can tell how long it is needed.
 other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x, true) }, |v| at(v, false).map(|p| unsafe { &*p });
     // The interpreter has what it points to.

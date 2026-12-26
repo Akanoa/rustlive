@@ -186,6 +186,11 @@ pub fn sites(b: &Block) -> Vec<(String, (usize, usize))> {
     struct F(Vec<(String, (usize, usize))>);
     impl<'a> syn::visit::Visit<'a> for F {
         fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) { if m.method == "unwrap_or_default" || m.method == "or_default" { let s = m.method.span().start(); self.0.push((m.method.to_string(), (s.line, s.column))); } syn::visit::visit_expr_method_call(self, m); }
+        // `write!(f, "{}", x.unwrap_or_default())`: what a macro is given is code as well.
+        fn visit_macro(&mut self, m: &'a syn::Macro) {
+            let l: Vec<Expr> = if let Ok(l) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) { l.into_iter().collect() } else if let Ok(MatchesArgs(e, _, g)) = m.parse_body() { std::iter::once(e).chain(g).collect() } else if let Ok(RepeatArgs(a, b)) = m.parse_body() { vec![a, b] } else { return };
+            for e in &l { let mut f = F(vec![]); syn::visit::Visit::visit_expr(&mut f, e); self.0.append(&mut f.0); }
+        }
         fn visit_expr_call(&mut self, c: &'a ExprCall) { if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); let n: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect(); if n.len() == 2 { self.0.push((format!("{}.{}", n[1], n[0]), (s.line, s.column))); } } syn::visit::visit_expr_call(self, c); }
     }
     let mut f = F(vec![]);
@@ -784,7 +789,7 @@ impl<'p> Lw<'p> {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
-        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "from_fn" | "successors"));
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));

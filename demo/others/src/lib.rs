@@ -1,7 +1,7 @@
 //! Types and macros of other crates, in an older edition. `check.sh` runs these tests with
 //! each function interpreted alone, and with all of them.
 use ahash::AHashMap;
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, Input};
 use anyhow::{anyhow, bail, Context};
 use dashmap::DashMap;
 use std::borrow::Cow;
@@ -30,6 +30,7 @@ fn holes(s: &str) -> usize {
     while let Some(m) = a.find(rest) { n += m.pattern().as_u32() as usize + 1; rest = &rest[m.end()..]; }
     n
 }
+fn after(s: &str) -> Vec<usize> { let a = AhoCorasick::new(["b"]).unwrap(); let at = |i: Input| a.find(i).map_or(0, |m| m.start()); vec![at(Input::new(s).range(2..)), at(Input::new(s).range(..2)), at(Input::new(s).range(..=4)), at(Input::new(s).range(..)), at(Input::new(s).range(3..5))] }
 fn has(s: &str) -> bool { AhoCorasick::new(["b", "c"]).unwrap().is_match(s) || AhoCorasick::new(["x", "y", "z"]).unwrap().is_match(s) }
 fn bytes(n: u32) -> u32 { u32::from_be_bytes(n.to_le_bytes()) }
 
@@ -64,6 +65,7 @@ fn printed(d: std::time::Duration, p: &Path, q: &Quiet, a: std::net::Ipv4Addr) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn open_ranges() { assert_eq!(after("abab b"), [3, 1, 1, 1, 3]); }
     #[test] fn maps_of_others() { for mut o in vec![Counts::One(AHashMap::default()), Counts::Many(Arc::new(DashMap::default()))] { o.add("a".into(), 1); o.add("b".into(), 2); o.add("a".into(), 3); assert_eq!(o.all(), [("a".to_string(), 4), ("b".to_string(), 2)]); } }
     #[test] fn arrays() { assert_eq!((holes("a{}b{/.}"), has("abc"), has("z"), has("n"), bytes(1)), (10, true, true, false, 1 << 24)); }
     #[cfg(unix)] #[test] fn our_iterators() { assert_eq!(said(&"a".into(), &["b".into(), "c".into()]), "a b c c! b!"); }

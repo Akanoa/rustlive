@@ -898,10 +898,10 @@ impl In {
             "HashMap" | "BTreeMap" => map(BTreeMap::new(), false), "HashSet" | "BTreeSet" => map(BTreeMap::new(), true), "Option" => none(),
             "Box" => { let t = generic(t, 0).unwrap().clone(); return self.default(&t); }
             _ => {
-                let ty = self.p.resolve_ty("", &n);
+                let ty = self.p.tnames.get(&quote::quote!(#t).to_string().replace(' ', "")).copied().or_else(|| self.p.resolve_ty("", &n));
                 if let Some(f) = ty.and_then(|i| self.p.method(&self.p.types[i as usize].key, "default")) { return self.call(f, vec![]); }
                 if let Some(i) = ty { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("default::{}", self.p.types[i as usize].key.replace("::", ".")), &mut vec![], None) { return r; } }
-                let Some(id) = self.p.tnames.get(&quote::quote!(#t).to_string().replace(' ', "")).copied().or_else(|| self.p.resolve_ty("", &n)) else { return un(format!("{n}::default()")) };
+                let Some(id) = ty else { return un(format!("{n}::default()")) };
                 let derived = match &self.p.types[id as usize].src { Some(syn::Item::Struct(s)) => crate::prog::derives(&s.attrs, "Default"), Some(syn::Item::Enum(s)) => crate::prog::derives(&s.attrs, "Default"), _ => false };
                 if !derived { return un(format!("{n}::default(): several, or none that we can see")); }
                 let var = self.p.types[id as usize].default_var;
@@ -917,9 +917,11 @@ impl In {
         match self.strip(r.clone()) { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().clone()), copy: a.copy })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }
     }
     fn builtin(&mut self, b: &str, mut a: Vec<V>) -> R {
+        // Values of others: only compiled code can make another one, or put one where another was.
+        if matches!(b, "take" | "swap" | "replace") && matches!(self.d(a[0].clone()), V::Ext(_)) { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("mem::{b}\nstd::mem::{b}"), &mut a, None) { return r; } }
         Ok(match b {
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
-            "take" => { let now = self.d(a[0].clone()); let e = self.empty_like(&now)?; let old = self.detach(&a[0]); self.write(&a[0], e)?; old }
+            "take" => { let now = self.d(a[0].clone()); let e = match &now { V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.write(&a[0], e)?; old }
             "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.write(&a[0], v)?; old }
             "swap" => { let x = self.detach(&a[0]); let y = self.detach(&a[1]); self.write(&a[0], y)?; self.write(&a[1], x)?; V::Unit }
             "max" | "min" => { let (x, y) = (self.strip(a[0].clone()), self.strip(a[1].clone())); let o = self.cmp(&x, &y)?; if (b == "max") == o.is_gt() { x } else { y } }

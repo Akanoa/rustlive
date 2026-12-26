@@ -134,6 +134,8 @@ fn halves(mut from: impl std::io::BufRead) -> std::io::Result<(usize, bool, usiz
     }
     Ok((sum, odd, empty))
 }
+trait Reads { fn first<R: std::io::BufRead>(&mut self, r: &mut R) -> u8 { let mut l = Vec::new(); r.read_until(b' ', &mut l).unwrap(); l[0] } fn all<R: std::io::BufRead>(&mut self, mut r: R) -> (u8, String) { let n = self.first(&mut r); let mut s = String::new(); r.read_line(&mut s).unwrap(); (n, s) } }
+struct Plain; impl Reads for Plain {}
 #[derive(Default)] struct Times(HashMap<String, std::time::Duration>, std::collections::BTreeMap<String, std::time::Duration>);
 impl Times { fn insert<S: ToString>(&mut self, of: S, t: std::time::Duration) -> Option<std::time::Duration> { let a = self.0.insert(of.to_string(), t); let b = self.1.insert(of.to_string(), t); if a == b { a } else { None } } }
 fn same_bytes(a: &str, b: &str) -> bool { a.split("\\\n").flat_map(str::bytes).eq(b.bytes()) }
@@ -170,6 +172,7 @@ mod tests {
     #[test] fn made_in_a_closure() { assert_eq!(made_once("y"), (258, 2, true)); }
     #[cfg(unix)] #[test] fn fields_of_others() { assert_eq!(ran(), ("hi!".into(), true, 7)); }
     #[test] fn changed_by_compiled_code() { assert_eq!(halves(&b"ab\nabc\n\nabcd"[..]).unwrap(), (13, true, 1)); assert_eq!(halves(std::io::Cursor::new("ab")).unwrap(), (3, false, 0)); }
+    #[test] fn what_is_read_is_gone() { assert_eq!(Plain.all(&b"ab cd\nef"[..]), (b'a', "cd\n".into())); assert_eq!(Plain.all(std::io::Cursor::new("x y")), (b'x', "y".into())); }
     #[test] fn what_was_there() { let s = std::time::Duration::from_secs; let mut t = Times::default(); assert_eq!([t.insert("a", s(1)), t.insert('b', s(2)), t.insert("a", s(3)), t.insert("a", s(4))], [None, None, Some(s(1)), Some(s(3))]); }
     #[test] fn iterators_compared() { assert!(same_bytes("a\\\nb", "ab")); assert!(!same_bytes("ab", "b")); }
 }
