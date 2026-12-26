@@ -50,8 +50,23 @@ pub struct FnE {
     pub built: Option<(Signature, Rc<Block>)>,
     pub code: RefCell<Option<Rc<Code>>>,
 }
-pub struct Global { pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
+pub struct Global { /** With its module. */ pub key: String, /** A `static` that can change, or that only compiled code can make: there is one of it, in the app. */ pub fixed: bool, built: Expr, pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
 
+/// Numbers and text, and lists of them.
+fn never_changes(t: &Type) -> bool { match t { Type::Reference(r) => r.mutability.is_none() && never_changes(&r.elem), Type::Array(a) => never_changes(&a.elem), Type::Slice(a) => never_changes(&a.elem), Type::Tuple(t) => t.elems.iter().all(never_changes), Type::Paren(p) => never_changes(&p.elem), Type::Path(p) => p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "str" | "bool" | "char" | "f32" | "f64")), _ => false } }
+/// A `static` that holds something the program changes: a counter, a list behind a lock. A second
+/// one, in a function that was compiled alone, would start from the beginning again. What is only
+/// made once, like a `Regex`, may be made twice.
+pub fn has_state(ty: &Type) -> bool { idents(quote::quote!(#ty)).iter().any(|i| !matches!(i.as_str(), "static" | "std" | "core" | "alloc" | "sync" | "cell" | "collections" | "string" | "vec" | "path" | "once_cell" | "regex" | "OnceLock" | "LazyLock" | "OnceCell" | "Lazy" | "Regex" | "RegexSet" | "String" | "str" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet" | "Option" | "Box" | "PathBuf" | "Path" | "bool" | "char" | "f32" | "f64") && crate::value::T::parse(i).is_none()) }
+/// Has it a `static` like that, somewhere inside?
+pub fn keeps_state(b: &Block) -> bool {
+    struct S(bool);
+    impl<'a> visit::Visit<'a> for S {
+        fn visit_item_static(&mut self, i: &'a ItemStatic) { self.0 |= !matches!(i.mutability, StaticMutability::None) || has_state(&i.ty); }
+        fn visit_macro(&mut self, m: &'a Macro) { self.0 |= idents(quote::quote!(#m)).iter().any(|i| matches!(i.as_str(), "thread_local" | "lazy_static")) || m.tokens.to_string().contains("static "); }
+    }
+    let mut s = S(false); visit::Visit::visit_block(&mut s, b); s.0
+}
 /// All names in it, but not those of lifetimes.
 pub fn idents(t: proc_macro2::TokenStream) -> Vec<String> {
     fn go(t: proc_macro2::TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, proc_macro2::TokenTree::Punct(p) if p.as_char() == '\''); match t { proc_macro2::TokenTree::Ident(i) if !was => out.push(i.to_string()), proc_macro2::TokenTree::Group(g) => go(g.stream(), out), _ => {} } } }
@@ -208,6 +223,7 @@ pub struct Prog {
     pub froms: HashMap<String, Vec<(String, u32)>>,
     pub globals: Vec<Global>,
     pub gnames: HashMap<String, u32>,
+    gsimple: HashMap<String, Vec<u32>>,
     pub aliases: HashMap<String, Type>,
     /// `use` declarations: module, then local name to full path.
     pub uses: HashMap<String, HashMap<String, String>>,
@@ -451,7 +467,7 @@ impl Prog {
                                 _ => { self.func(module, format!("{me}::{n}"), None, f.sig, f.block, Some(me.clone()), false); }
                             }
                         }
-                        ImplItem::Const(c) => self.global(module, format!("{me}::{}", c.ident), c.expr, c.ty, Some(me.clone())),
+                        ImplItem::Const(c) => self.global(module, format!("{me}::{}", c.ident), c.expr, c.ty, Some(me.clone()), false),
                         _ => {}
                     }
                 }
@@ -469,8 +485,8 @@ impl Prog {
                     }
                 }
             }
-            Item::Const(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
-            Item::Static(c) => self.global(module, c.ident.to_string(), *c.expr, *c.ty, None),
+            Item::Const(c) => self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, false),
+            Item::Static(c) => { let fixed = !matches!(c.mutability, StaticMutability::None) || !never_changes(&c.ty); self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, fixed) }
             Item::Type(t) => self.alias(module, &t),
             Item::Use(u) => { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
             Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); self.mods.insert(n.clone()); for i in items { self.item(&n, i); } } }
@@ -684,22 +700,29 @@ impl Prog {
         if depth < 8 { if let Some((m, a)) = self.alias_of(module, name) { let n = ty_name(&a.ty); if n != name || m != module { return if matches!(&*a.ty, Type::Path(p) if p.path.segments.len() > 1 && !matches!(p.path.segments[0].ident.to_string().as_str(), "crate" | "self" | "super")) { self.tnames.get(&n).copied().filter(|i| *i < 6) } else { self.resolve_deep(m, &n, depth + 1) }; } } }
         self.tnames.get(name).or_else(|| self.tsimple.get(name).and_then(|v| v.first())).copied()
     }
-    pub fn resolve_fn(&self, module: &str, segs: &[String]) -> Option<u32> {
+    pub fn resolve_fn(&self, module: &str, segs: &[String]) -> Option<u32> { self.resolve_in(module, segs, &self.fnames, &self.fsimple, &|i| &self.fns[i as usize].module) }
+    /// The same for a `const` or `static`.
+    pub fn global_of(&self, module: &str, segs: &[String]) -> Option<u32> { self.resolve_in(module, segs, &self.gnames, &self.gsimple, &|i| &self.globals[i as usize].module) }
+    fn resolve_in<'a>(&'a self, module: &str, segs: &[String], names: &HashMap<String, u32>, simple: &HashMap<String, Vec<u32>>, home: &dyn Fn(u32) -> &'a str) -> Option<u32> {
         let last = segs.last()?;
         // `crate::which(..)` starts at the top, whatever is called `which` here.
         let (mut at, mut k, mut fixed) = (Some(module), 0, false);
         while k + 1 < segs.len() { match segs[k].as_str() { "crate" => at = None, "super" => at = at.and_then(|m| m.rfind("::").map(|i| &m[..i])), "self" => {} _ => break } fixed = true; k += 1; }
         let rest = segs[k..].join("::");
         let see = |m: &str| -> Option<u32> {
-            if let Some(i) = self.fnames.get(&format!("{m}::{rest}")) { return Some(*i); }
+            if let Some(i) = names.get(&format!("{m}::{rest}")) { return Some(*i); }
             // `use crate::which::which`, or `use tools as t; t::run()`
-            let u = self.uses.get(m)?.get(&segs[k])?;
+            let Some(u) = self.uses.get(m).and_then(|u| u.get(&segs[k])) else {
+                // `use crate::limits::*`
+                let l = self.globs.get(m)?;
+                return l.iter().find_map(|g| { let g = g.trim_start_matches("crate::").trim_start_matches("self::"); let up = m.rfind("::").map_or("", |i| &m[..i]); [format!("{g}::{rest}"), format!("{m}::{g}::{rest}"), format!("lib::{g}::{rest}"), format!("main::{g}::{rest}"), g.strip_prefix("super").map_or(String::new(), |g| format!("{up}{g}::{rest}"))].iter().find_map(|p| names.get(p)).copied() });
+            };
             let p = u.trim_start_matches("crate::").trim_start_matches("self::");
             let p = if segs.len() > k + 1 { format!("{p}::{}", segs[k + 1..].join("::")) } else { p.to_string() };
-            [p.clone(), format!("{m}::{p}"), format!("lib::{p}"), format!("main::{p}")].iter().find_map(|p| self.fnames.get(p)).copied()
+            [p.clone(), format!("{m}::{p}"), format!("lib::{p}"), format!("main::{p}")].iter().find_map(|p| names.get(p)).copied()
         };
         let mut l: Vec<&str> = match at { Some(m) if fixed => vec![m], Some(m) => self.around(m).collect(), None => vec!["lib", "main"] };
-        if at.is_none() { if let Some(i) = self.fnames.get(&rest) { return Some(*i); } }
+        if at.is_none() { if let Some(i) = names.get(&rest) { return Some(*i); } }
         if fixed && at.is_some() && at != Some(module) { l.push(at.unwrap()); }
         // `use std::fs;` says what `fs::copy` is, even if there is a `fs::copy` further up.
         if !fixed && matches!(segs[k].as_str(), "std" | "core" | "alloc") { return None; }
@@ -707,7 +730,7 @@ impl Prog {
         for m in l { if let Some(i) = see(m) { return Some(i); } if !fixed && other(m) { return None; } }
         let prev = segs.len().checked_sub(2).map(|i| segs[i].as_str()).filter(|p| !matches!(*p, "self" | "super" | "crate"));
         // Not found where Rust would look, maybe because of a macro or a glob: only if there is just one.
-        let l: Vec<u32> = self.fsimple.get(last)?.iter().filter(|i| prev.map_or(true, |p| self.fns[**i as usize].module.split("::").any(|s| s == p))).copied().collect();
+        let l: Vec<u32> = simple.get(last)?.iter().filter(|i| prev.map_or(true, |p| home(**i).split("::").any(|s| s == p))).copied().collect();
         if let [i] = l.as_slice() { Some(*i) } else { None }
     }
     fn ty(&mut self, module: &str, name: String, variants: Vec<Variant>, is_enum: bool, copy: bool, default_var: usize, src: Item) {
@@ -730,7 +753,7 @@ impl Prog {
         let scope = if own { format!("{module}::{}", key.strip_prefix(&format!("{module}::")).unwrap_or(&key).replace("::", ".")) } else { module.to_string() };
         for u in u.0 { self.item(&scope, Item::Use(u)); }
         for s in &body.stmts {
-            if let Stmt::Item(i @ (Item::Fn(_) | Item::Const(_) | Item::Struct(_) | Item::Enum(_) | Item::Impl(_))) = s { self.item(&scope, i.clone()); }
+            if let Stmt::Item(i @ (Item::Fn(_) | Item::Const(_) | Item::Static(_) | Item::Struct(_) | Item::Enum(_) | Item::Impl(_))) = s { self.item(&scope, i.clone()); }
         }
         self.imp = imp; self.of_trait = of_trait;
         // The same method from another `impl` of this type is another function.
@@ -761,18 +784,22 @@ impl Prog {
         self.fns.push(FnE { of_trait: self.of_trait.clone(), key, sig, body: Rc::new(body), self_ty, module: module.into(), scope, is_test, imp: self.imp.clone(), file: self.file.clone(), native: Default::default(), over: Default::default(), live: Default::default(), built: None, code: RefCell::new(None) });
         id
     }
-    fn global(&mut self, module: &str, name: String, expr: Expr, ty: Type, self_ty: Option<String>) {
-        let g = Global { expr, ty, module: module.into(), self_ty, val: RefCell::new(None) };
-        if let Some(&i) = self.gnames.get(&name) {
-            if self.globals[i as usize].expr != g.expr {
+    fn global(&mut self, module: &str, key: String, expr: Expr, ty: Type, self_ty: Option<String>, fixed: bool) {
+        let name = key.rsplit("::").next().unwrap().to_string();
+        if let Some(&i) = self.gnames.get(&key) {
+            let old = &mut self.globals[i as usize];
+            if old.expr != expr {
+                if fixed && old.built != expr { self.stale.push(format!("static {name}")); }
                 self.changed.push(format!("const {name}"));
-                self.globals[i as usize] = g;
+                old.expr = expr; old.ty = ty; old.fixed = fixed;
                 for g in &self.globals { *g.val.borrow_mut() = None; }
             }
         } else {
             self.relower = true;
-            self.gnames.insert(name, self.globals.len() as u32);
-            self.globals.push(g);
+            let i = self.globals.len() as u32;
+            self.gnames.insert(key.clone(), i);
+            self.gsimple.entry(name).or_default().push(i);
+            self.globals.push(Global { key, fixed, built: expr.clone(), expr, ty, module: module.into(), self_ty, val: RefCell::new(None) });
         }
     }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.

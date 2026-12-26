@@ -5,6 +5,7 @@ pub mod points;
 pub mod results;
 mod names;
 mod own_way;
+mod same;
 mod shapes;
 mod state;
 mod text;

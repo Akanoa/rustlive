@@ -134,6 +134,12 @@ struct Names<'a> { top: HashSet<String>, generics: HashSet<String>, alias: &'a H
 /// (closures, query rows, type parameters) becomes `Dyn`.
 fn clean(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
     let mut s = s.replace("'{erased}", "'static");
+    // `AtomicU32` is another name for this, but only that name may be used.
+    while let Some(i) = s.find("std::sync::atomic::Atomic<").or_else(|| s.find("std::sync::atomic::Atomic::<")) {
+        let b = i + s[i..].find('<')?; let e = close(&s, b)?; let t = s[b + 1..e - 1].to_string();
+        if t.contains(' ') { return None; }
+        s.replace_range(i..e, &format!("std::sync::atomic::Atomic{}{}", t[..1].to_uppercase(), &t[1..]));
+    }
     while let Some(i) = s.find("for<'") { let e = close(&s, i + 3)?; s.replace_range(i..e, ""); }
     // `some::module::<impl Type>::f` is how rustc prints an impl far from its type.
     while let Some(i) = s.find("::<impl ") {
@@ -299,6 +305,7 @@ fn to_v(t: &Type, e: &str) -> String {
         Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_none() => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return list_v(&format!("{e}.iter()"), &see(&s.elem, "x", "true")); }
         Type::Reference(r) if r.mutability.is_some() && !shape(&r.elem) && !boxed(&r.elem) => return format!("::rustlive::lent!({e}, false)"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") => return ref_v(&r.elem, e),
+        Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) => return format!("::rustlive::own!({e})"),
         Type::Reference(r) => return format!("{{ let x = {e}; {} }}", see(&r.elem, "(&*x)", if r.mutability.is_some() { "false" } else { "true" })),
         Type::Tuple(p) if p.elems.is_empty() => return format!("{{ {e}; V::Unit }}"),
         Type::Tuple(p) => return format!("{{ let t = {e}; tuple(vec![{}]) }}", p.elems.iter().enumerate().map(|(i, t)| to_v(t, &format!("t.{i}"))).collect::<Vec<_>>().join(", ")),
@@ -1156,12 +1163,26 @@ impl Gen {
         for i in &items { if let Item::Use(u) = i { let mut u = u.clone(); u.vis = Visibility::Inherited; let _ = writeln!(out, "{}", go(quote::quote!(#u))); } }
         for i in &added {
             // One for every patch would not be one.
-            if matches!(i, Item::Static(_)) { return None; }
+            if match i { Item::Static(_) => true, Item::Fn(f) => crate::prog::keeps_state(&f.block), Item::Impl(x) => x.items.iter().any(|i| matches!(i, syn::ImplItem::Fn(f) if crate::prog::keeps_state(&f.block))), _ => false } { return None; }
             let _ = writeln!(out, "{}", go(quote::quote!(#i)));
         }
         let same = |sig: &Signature, b: &syn::Block| *sig == f.sig && *b == *f.body;
         let attrs = items.iter().find_map(|i| match i { Item::Fn(x) if same(&x.sig, &x.block) => Some(x.attrs.clone()), Item::Impl(x) => x.items.iter().find_map(|i| if let syn::ImplItem::Fn(x) = i { if same(&x.sig, &x.block) { Some(x.attrs.clone()) } else { None } } else { None }), _ => None })?;
-        let (sig, body, name) = (&f.sig, &*f.body, &f.sig.ident);
+        // Its own `static COUNT` is the one that the app has, see `inner_static`.
+        let mut body = (*f.body).clone();
+        let mut there: Vec<syn::Stmt> = vec![];
+        for s in &mut body.stmts {
+            let syn::Stmt::Item(Item::Static(x)) = &*s else { continue };
+            if !crate::prog::has_state(&x.ty) { continue; }
+            let key = format!("static {}", format!("{}::{}", f.scope, x.ident).replace("::", "."));
+            if !self.p.globals.iter().any(|g| g.fixed && g.module == f.scope && x.ident == g.key.rsplit("::").next().unwrap()) || shape(&x.ty) { return None; }
+            let (n, t) = (&x.ident, &x.ty);
+            there.push(syn::parse_quote!(let #n: &'static #t = ::rustlive::rt::static_of::<#t>(#key);));
+            *s = syn::parse_quote!({});
+        }
+        body.stmts.splice(0..0, there);
+        if crate::prog::keeps_state(&body) { return None; }
+        let (sig, body, name) = (&f.sig, &body, &f.sig.ident);
         let l = self.native(f)?;
         let l = if !bad.contains(&l.id) { l.code } else { l.alt.filter(|a| !bad.contains(&a.id))?.code };
         // The list of `rejected.txt` is for wrappers. Here the function itself is what counts.
@@ -1270,11 +1291,13 @@ impl Gen {
         }
         let over = goes_over(&ret);
         let conv = part(over.as_ref().unwrap_or(&ret), "v", &loose)?;
+        // `static COUNT: AtomicU32` inside of the function has a name only here.
+        let inner: String = self.p.globals.iter().filter(|g| g.fixed && g.module == f.scope && f.scope != f.module).map(|g| format!("rt::inner_static(&crate::__live::ME, {:?}, || {}); ", format!("static {}", g.key.replace("::", ".")), see(&g.ty, &format!("(&{})", g.key.rsplit("::").next().unwrap()), "true"))).collect();
         let with = if f.sig.asyncness.is_none() && self.has_locals(f, bad) { let t = crate::prog::type_params(f); let _ = write!(before, "let with__: fn(&mut ::rustlive::rt::Reg) = __live_here::{}{}; ", local_name(&f.key), if t.is_empty() { String::new() } else { format!("::<{}>", t.join(", ")) }); ".with(with__)".to_string() } else { String::new() };
         let (a, k) = (a.join(", "), &f.key);
         // What it returns may borrow from what it was given.
         let l = if over.is_none() && self.borrows(f, &ret) && !mentions(&ret, &loose) && !txt(&ret).contains("impl ") { (format!("unsafe {{ <{} as rt::Of>::recast(", forever(&ret)), ") }") } else { (String::new(), "") };
-        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}{}(a__, |v| {conv}){}; }} }}", l.0, if over.is_some() { "::rustlive::rt::Either::B(e__.end_iter" } else { "e__.end" }, if over.is_some() { ")" } else { l.1 }) }, alt: None })
+        Some(Line { id: format!("entry {k}"), code: if f.sig.asyncness.is_some() { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; {inner}let f = rt::enter_async(&crate::__live::ME, {k:?}, || vec![{a}], |v| {conv}); return {}f.await{}; }} }}", l.0, l.1) } else { format!("if crate::__live::on({k:?}) {{ {before}{{ use ::rustlive::{{rt, value::*}}; {inner}let e__ = rt::begin(&crate::__live::ME, {k:?}){with}; let a__ = vec![{a}]; return {}{}(a__, |v| {conv}){}; }} }}", l.0, if over.is_some() { "::rustlive::rt::Either::B(e__.end_iter" } else { "e__.end" }, if over.is_some() { ")" } else { l.1 }) }, alt: None })
     }
     /// May contain a lifetime, written or not: `Token` can be short for `Token<'src>`.
     fn borrows(&self, f: &FnE, t: &Type) -> bool {
@@ -1337,7 +1360,7 @@ impl Gen {
         l.0.iter().filter_map(|p| {
             let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
             let of = &s[s.len() - 2];
-            if of == "Self" || self.p.resolve_ty(&f.scope, of).map_or(false, |i| self.p.types[i as usize].src.is_some() || i < 6) || self.p.alias_of(&f.scope, of).is_some() || self.p.gnames.contains_key(s.last().unwrap()) { return None; }
+            if of == "Self" || self.p.resolve_ty(&f.scope, of).map_or(false, |i| self.p.types[i as usize].src.is_some() || i < 6) || self.p.alias_of(&f.scope, of).is_some() || self.p.global_of(&f.scope, &s).is_some() { return None; }
             let id = self.p.outside(&f.scope, &s);
             Some(Line { id: format!("value {} {}", f.module, id.replace('\n', " ")), code: format!("r.value({id:?}, {});", value_of(&format!("::rustlive::own!({})", txt(p)))), alt: None })
         }).collect()
@@ -1402,20 +1425,33 @@ impl Gen {
             let l = Line { id: format!("dyn {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if ::rustlive::fits!({w}; &v, true) {{ ::rustlive::arg!({w}; v, false).map(|a| ::rustlive::own!(&*rt::Of::stay(a) as &'static dyn {tr})) }} else {{ None }}));"), alt: None };
             if ok(&l) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
         } }
+        // There is only one of a `static`, and it is in the app.
+        for g in self.p.globals.iter().filter(|g| g.fixed && self.p.mods.contains(&g.module) && !self.p.is_test(&g.module)) {
+            let id = format!("static {}", g.key.replace("::", "."));
+            let l = Line { id: id.clone(), code: format!("r.value({id:?}, {});", value_of(&see(&g.ty, &format!("(&{})", g.key.rsplit("::").next().unwrap()), "true"))), alt: None };
+            if ok(&l) { tail.entry(g.module.clone()).or_default().1.push_str(&mark(&l)); }
+        }
         // `Box<dyn Trait>`, wherever the app has one, out of a value of ours.
-        let boxes: BTreeMap<String, (String, Type)> = {
+        let boxes: BTreeMap<String, (String, Type, String)> = {
             struct D(Vec<Type>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type(&mut self, t: &'a Type) { if matches!(ty_name(t).as_str(), "Box" | "Rc" | "Arc") && args(t).first().map_or(false, dynamic) { self.0.push(t.clone()); } syn::visit::visit_type(self, t); } }
             let mut out = BTreeMap::new();
-            let mut add = |m: &str, t: &Type| { let mut d = D(vec![]); syn::visit::Visit::visit_type(&mut d, &self.qualify(m, &self.unalias(m, t))); for t in d.0 { let o = args(&t).remove(0); if let Type::TraitObject(b) = &o { if iter_item(&b.bounds).is_none() { out.insert(box_key(&t), (dyn_name(&o), t)); } } } };
+            let mut add = |m: &str, t: &Type| { let mut d = D(vec![]); syn::visit::Visit::visit_type(&mut d, &self.qualify(m, &self.unalias(m, t))); for t in d.0 { let o = args(&t).remove(0); if let Type::TraitObject(b) = &o { if iter_item(&b.bounds).is_none() { out.entry(box_key(&t)).or_insert((dyn_name(&o), t, m.to_string())); } } } };
             for t in &self.p.types { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
             for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.scope, &a.ty); } } add(&f.scope, &Self::ret(&f.sig)); }
             out
         };
-        for t in self.p.types.iter().filter(|t| self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Struct(s)) if only_lifetimes(&s.generics)) || self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Enum(s)) if only_lifetimes(&s.generics))) { for (key, (tr, ty)) in boxes.iter().filter(|b| t.traits.contains(&b.1.0)) {
+        for (key, (tr, ty, at)) in boxes.iter().filter(|b| b.1.0 != "Error" && ty_name(&b.1.1) == "Box" && self.p.mods.contains(&b.1.2)) {
+            let l = Line { id: format!("unbox {key}"), code: format!("r.unbox.push(({tr:?}, |v| ::rustlive::fits!({t}; v, true), |v| ::rustlive::arg!({t}; v, false).map(|a| ::rustlive::own!(&**rt::Of::stay(a) as &'static {}))));", fixed(&{ let mut o = args(ty).remove(0); if let Type::TraitObject(o) = &mut o { o.bounds = o.bounds.iter().filter(|b| matches!(b, syn::TypeParamBound::Trait(t) if t.path.segments.last().map_or(false, |s| s.ident == tr.as_str()))).cloned().collect(); } o }), t = fixed(ty)), alt: None };
+            // Where the trait has a name.
+            if ok(&l) { tail.entry(at.clone()).or_default().1.push_str(&mark(&l)); }
+        }
+        for t in self.p.types.iter().filter(|t| self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Struct(s)) if only_lifetimes(&s.generics)) || self.types.contains(&strip(&t.key)) && matches!(&t.src, Some(Item::Enum(s)) if only_lifetimes(&s.generics))) { for (key, (tr, ty, at)) in boxes.iter().filter(|b| t.traits.contains(&b.1.0)) {
             let g = match &t.src { Some(Item::Struct(s)) => s.generics.params.len(), Some(Item::Enum(s)) => s.generics.params.len(), _ => 0 };
-            let w = if g == 0 { t.name.clone() } else { format!("{}<{}>", t.name, vec!["'static"; g].join(", ")) };
+            let at = if self.p.mods.contains(at) { at } else { &t.module };
+            let name = if *at == t.module { t.name.clone() } else { format!("crate::{}", strip(&t.key)) };
+            let w = if g == 0 { name } else { format!("{name}<{}>", vec!["'static"; g].join(", ")) };
             let l = Line { id: format!("box {key} {w} {tr}"), code: format!("r.boxes.push(({key:?}, |v| if ::rustlive::fits!({w}; &v, false) {{ ::rustlive::take!({w}; v).map(|x| ::rustlive::own!(::std::{}::new(x) as {})) }} else {{ None }}));", match ty_name(ty).as_str() { "Rc" => "rc::Rc", "Arc" => "sync::Arc", _ => "boxed::Box" }, fixed(ty)), alt: None };
-            if ok(&l) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
+            if ok(&l) { tail.entry(at.clone()).or_default().1.push_str(&mark(&l)); }
         } }
         let mut whole_any: HashSet<&str> = HashSet::new();
         for t in self.p.types.iter().filter(|t| !self.p.is_test(&t.module) && self.p.mods.contains(&t.module)) {
@@ -1434,7 +1470,8 @@ impl Gen {
             if let Some(l) = if self.plain(f) { self.native(f) } else { None }.and_then(|l| if ok(&l) { Some(l) } else if bad.contains(&format!("!{}", l.id)) { None } else { l.alt.map(|l| *l).filter(ok) }).filter(|_| self.p.mods.contains(&f.module)) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
             if let Some(l) = self.entry(f, bad).filter(ok) { sum.entry += 1;
                 if !self.plain(f) && self.p.mods.contains(&f.module) { let s = self.local_fn(f, bad, &mut reg); if !s.is_empty() { tail.entry(f.module.clone()).or_default().0.push_str(&s); } }
-                let _ = write!(reg, "r.entries.insert({:?});", f.key); 
+                let _ = write!(reg, "r.entries.insert({:?});", f.key);
+                for g in self.p.globals.iter().filter(|g| g.fixed && g.module == f.scope && f.scope != f.module) { let _ = write!(reg, "r.known.insert({:?});", format!("static {}", g.key.replace("::", "."))); } 
                 // `State(db): State<Db>`: only compiled code can open a type of another crate.
                 if crate::prog::type_params(f).is_empty() && !txt(&f.sig.inputs).contains("impl ") && self.p.mods.contains(&f.module) { if let Some(ps) = self.params(f) { for (k, a) in f.sig.inputs.iter().enumerate() {
                     let FnArg::Typed(a) = a else { continue };

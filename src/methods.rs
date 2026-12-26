@@ -313,6 +313,8 @@ impl In {
             M::join => { let sep = self.txt(&a[0])?; let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
             M::concat => { let xs = v.v.borrow(); if xs.iter().all(|x| str_of(x).is_some()) { string(xs.iter().filter_map(str_of).map(|s| s.to_string()).collect::<String>()) } else { arr(xs.iter().flat_map(|x| if let V::A(a) = x { a.v.borrow().clone() } else { vec![] }).collect()) } }
             M::windows => { let k = n(&a[0]); it(It::Own(v.v.borrow().windows(k).map(|w| arr(w.to_vec())).collect())) } M::chunks => { let k = n(&a[0]); it(It::Own(v.v.borrow().chunks(k).map(|w| arr(w.to_vec())).collect())) }
+            // In a lock, say. The other lists do not get this far.
+            M::len => us(len),
             // Only arrays have it.
             M::map if a.len() == 1 => { let xs = v.v.borrow().clone(); let mut out = Vec::with_capacity(xs.len()); for x in xs { out.push(self.call_v(&a[0], vec![x])?); } arr(out) }
             M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }

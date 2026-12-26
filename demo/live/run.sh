@@ -13,12 +13,14 @@ sees() { local t=${EPOCHREALTIME/[.,]/}; for i in $(seq ${2:-1500}); do tail -n 
 # edit NAME EXPRESSION PATTERN [ITEMS that are new in the file]
 edit() { printf '%s\n' "$4" "${O/'format!("start {}", secret(&Known { a: n }))'/$2}" > $F; printf '%-44s' "$1"; sees "$3" || bad=1; }
 printf '%-44s' "the first build"; sees "^start 14" 20000 || exit 1
+edit "a counter inside of the function"       'format!("apart {apart}")'                                                '^apart 0$'
 edit "only the text"                          'format!("one {n}")'                                                      '^one 7'
 edit "a call that nobody made before"         'format!("add {}", counter::add())'                                       '^add 1[1-9][0-9]'
 edit "another one, that sees the same number" 'format!("look {}", counter::look())'                                     "^look 1$K[0-9]"
 edit "the same for data of a thread"          'format!("here {}", counter::here::add())'                                "^here 5$K[0-9]"
 edit "and another one"                        'format!("mine {}", counter::here::look())'                               "^mine 5$K[0-9]"
 edit "what the interpreter cannot do"         'format!("wide {}", (1u128 << 100) + secret(&Known { a: n }) as u128)'     '^wide 1267650600228229401496703205390'
+edit "that counter, in a function compiled alone" 'format!("still {}", apart as i128 * (1i128 << 90))'                   '^still 0$'
 edit "something new for a thread"             'std::thread::spawn(move || format!("spawned {n}")).join().unwrap()'       '^spawned 7'
 N='#[derive(Debug)] struct New { a: u32 }'; H='fn new(a: u32) -> New { New { a } }'
 edit "a new type for a function of a library"  'counter::show(New { a: n })'                                              '^New { a: 7 }'        "$N"

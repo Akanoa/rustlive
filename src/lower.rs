@@ -26,6 +26,7 @@ pub enum P {
     Undo(Rc<str>, Vec<P>), // a parameter that only compiled code can take apart, and the names in it
     Bad, // not supported: reported when reached, never silently skipped
 }
+fn f64_const(n: &str) -> Option<f64> { use std::f64::consts::*; Some(match n { "PI" => PI, "E" => E, "TAU" => TAU, "SQRT_2" => SQRT_2, "LN_2" => LN_2, "LN_10" => LN_10, "FRAC_PI_2" => FRAC_PI_2, "FRAC_PI_4" => FRAC_PI_4, "FRAC_1_SQRT_2" => FRAC_1_SQRT_2, _ => return None }) }
 /// Is there something in it that is not supported?
 fn is_bad(p: &P) -> bool { match p { P::Bad => true, P::Bind(_, _, Some(q)) => is_bad(q), P::Data(_, _, l) => l.iter().any(|q| is_bad(&q.1)), P::Seq(l, ..) | P::Or(l) => l.iter().any(is_bad), _ => false } }
 /// The variables of a pattern, in order.
@@ -604,17 +605,20 @@ impl<'p> Lw<'p> {
             return if self.p.types[t as usize].variants[v as usize].fields.is_empty() { N::Data(t, v, vec![]) } else { N::Const(V::Ctor(t, v)) };
         }
         if s.len() == 1 {
-            if let Some(g) = self.p.gnames.get(&last) { return N::Global(*g); }
+            if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); }
+            // `use std::f64::consts::PI;`
+            if let Some(x) = self.p.spelled(self.module, &s).strip_prefix("std::f64::consts::").and_then(f64_const) { return N::Const(V::F(x)); }
         } else {
             let t = self.ty_at(&s[..s.len() - 1]);
-            if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")).or(self.p.gnames.get(&last)) { return N::Global(*g); }
+            if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")) { return self.global(*g); }
             if let Some(i) = T::parse(&t) { match last.as_str() { "MAX" => return N::Const(V::Int(i.max() as i64, i)), "MIN" => return N::Const(V::Int(i.min() as i64, i)), "BITS" => return N::Const(V::Int(i.bits() as i64, T::U32)), _ => {} } }
             match (t.as_str(), last.as_str()) {
                 ("f64", "MAX") => return N::Const(V::F(f64::MAX)), ("f64", "MIN") => return N::Const(V::F(f64::MIN)), ("f64", "INFINITY") => return N::Const(V::F(f64::INFINITY)),
                 ("f64", "NEG_INFINITY") => return N::Const(V::F(f64::NEG_INFINITY)), ("f64", "NAN") => return N::Const(V::F(f64::NAN)), ("f64", "EPSILON") => return N::Const(V::F(f64::EPSILON)),
-                ("consts", "PI") => return N::Const(V::F(std::f64::consts::PI)), ("consts", "E") => return N::Const(V::F(std::f64::consts::E)),
+                ("consts", n) => if let (Some(x), true) = (f64_const(n), self.p.spelled(self.module, &s).starts_with("std::f64::")) { return N::Const(V::F(x)); },
                 _ => {}
             }
+            if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); }
             // Wrapping changes nothing for us.
             if matches!((t.as_str(), last.as_str()), ("Cow", "Borrowed" | "Owned") | ("Box", "new")) { return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: N::Local(0), nslots: 1, shared: false, ncap: 0 }), vec![]); }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
@@ -625,6 +629,7 @@ impl<'p> Lw<'p> {
         if let Some(f) = self.func_id(&s) { return if self.p.fns[f as usize].of_trait.is_some() { N::Unsupported(format!("`{}` as a function", s.join("::"))) } else { N::Const(V::FnP(f)) }; }
         N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None)
     }
+    fn global(&self, g: u32) -> N { let x = &self.p.globals[g as usize]; if x.fixed { N::Host(Rc::from(format!("static {}", x.key.replace("::", "."))), vec![], None) } else { N::Global(g) } }
     fn func_id(&self, s: &[String]) -> Option<u32> {
         if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_at(&s[..s.len() - 1]), s.last().unwrap()) { return Some(f); } }
         self.p.resolve_fn(self.module, s)

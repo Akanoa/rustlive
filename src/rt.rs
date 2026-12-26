@@ -205,7 +205,7 @@ pub fn formatting<R>(v: &V, g: impl FnOnce(&mut std::fmt::Formatter<'static>) ->
 }
 pub fn formatter_ok(v: &V) -> bool { matches!(v, V::S(_)) || matches!(v, V::Ext(x) if x.find::<std::fmt::Formatter<'static>>().is_some()) }
 pub fn dyn_ok(name: &str, v: &V) -> bool {
-    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name), _ => return false };
+    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)), _ => return false };
     let p = current();
     p.ty_id(key).map_or(false, |i| p.implements(i, name))
 }
@@ -292,7 +292,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::rt::Of>::fits(
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -621,7 +621,7 @@ fn sync(l: &mut Live) {
         match r { Ok(()) => { f.live.set(true); say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
-    for s in p.stale.drain(..) { why.push(format!("type {s} changed")); }
+    for s in p.stale.drain(..) { why.push(if s.starts_with("static ") { format!("{s} changed") } else { format!("type {s} changed") }); }
     // Saved again in the meantime? Then this is about a version that is gone already, and
     // the compiled code that came may have been for the new one, which is next.
     if !why.is_empty() && GEN.load(Relaxed) == l.gen { rebuild(&why.join("; ")); }
@@ -721,6 +721,14 @@ fn finish(key: &str, r: R) -> V {
 fn settle(key: &str, lent: &[V], failed: bool) { for v in lent { if let V::Ext(x) = v { let r = x.flush(); x.close(); if r.is_none() && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } } }
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { finish(key, un(format!("the value it returned has an unexpected type{}", missed()))); unreachable!() }
+thread_local!(static KNOWN: RefCell<HashMap<(usize, &'static str), V>> = RefCell::default());
+/// For a function that was compiled alone: that of the app.
+pub fn static_of<X>(id: &'static str) -> &'static X {
+    let v = KNOWN.with(|k| { let k = k.borrow(); let mut l = k.iter().filter(|x| x.0.1 == id); l.clone().find(|x| x.0.0 == cur()).or_else(|| l.next()).map(|x| x.1.clone()) });
+    match v { Some(V::Ext(x)) if x.is::<X>() && !x.addr().is_null() => unsafe { &*(x.addr() as *const X) }, _ => panic!("rustlive: {id} was not found") }
+}
+/// It lives as long as the program does.
+pub fn inner_static(me: &'static Me, id: &'static str, v: impl FnOnce() -> V) { let me = me.0.load(Acquire); let _in = within(me); if !KNOWN.with(|k| k.borrow().contains_key(&(me, id))) { let v = { let _l = lend_to(None); v() }; KNOWN.with(|k| k.borrow_mut().insert((me, id), v)); } }
 fn ran() { if let Some(f) = std::env::var_os("LIVE_RAN") { let _ = std::fs::write(f, ""); } }
 /// A compiled function starts here if there is something to interpret: first the
 /// arguments are collected, then `end` runs it. For everybody the same code.
@@ -893,6 +901,7 @@ impl Host for Auto {
 }
 impl Auto {
     fn call_in(&self, g: &Reg, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
+        if a.is_empty() && path.starts_with("static ") { if let Some(v) = KNOWN.with(|k| k.borrow().iter().find(|x| x.0.0 == cur() && x.0.1 == path).map(|x| x.1.clone())) { return Some(Ok(v)); } }
         let (path, full) = named(path);
         let path = last_two(path);
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { return Some(Ok((l.iter().find(|x| x.0 == p)?.1)())); } } }
@@ -922,13 +931,14 @@ pub fn said(p: &str) -> &str { let (n, f) = named(p); if f.is_empty() { n } else
 /// Do we have a wrapper for this?
 fn has(path: &str, g: &Reg) -> bool {
     let (n, full) = named(path); let n = last_two(n);
-    n == "anyhow!" || g.statics.get(n).map_or(false, |l| meant(full, l.iter().map(|s| named(s.name).1)).is_some()) || g.consts.get(n).map_or(false, |l| meant(full, l.iter().map(|x| x.0)).is_some())
+    n == "anyhow!" || g.known.contains(path) || g.statics.get(n).map_or(false, |l| meant(full, l.iter().map(|s| named(s.name).1)).is_some()) || g.consts.get(n).map_or(false, |l| meant(full, l.iter().map(|x| x.0)).is_some())
 }
 
 /// Looks at everything the function does before running any of it, so an edit
 /// that needs new compiled code asks for a rebuild instead of failing halfway.
 const NEW: &str = ", which no compiled code calls yet";
 fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> { if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); } check_in(p, id, g, &mut vec![]) }
+fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
     // What a generic function does with its `T` needs wrappers of its own.
@@ -950,6 +960,8 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Call(f, _) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_in(p, *f as usize, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             N::Host(path, ..) => if !has(path, g) && !own_has(last_two(named(path).0)) { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
+            // The only one of that name, and there is no compiled version to call: a default method, say.
+            N::Method(_, m, name, ..) if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && only_one(p, name).map_or(false, |i| p.fns[i].native.get().is_none() && !seen.contains(&i)) => { let i = only_one(p, name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Method(_, _, name, ..) if not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
