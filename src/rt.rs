@@ -688,7 +688,9 @@ struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<Str
 fn rebuild(why: &str) {
     if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say_once("keeping the previous version", ""); }
     say_once(&format!("needs a rebuild: {why}"), ""); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
-fn finish(key: &str, r: R) -> V {
+fn finish(key: &str, r: R) -> V { finish_as(key, r, false) }
+/// `had`: this call went to the compiled version of the edit, not to the interpreter.
+fn finish_as(key: &str, r: R, had: bool) -> V {
     match r {
         Ok(v) => v,
         Err(e) => match *e {
@@ -701,8 +703,7 @@ fn finish(key: &str, r: R) -> V {
                     let f = &p.fns[*i as usize];
                     f.live.set(false);
                     // It was the compiled one already: only a rebuild helps, say for another type behind `impl Trait`.
-                    let had = f.over.replace(false);
-                    if had { f.native.set(None); }
+                    if had { f.over.set(false); f.native.set(None); }
                     // The next call gets this version after all, compiled.
                     let v = crate::prog::finger(&f.sig, &f.body, LIVE.with(|l| mine(&mut l.borrow_mut()).as_ref().map_or(0, |l| added(f, &l.text))));
                     let there = |g: &Reg| g.over.iter().any(|x| x.0 == key && x.1 == v);
@@ -720,7 +721,8 @@ fn finish(key: &str, r: R) -> V {
 /// Memory gets the changes made through `&mut` arguments.
 fn settle(key: &str, lent: &[V], failed: bool) { for v in lent { if let V::Ext(x) = v { let r = x.flush(); x.close(); if r.is_none() && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } } }
 /// The interpreter's result does not convert to what compiled code expects.
-fn wrong(key: &str) -> ! { finish(key, un(format!("the value it returned has an unexpected type{}", missed()))); unreachable!() }
+fn wrong(key: &str) -> ! { wrong_as(key, false) }
+fn wrong_as(key: &str, had: bool) -> ! { finish_as(key, un(format!("the value it returned has an unexpected type{}", missed())), had); unreachable!() }
 thread_local!(static KNOWN: RefCell<HashMap<(usize, &'static str), V>> = RefCell::default());
 /// For a function that was compiled alone: that of the app.
 pub fn static_of<X>(id: &'static str) -> &'static X {
@@ -732,8 +734,8 @@ pub fn inner_static(me: &'static Me, id: &'static str, v: impl FnOnce() -> V) { 
 fn ran() { if let Some(f) = std::env::var_os("LIVE_RAN") { let _ = std::fs::write(f, ""); } }
 /// A compiled function starts here if there is something to interpret: first the
 /// arguments are collected, then `end` runs it. For everybody the same code.
-pub fn begin(me: &'static Me, key: &'static str) -> Entry { let w = within(me.0.load(Acquire)); ran(); missed(); Entry { lazy: false, key, lent: Some(lend_to(None)), local: if LOCALS.with(|l| l.borrow().is_empty()) { None } else { Some(Local::new(None)) }, _in: w } }
-pub struct Entry { lazy: bool, key: &'static str, lent: Option<Lent>, local: Option<Local>, _in: Within }
+pub fn begin(me: &'static Me, key: &'static str) -> Entry { let w = within(me.0.load(Acquire)); ran(); missed(); Entry { had: false, lazy: false, key, lent: Some(lend_to(None)), local: if LOCALS.with(|l| l.borrow().is_empty()) { None } else { Some(Local::new(None)) }, _in: w } }
+pub struct Entry { had: bool, lazy: bool, key: &'static str, lent: Option<Lent>, local: Option<Local>, _in: Within }
 thread_local! {
     /// Wrappers of the generic functions that are being interpreted: those for the `T` at hand.
     static LOCALS: RefCell<Vec<Option<Rc<Reg>>>> = const { RefCell::new(vec![]) };
@@ -755,17 +757,18 @@ impl Entry {
     /// The same for a result that is an iterator: it goes on when this call is over.
     pub fn end_iter<X>(mut self, a: Vec<V>, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, self.run(a), from) { Some(x) => x, None => wrong(self.key) } }
     #[inline(always)]
-    pub fn end<X>(mut self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { match back(self.run(a)) { Some(x) => x, None => wrong(self.key) } }
+    pub fn end<X>(mut self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { match back(self.run(a)) { Some(x) => x, None => wrong_as(self.key, self.had) } }
     fn run(&mut self, a: Vec<V>) -> V {
         self.lent = None;
         let (p, key) = (current(), self.key);
         let id = p.fnames[key];
+        self.had = p.fns[id as usize].over.get();
         let mut i = In::new(p, Rc::new(Auto::default())); i.live = true;
         let lent = a.clone();
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
         drop(i);
         if self.lazy { for v in &lent { if let V::Ext(x) = v { x.flush(); } } } else { settle(key, &lent, r.is_err()); }
-        finish(key, r)
+        finish_as(key, r, self.had)
     }
 }
 /// An iterator of the interpreter, for compiled code that goes through it.
@@ -818,6 +821,7 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
     OneThread(async move {
         let p = { let _in = within(me); current() };
         let id = p.fnames[key];
+        let had = p.fns[id as usize].over.get();
         let mut co = Coroutine::with_stack(DefaultStack::new(16 << 20).expect("stack"), move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
             let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
             let lent = a.clone();
@@ -830,7 +834,7 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
         let mut input = None;
         let r = loop { let next = { let _in = within(me); co.resume(input) }; match next { CoroutineResult::Yield(f) => input = f.await, CoroutineResult::Return(r) => break r } };
         let _in = within(me);
-        back(finish(key, r)).unwrap_or_else(|| wrong(key))
+        back(finish_as(key, r, had)).unwrap_or_else(|| wrong_as(key, had))
     }, None)
 }
 /// Interpreted code is single-threaded, but some runtimes move tasks between

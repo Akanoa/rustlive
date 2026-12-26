@@ -11,3 +11,7 @@ pub mod here {
 }
 /// The app uses this with its own types, also with new ones.
 pub fn show<T: std::fmt::Debug>(t: T) -> String { format!("{t:?}") }
+/// The app has a call of this for a number. Whether another type would do, nobody knows before.
+pub struct Out(());
+pub fn out() -> Out { Out(()) }
+impl Out { pub fn put<T: std::fmt::Debug>(self, t: T) -> String { format!("{t:?}") } }

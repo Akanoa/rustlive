@@ -26,6 +26,9 @@ N='#[derive(Debug)] struct New { a: u32 }'; H='fn new(a: u32) -> New { New { a }
 edit "a new type for a function of a library"  'counter::show(New { a: n })'                                              '^New { a: 7 }'        "$N"
 edit "and a new helper that makes it"          'counter::show(new(n + 1))'                                                '^New { a: 8 }'        "$N $H"
 edit "only the helper changed"                 'counter::show(new(n + 1))'                                                '^New { a: 80 }'       "$N ${H/New { a \}/New { a: a * 10 \}}"
+M='#[derive(Debug)] struct More { a: u32 }'
+edit "a new type for a method that is in use"  'counter::out().put(More { a: n })'                                        '^More { a: 7 }'       "$M"
+edit "the same with another value"             'counter::out().put(More { a: n + 1 })'                                    '^More { a: 8 }'       "$M"
 # Whoever writes fast saves again while the last edit is still being compiled.
 for i in 1 2 3; do
   printf '%s\n' "${O/'format!("start {}", secret(&Known { a: n }))'/"std::thread::spawn(move || format!(\"first $i {n}\")).join().unwrap()"}" > $F; sleep .1
