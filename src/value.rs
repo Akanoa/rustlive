@@ -201,6 +201,9 @@ pub fn aliased() -> bool { SOME.with(|s| s.get()) }
 impl V { fn hold(&self) { if let V::Ext(x) = self { ALIASES.with(|l| l.borrow_mut().push(x.clone())); SOME.with(|s| s.set(true)); } } }
 /// Does somebody else have what is in it, or a part of that?
 fn used(v: &V) -> bool { match v { V::A(x) => Rc::strong_count(x) > 1, V::D(x) => Rc::strong_count(x) > 1 || x.f.borrow().iter().any(|v| !matches!(v, V::Ext(_)) && used(v)), V::M(x) => Rc::strong_count(x) > 1, V::S(x) => Rc::strong_count(x) > 1, _ => false } }
+/// The same, also of what is in the parts of it: the text in the second pair of a list.
+fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.borrow().iter().any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.borrow().values().any(in_use), _ => used(v) } }
+fn busy_in(x: &Ext) -> bool { x.seen.borrow().as_ref().map_or(false, in_use) }
 /// Everything that was changed through one goes to memory, and whoever it was borrowed from sees it.
 /// `now`: these are used again, so that nobody can use what was borrowed from them any more.
 #[cold]
@@ -216,7 +219,7 @@ pub fn settle_aliases(now: &[V]) {
         // Parts of it that somebody has go on without it.
         if !x.seen.borrow().as_ref().map_or(false, used) {
             let seen = x.seen.borrow_mut().take();
-            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if Rc::strong_count(x) > 1 && !x.shared && x.opens() { out.push(x.clone()); } }; match v { V::A(a) => a.v.borrow().iter().for_each(&mut one), V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
+            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if !x.shared && x.opens() && (Rc::strong_count(x) > 1 || busy_in(x)) { out.push(x.clone()); } }; match v { V::A(a) => a.v.borrow().iter().for_each(&mut one), V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
             if let Some(v) = &seen { parts(v, &mut stay); }
             if Rc::strong_count(&x) == 1 { continue; }
         }
@@ -609,7 +612,7 @@ fn way(t: u32, what: u8) -> bool { t > ERROR && WAYS.with(|w| w.borrow().get(cra
 /// The result of `cmp_v` or `deep`, if only derived code was asked for.
 pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o.replace((false, false, false))); let x = f(); let now = ODD.with(|o| o.replace(was)); if now.0 || now.1 { None } else { Some(x) } }
 /// Keys of a map that is in their order, which is not ours.
-pub fn ranked(k: &V) { let k = if let V::Ext(x) = k { x.open() } else { Some(k.clone()) }; if let Some(V::D(d)) = k { if way(d.tid, crate::prog::ORD) && !way(d.tid, crate::prog::FULL_ORD) { ODD.with(|o| o.set((true, o.get().1, true))); } } }
+pub fn ranked(k: &V) { let k = if let V::Ext(x) = k { x.open() } else { Some(k.clone()) }; if let Some(V::D(d)) = k { if way(d.tid, crate::prog::ORD | crate::prog::NO_ORD) && !way(d.tid, crate::prog::FULL_ORD) { ODD.with(|o| o.set((true, o.get().1, true))); } } }
 /// The order of two values, if all of it is derived.
 pub fn ordered(a: &V, b: &V) -> Option<Ordering> { let was = ODD.with(|o| o.replace((false, false, false))); let x = cmp_v(a, b); let now = ODD.with(|o| o.replace(was)); if now == (false, false, false) { Some(x) } else { None } }
 /// Did that happen where nobody looked?

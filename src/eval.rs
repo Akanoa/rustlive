@@ -503,10 +503,11 @@ impl In {
             N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => Ok(v), v => Ok(self.copy(v)) },
             N::Bin(op, a, b) => {
                 if let Some(v) = self.leaf_bin(*op, a, b) { return Ok(v); }
-                let a = self.evd(a)?;
+                let was = self.ev(a)?; let (a, was) = if let V::Ext(_) = &was { (self.d(was.clone()), Some(was)) } else { (if was.is_ptr() { self.d(was) } else { was }, None) };
                 if let (V::Int(x, tx), Some(V::Int(y, ty))) = (&a, self.leaf(b)) { if let Some(v) = fast(*op, *x, *tx, *y, *ty) { return Ok(v); } }
-                let b = self.evd(b)?;
+                let is = self.ev(b)?; let (b, is) = if let (V::Ext(_), Some(_)) = (&is, &was) { (self.d(is.clone()), Some(is)) } else { (if is.is_ptr() { self.d(is) } else { is }, None) };
                 if let (V::Int(x, tx), V::Int(y, ty)) = (&a, &b) { if let Some(v) = fast(*op, *x, *tx, *y, *ty) { return Ok(v); } }
+                if let (V::D(d), Some(x), Some(y)) = (&a, was, is) { if self.unseen(d.tid, *op) { return self.bin(*op, x, y); } }
                 self.bin(*op, a, b)
             }
             N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
@@ -863,6 +864,12 @@ impl In {
     fn copy_all(&mut self, l: &[V]) -> R<Vec<V>> { l.iter().map(|v| self.cloned(v)).collect() }
     /// Two compiled values of different types, or a compiled one and one of ours:
     /// Rust may well have an `==` for them, but we do not know it. Never say "different".
+    /// It does that in a way that we have not seen, because a macro made it. Compiled code knows.
+    fn unseen(&self, t: u32, op: Op) -> bool {
+        if t <= ERROR { return false; }
+        let has = |m: &str| self.p.method(&self.p.types[t as usize].key, m).is_some();
+        match op { Op::Eq | Op::Ne => self.p.way(t, crate::prog::EQ) && !has("eq"), Op::Lt | Op::Le | Op::Gt | Op::Ge => self.p.way(t, crate::prog::NO_ORD) && !has("partial_cmp") && !has("cmp"), _ => false }
+    }
     fn comparable(&self, a: &V, b: &V) -> R<()> {
         match (a, b) {
             (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) => Ok(()),
