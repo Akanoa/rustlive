@@ -839,7 +839,7 @@ impl Gen {
             // What only rustc knows the type of, at this very place.
             let ours = |p: &str| matches!(p, "Vec::new" | "String::new" | "HashMap::new" | "BTreeMap::new" | "HashSet::new" | "BTreeSet::new" | "VecDeque::new");
             let default = fname == "unwrap_or_default" || fname == "or_default";
-            if default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1) {
+            if !self.vague(c, &n.generics) && (default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1)) {
                 let file = self.file(&c.file);
                 let l = self.p.fns.iter().filter(|f| *f.file == file).find_map(|f| crate::lower::site_name(&f.key, &crate::lower::sites(&f.body), (c.line, c.col - 1))).and_then(|name| {
                     let t = syn::parse_str::<Type>(&clean(&c.ret, &n, false)?).ok()?;

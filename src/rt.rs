@@ -1056,7 +1056,7 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     if let Some(b) = &p.book {
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
-        if !b.has(&f.key) && f.built.is_none() && f.native.get().is_none() && f.of_trait.is_none() { return Err("was not there when the app was built".into()); }
+        if !b.has(&f.key) && f.built.is_none() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
         let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
         for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
             // `Option<&mut T>`, with a number for `T`.
@@ -1077,6 +1077,7 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
     // And those that nobody wrote down as calls.
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
     if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_in(p, i as usize, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
     let mut first = vec![]; for (_, q) in &c.pats { pat(q, &mut bad, &mut first); known(q, p, g, &mut bad); }
     // Constants it uses are made when it gets there.
