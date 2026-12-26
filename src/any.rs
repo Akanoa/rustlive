@@ -115,7 +115,7 @@ set!([K: Ord] BTreeSet<K>, K);
 shape!([X] Box<[X]>, |x| Ext::own(x, <Self as Look>::LOOK), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(Vec::into_boxed_slice)));
 impl<X> Look for Box<[X]> {
     fn open(x: &Self) -> V { list(x.iter(), false) }
-    fn store(x: &mut Self, v: &V) -> Option<bool> { let V::A(a) = v else { return None }; let a = a.v.borrow().clone(); if a.len() != x.len() { return None; } let mut c = false; for (x, v) in x.iter_mut().zip(&a) { c |= Of::put(x, v, see, from)?; } Some(c) }
+    fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) }
 }
 macro_rules! shared { ($($t:ident $p:path),*) => { $(
     impl<X> Shape for $p { fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) } fn see(x: &Self, _: bool) -> V { there(x, true) } fn from_v(v: V) -> Option<Self> { Of::or_whole(v, |v| Of::vec_from(v, from).map(|l: Vec<X>| l.into())) } const TABLE: &'static Vt = <Self as Look>::LOOK; }
@@ -134,10 +134,10 @@ macro_rules! tuple { ($n:literal, $($x:ident $v:ident $i:tt),*) => {
 } }
 tuple!(1, A a 0); tuple!(2, A a 0, B b 1); tuple!(3, A a 0, B b 1, C c 2); tuple!(4, A a 0, B b 1, C c 2, D d 3);
 tuple!(5, A a 0, B b 1, C c 2, D d 3, E e 4); tuple!(6, A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
-shape!([X, const N: usize] [X; N], |x| own(x.into_iter()), |v| Of::or_whole(v, |v| Of::vec_from(v, from).and_then(|l| l.try_into().ok())));
+shape!([X, const N: usize] [X; N], |x| crate::rt::array(own(x.into_iter())), |v| Of::or_whole(v, |v| Of::vec_from(v, from).and_then(|l| l.try_into().ok())));
 impl<X, const N: usize> Look for [X; N] {
     fn open(x: &Self) -> V { list(x.iter(), false) }
-    fn store(x: &mut Self, v: &V) -> Option<bool> { let V::A(a) = v else { return None }; let a = a.v.borrow().clone(); if a.len() != N { return None; } let mut c = false; for (x, v) in x.iter_mut().zip(&a) { c |= Of::put(x, v, see, from)?; } Some(c) }
+    fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) }
 }
 
 macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr $(; $($more:tt)*)?) => {
@@ -182,6 +182,13 @@ impl<'a, X> Shape for &'a [X] {
     }
     const TABLE: &'static Vt = <Self as Look>::LOOK;
 }
+/// It points into a list of compiled code. What changes in it goes back there.
+impl<'a, X> Shape for &'a mut [X] {
+    fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) }
+    fn see(x: &Self, sh: bool) -> V { there(x, sh) }
+    const TABLE: &'static Vt = <Self as Look>::LOOK;
+}
+impl<'a, X> Look for &'a mut [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) } }
 impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(_: &mut Self, _: &V) -> Option<bool> { None } }
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.

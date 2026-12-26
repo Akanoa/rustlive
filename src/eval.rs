@@ -938,6 +938,7 @@ impl In {
             "now" => V::F(crate::t0().elapsed().as_secs_f64()),
             "exit" => { let c = if let V::Int(c, _) = a[0] { c as i32 } else { 0 }; return Err(Box::new(Ctl::Exit(c))); }
             "repeat_with" => it(It::RepeatWith(a.remove(0))), "from_fn" => it(It::FromFn(a.remove(0))), "repeat" => it(It::Repeat(a.remove(0))),
+            "repeat_n" => { let V::Int(n, _) = self.d(a.remove(1)) else { return un("repeat_n") }; let mut l = VecDeque::new(); for _ in 0..n { l.push_back(self.cloned(&a[0])?); } it(It::Own(l)) }
             "successors" => { let f = a.pop().unwrap(); let V::D(d) = self.d(a.remove(0)) else { return un("successors") }; let x = d.f.borrow().first().filter(|_| d.var.get() == 1).cloned(); it(It::After(x, f)) }
             "from_digit" => { let (V::Int(x, _), V::Int(r, _)) = (self.d(a[0].clone()), self.d(a[1].clone())) else { return un("from_digit") }; opt(char::from_digit(x as u32, r as u32).map(V::Char)) }
             "from_u32" => { let V::Int(x, _) = self.d(a[0].clone()) else { return un("from_u32") }; opt(char::from_u32(x as u32).map(V::Char)) }

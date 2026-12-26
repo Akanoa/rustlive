@@ -226,7 +226,7 @@ impl Facts {
     pub fn implied(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && matches!(last(&s.path).split('@').next().unwrap(), "next" | "into_iter" | "deref" | "deref_mut" | "index" | "index_mut" | "eq" | "ne" | "cmp" | "partial_cmp" | "add" | "sub" | "mul" | "div" | "rem" | "neg" | "not" | "add_assign" | "sub_assign" | "mul_assign" | "div_assign")).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     fn at(&self, n: &Node) -> Option<Rc<Site>> {
         let l = self.calls.get(&n.at)?;
-        match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")), _ => None }.cloned()
+        match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
     }
 }
 struct Cx<'a> {
@@ -257,6 +257,8 @@ impl Cx<'_> {
             if let Some(s) = self.site_of(n) { k.calls.insert((n.at, n.end), s.clone()); continue; }
             if let Some(w) = self.doubt(n) { if !k.unsure.contains(&w) { k.unsure.push(w); } }
         }
+        // `for x in list`, where `list` is a `&mut Vec<u8>`.
+        for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end })); } }
         self.fields(&mut k);
         for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i).filter(is_num) { k.nums.insert(d.at, t); } }
         k

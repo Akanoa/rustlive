@@ -124,6 +124,8 @@ pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> {
     let V::M(m) = &v else { return None }; let l = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); Some(l) }
 /// What an iterator from compiled code gives.
 pub fn items(l: Vec<V>) -> V { it(It::Own(l.into())) }
+/// An array: whoever gets one has a copy.
+pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: RefCell::new(a.v.take()), copy: true })); } v }
 pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }
 pub fn range_ok(v: &V, inclusive: bool, f: impl Fn(&V) -> bool) -> bool { matches!(v, V::Range(r) if r.2 == inclusive && f(&r.0) && f(&r.1)) }
 pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
@@ -163,7 +165,7 @@ fn opened(v: &V, p: *mut (), vt: &'static Vt) {
     let n = if let V::Ext(x) = Ext::owned(p, vt) { x.open() } else { None };
     if let Some(n) = n { graft(v, n) }
 }
-pub enum List<X: 'static> { Vec(Arg<Vec<X>>), Ref(&'static [X], #[allow(dead_code)] V), Lent(Scattered<X>) }
+pub enum List<X: 'static> { Vec(Arg<Vec<X>>), /** Of a `&mut [X]`. */ Part(*mut [X], #[allow(dead_code)] Touch), Ref(&'static [X], #[allow(dead_code)] V), Lent(Scattered<X>) }
 /// Values that lie here and there, next to each other for the time of a call. What somebody
 /// changes behind the `&`, a counter, say, goes back.
 pub struct Scattered<X> { l: Vec<X>, at: Vec<*mut X>, #[allow(dead_code)] v: V }
@@ -175,8 +177,8 @@ impl<X> Scattered<X> {
     }
 }
 impl<X> Drop for Scattered<X> { fn drop(&mut self) { for (i, p) in self.at.iter().enumerate() { unsafe { std::ptr::copy_nonoverlapping(self.l.as_ptr().add(i), *p, 1); } } unsafe { self.l.set_len(0); } } }
-impl<X> std::ops::Deref for List<X> { type Target = [X]; fn deref(&self) -> &[X] { match self { List::Vec(a) => a, List::Ref(r, _) => r, List::Lent(l) => &l.l } } }
-impl<X> std::ops::DerefMut for List<X> { fn deref_mut(&mut self) -> &mut [X] { match self { List::Vec(a) => a, List::Ref(..) | List::Lent(_) => panic!("rustlive: a shared slice where a mutable one is needed") } } }
+impl<X> std::ops::Deref for List<X> { type Target = [X]; fn deref(&self) -> &[X] { match self { List::Vec(a) => a, List::Part(p, _) => unsafe { &**p }, List::Ref(r, _) => r, List::Lent(l) => &l.l } } }
+impl<X> std::ops::DerefMut for List<X> { fn deref_mut(&mut self) -> &mut [X] { match self { List::Vec(a) => a, List::Part(p, _) => unsafe { &mut **p }, List::Ref(..) | List::Lent(_) => panic!("rustlive: a shared slice where a mutable one is needed") } } }
 
 /// The same function. Only the pointer that it gets has another name.
 pub const unsafe fn opener<X>(f: fn(&X) -> V) -> Open { std::mem::transmute::<fn(&X) -> V, Open>(f) }

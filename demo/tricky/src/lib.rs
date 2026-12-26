@@ -11,6 +11,7 @@ mod numbers;
 mod own_way;
 mod same;
 mod shapes;
+mod slices;
 mod state;
 mod text;
 

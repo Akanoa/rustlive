@@ -240,7 +240,7 @@ pub fn has_method(kind: &str, name: &str) -> bool {
 pub const OF_CLAP: [(&str, &str); 3] = [("crate_version", "CARGO_PKG_VERSION"), ("crate_name", "CARGO_PKG_NAME"), ("crate_description", "CARGO_PKG_DESCRIPTION")];
 /// Functions of `std` that the interpreter has itself. The others are compiled code like any other.
 pub fn has_static(t: &str, f: &str) -> bool {
-    matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "BinaryHeap" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
+    matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "BinaryHeap" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
         || T::parse(t).is_some() && f == "from" || (t == "f64" || t == "f32") && f == "from"
         || (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "slice")) && crate::eval::M::of(f) != crate::eval::M::Other
 }
@@ -296,7 +296,8 @@ impl<'p> Lw<'p> {
     }
     fn of_nums(&self, p: &Pat) -> Option<Type> {
         match p {
-            Pat::Ident(i) if i.subpat.is_none() => { let s = i.ident.span().start(); self.nums.get(&(s.line, s.column + 1)).cloned() }
+            // To rustc, a `mut x` starts with the `mut`.
+            Pat::Ident(i) if i.subpat.is_none() => { let s = i.ident.span().start(); self.nums.get(&(s.line, s.column + 1)).or_else(|| self.nums.get(&crate::sure::start(i))).cloned() }
             Pat::Paren(p) => self.of_nums(&p.pat),
             Pat::Tuple(t) if !t.elems.iter().any(|e| matches!(e, Pat::Rest(_))) => { let l: Vec<Option<Type>> = t.elems.iter().map(|p| self.of_nums(p)).collect(); if l.iter().all(|t| t.is_none()) { return None; } let l = l.into_iter().map(|t| t.unwrap_or(parse_quote!(_))); Some(parse_quote!((#(#l,)*))) }
             _ => None,
@@ -637,7 +638,7 @@ impl<'p> Lw<'p> {
             self.scopes.pop(); self.loops.pop();
             return N::ForRange(id, s, a, b, matches!(limits, RangeLimits::Closed(_)), body);
         }
-        let mutp = matches!(it, Expr::Reference(ExprReference { mutability: Some(_), .. }));
+        let mutp = matches!(it, Expr::Reference(ExprReference { mutability: Some(_), .. })) || self.known.get(&(crate::sure::start(&f.expr), crate::sure::finish(&f.expr))).map_or(false, |s| s.ret.contains("::IterMut<"));
         let i = bx(self.raw(it));
         let id = self.push_loop(&f.label);
         self.scopes.push(vec![]);
@@ -801,7 +802,7 @@ impl<'p> Lw<'p> {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
-        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
@@ -818,7 +819,7 @@ impl<'p> Lw<'p> {
             ("char", "from_digit") => b("from_digit", a), ("char", "from_u32") => b("from_u32", a), ("char", "from") => N::Cast(bx(a.remove(0)), Rc::from("char")),
             ("Default", "default") => match h { Some(h) => N::Default(Rc::new(self.p.full_names(self.module, h))), None => N::Unsupported("Default::default() with no known type".into()) },
             ("hint", "black_box") => a.remove(0),
-            ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
+            ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "repeat_n") if a.len() == 2 => b("repeat_n", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
             ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
             ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
             ("iter", "successors") => N::Unsupported(format!("std::iter::{f}")),

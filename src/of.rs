@@ -95,6 +95,7 @@ pub trait Of: Sized {
     fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Vec<Self>) -> V) -> Option<List<Self>> {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(List::Ref(unsafe { *p }, v)); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { return Some(List::Vec(Arg::Ptr(p, v, mutable))); }
+        if let Some(p) = <&'static mut [Self] as Of>::ptr_to(&v) { return Some(List::Part(unsafe { &mut **p as *mut [Self] }, Touch(if mutable { Some(v) } else { None }))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
         match Of::vec_from(v.clone(), from) { Some(x) => Some(List::Vec(Arg::Own(Some(x), v, if mutable { Back::By(to) } else { Back::No }))), None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
     }
@@ -105,7 +106,7 @@ pub trait Of: Sized {
         if mutable { None } else { Some((&mut **Box::leak(Box::new(a)) as *mut Self, Touch(None))) }
     }
     fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
-        match a { List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
+        match a { List::Part(p, t) => Some((p, t)), List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } &mut **Box::leak(Box::new(a)) }
@@ -150,6 +151,28 @@ pub trait Of: Sized {
             (Err(p), _, Some(x)) => Of::put(p, &x, see2, from2),
             _ => Of::renew(p, v, |v| Of::res_from(v, &from, &from2)),
         }
+    }
+    /// The same for a list that cannot grow: elements may have changed places.
+    fn put_row(p: &mut [Self], v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
+        let V::A(a) = &look(v.clone()) else { return None };
+        let new = a.v.borrow().clone();
+        if new.len() != p.len() { return None; }
+        if new.iter().any(gone) { return Some(false); }
+        let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<Self>());
+        let at = |v: &V| if let V::Ext(e) = v { let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
+        let plain = p.first().map_or(true, |x| !matches!(see(x), V::Ext(_)));
+        if plain || size == 0 || new.iter().enumerate().all(|(i, v)| at(v).map_or(true, |k| k == i)) { let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c); }
+        let mut used = vec![false; len]; let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(len);
+        for v in &new {
+            out.push(match at(v).filter(|i| !used[*i]) {
+                Some(i) => { if let V::Ext(e) = v { e.flush()?; } used[i] = true; std::mem::MaybeUninit::new(unsafe { std::ptr::read(p.as_ptr().add(i)) }) }
+                None => std::mem::MaybeUninit::new(from(v.clone())?),
+            });
+        }
+        // Whatever was moved out of here has something in its place again. What is not used any more is not dropped.
+        vacant_in(base, len * size);
+        for (i, x) in out.into_iter().enumerate() { unsafe { std::ptr::write(p.as_mut_ptr().add(i), x.assume_init()); } }
+        Some(true)
     }
     fn put_vec(p: &mut Vec<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
         let V::A(a) = &look(v.clone()) else { return None };
