@@ -273,7 +273,12 @@ impl<'p> Lw<'p> {
     }
     /// The same for a path that may lead into another crate: `config::HtmlConfig`.
     fn ty_at(&self, s: &[String]) -> String {
-        if s.len() > 1 { if let Some(i) = self.p.kin_at(self.module, s) { return self.p.types[i as usize].key.clone(); } }
+        if s.len() > 1 {
+            if let Some(i) = self.p.kin_at(self.module, s) { return self.p.types[i as usize].key.clone(); }
+            if let Some(i) = self.p.type_at(self.module, s) { return self.p.types[i as usize].key.clone(); }
+            // `std::fs::File` is not our own `File`.
+            if self.p.outer(self.module, &s[0]) { return s.last().unwrap().clone(); }
+        }
         self.ty_of(s.last().unwrap())
     }
     /// A type's full path, following the module's imports.
@@ -281,6 +286,7 @@ impl<'p> Lw<'p> {
         let Type::Path(p) = t else { return ty_name(t) };
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         if let Some(i) = self.p.kin_at(self.module, &s) { return self.p.types[i as usize].key.clone(); }
+        if s.len() > 1 { if let Some(i) = self.p.type_at(self.module, &s) { return self.p.types[i as usize].key.clone(); } }
         let k = self.ty_of(s.last().unwrap());
         if k != *s.last().unwrap() && self.p.ty_id(&k).is_some() && (s.len() == 1 || !self.p.around(self.module).any(|m| self.p.uses.get(m).map_or(false, |u| u.contains_key(&s[0])))) { return k; }
         match self.p.around(self.module).find_map(|m| self.p.uses.get(m).and_then(|u| u.get(&s[0]))) { Some(f) => std::iter::once(f.clone()).chain(s[1..].iter().cloned()).collect::<Vec<_>>().join("::"), None => s.join("::") }
@@ -290,6 +296,7 @@ impl<'p> Lw<'p> {
         let last = s.last().unwrap();
         if s.len() >= 2 {
             if let Some(i) = self.p.kin_at(self.module, &s) { let t = &self.p.types[i as usize]; return if t.is_enum || t.variants.is_empty() { None } else { Some((i, 0)) }; }
+            if let Some(i) = self.p.type_at(self.module, &s) { let t = &self.p.types[i as usize]; if !t.is_enum && !t.variants.is_empty() && i > ERROR { return Some((i, 0)); } }
             let t = self.p.ty_id(&self.ty_at(&s[..s.len() - 1]))?;
             return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
         }
@@ -692,7 +699,7 @@ impl<'p> Lw<'p> {
             ("cmp", "max") => b("max", a), ("cmp", "min") => b("min", a),
             ("Instant", "now") => b("now", a), ("process", "exit") => b("exit", a),
             ("char", "from_digit") => b("from_digit", a), ("char", "from_u32") => b("from_u32", a), ("char", "from") => N::Cast(bx(a.remove(0)), Rc::from("char")),
-            ("Default", "default") => match h { Some(h) => N::Default(Rc::new(h.clone())), None => N::Unsupported("Default::default() with no known type".into()) },
+            ("Default", "default") => match h { Some(h) => N::Default(Rc::new(self.p.full_names(self.module, h))), None => N::Unsupported("Default::default() with no known type".into()) },
             ("hint", "black_box") => a.remove(0),
             ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
             ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
@@ -727,7 +734,7 @@ impl<'p> Lw<'p> {
         let r = if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
         let a = self.args(&m.args, &ptys);
-        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.alias_of(self.module, &n) { return Rc::new((*a.1.ty).clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.resolve_ty(self.module, &n)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
+        let hint = tf.or(h.cloned()).map(|t| { let n = ty_name(&t); if let Some(a) = self.p.alias_of(self.module, &n) { return Rc::new((*a.1.ty).clone()); } if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Cell::new((u32::MAX, 0))); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))

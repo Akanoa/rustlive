@@ -293,8 +293,8 @@ fn list_v(e: &str, x: &str) -> String { format!("{{ let mut l__ = rt::vals(); fo
 fn map_v(p: &str, e: &str, k: &str, v: &str, set: bool) -> String { format!("{{ let mut m__ = rt::pairs_v(); for {p} in {e} {{ m__.push(({k}, {v})); }} rt::map_v(m__, {set}) }}") }
 /// A function where a closure would do. A closure needs a second function to be called by.
 /// But a function cannot use the type parameters around it, and a closure can.
-fn native(body: &str) -> String { if any_open() { return format!("|a: Vec<V>| -> Option<V> {{ {body} }}"); } format!("{{ fn f(a: Vec<V>) -> Option<V> {{ {body} }} f }}") }
-fn test_of(e: &str) -> String { if any_open() { return format!("|a: &[V]| -> bool {{ {e} }}"); } format!("{{ fn f(a: &[V]) -> bool {{ {e} }} f }}") }
+fn native(body: &str) -> String { if any_open() { return format!("|a: Vec<V>| -> Option<V> {{ {body} }}"); } format!("{{ fn f__(a: Vec<V>) -> Option<V> {{ {body} }} f__ }}") }
+fn test_of(e: &str) -> String { if any_open() { return format!("|a: &[V]| -> bool {{ {e} }}"); } format!("{{ fn f__(a: &[V]) -> bool {{ {e} }} f__ }}") }
 fn value_of(e: &str) -> String { if any_open() { return format!("|| -> V {{ {e} }}"); } format!("{{ fn f() -> V {{ {e} }} f }}") }
 /// Expression of type `V` from `e: t`.
 fn to_v(t: &Type, e: &str) -> String {
@@ -934,7 +934,7 @@ impl Gen {
                 syn::visit_mut::visit_type_path_mut(self, t);
                 let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
                 let p = &self.0.p;
-                let ty = if s[0] == "crate" { let k = s[1..].join("::"); p.tnames.get(&k).or_else(|| p.tnames.get(&format!("lib::{k}"))).or_else(|| p.tnames.get(&format!("main::{k}"))).copied() } else if s.len() == 1 { p.resolve_ty(self.1, &s[0]) } else { None };
+                let ty = if s[0] == "crate" { let k = s[1..].join("::"); p.tnames.get(&k).or_else(|| p.tnames.get(&format!("lib::{k}"))).or_else(|| p.tnames.get(&format!("main::{k}"))).copied() } else { p.type_at(self.1, &s) };
                 let n = ty.and_then(|i| match &p.types[i as usize].src { Some(Item::Struct(s)) => Some(s.generics.lifetimes().count()), Some(Item::Enum(s)) => Some(s.generics.lifetimes().count()), _ => None }).unwrap_or(0);
                 let n = if n == 0 && s.last().unwrap() == "Formatter" { 1 } else { n };
                 let last = t.path.segments.last_mut().unwrap();
@@ -955,7 +955,13 @@ impl Gen {
         impl syn::visit_mut::VisitMut for Q<'_> {
             fn visit_type_path_mut(&mut self, t: &mut TypePath) {
                 syn::visit_mut::visit_type_path_mut(self, t);
-                if t.qself.is_some() || t.path.leading_colon.is_some() || t.path.segments.len() != 1 || self.1.is_empty() { return; }
+                if t.qself.is_some() || t.path.leading_colon.is_some() || self.1.is_empty() { return; }
+                if t.path.segments.len() > 1 {
+                    let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                    let p = &self.0.p;
+                    if let Some(k) = p.type_at(self.1, &s).map(|i| &p.types[i as usize]).filter(|t| t.src.is_some() && !t.key.contains('.')) { if let Ok(mut q) = syn::parse_str::<syn::Path>(&format!("crate::{}", strip(&k.key))) { q.segments.last_mut().unwrap().arguments = t.path.segments.last().unwrap().arguments.clone(); t.path = q; } }
+                    return;
+                }
                 let n = t.path.segments[0].ident.to_string();
                 // `use std::str` does not change what `str` is.
                 if n == "str" || prim(&Type::Path(t.clone())) { return; }
@@ -1016,7 +1022,18 @@ impl Gen {
                 syn::visit_mut::visit_type_mut(self, t);
             }
         }
+        // Our code is in a module below this one, where `super` is something else.
+        struct Top<'a>(&'a Gen, &'a str);
+        impl syn::visit_mut::VisitMut for Top<'_> {
+            fn visit_path_mut(&mut self, p: &mut syn::Path) {
+                syn::visit_mut::visit_path_mut(self, p);
+                if p.leading_colon.is_some() || p.segments.len() < 2 || !matches!(p.segments[0].ident.to_string().as_str(), "self" | "super") { return; }
+                let s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
+                if let Some((n, Ok(mut q))) = self.0.p.from_top(self.1, &s).map(|(at, n)| (n, syn::parse_str::<syn::Path>(&at))) { q.segments.extend(p.segments.iter().skip(n).cloned()); *p = q; }
+            }
+        }
         let mut t = t.clone();
+        syn::visit_mut::VisitMut::visit_type_mut(&mut Top(self, module), &mut t);
         syn::visit_mut::VisitMut::visit_type_mut(&mut Un(self, module), &mut t);
         t
     }
@@ -1098,7 +1115,7 @@ impl Gen {
             let (s, x) = arg(&Self::this(f, t), i, "a.next()?", long)?; pre += &s; e.push(x);
         }
         let name = &f.sig.ident;
-        let callee = match &f.imp { None => name.to_string(), Some(i) => match &i.1 { None => format!("<{}>::{name}", elided(&i.0)), Some(t) => format!("<{} as {}>::{name}", elided(&i.0), elided(t)) } };
+        let callee = match &f.imp { None => format!("super::{name}"), Some(i) => match &i.1 { None => format!("<{}>::{name}", elided(&i.0)), Some(t) => format!("<{} as {}>::{name}", elided(&i.0), elided(t)) } };
         let run = tied(&ret, &with_formatter(ps.iter().map(|p| &p.1), format!("{callee}({}){}", e.join(", "), if f.sig.asyncness.is_some() { ".await" } else { "" })), tie);
         if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
         let body = if f.sig.asyncness.is_some() { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
@@ -1188,7 +1205,7 @@ impl Gen {
         // The list of `rejected.txt` is for wrappers. Here the function itself is what counts.
         let mut l = l.replacen(&format!("r.fns.push(({:?}, ", f.key), &format!("r.over.push(({:?}, {}, ", f.key, crate::prog::finger(&f.sig, &f.body, more)), 1);
         match &f.imp {
-            None => { let _ = writeln!(out, "{}", go(quote::quote!(#(#attrs)* pub #sig #body))); }
+            None => { let _ = writeln!(out, "{}", go(quote::quote!(#(#attrs)* pub #sig #body))); l = l.replace(&format!("super::{name}("), &format!("self::{name}(")); }
             Some(i) => {
                 let (t, g) = (&i.0, &i.2);
                 // Inside of an `impl`, the methods of its trait can be used without importing it.
@@ -1497,19 +1514,33 @@ impl Gen {
         let mut parts = vec![vec![]; small(calls.len())];
         for l in calls.iter().filter_map(|l| { let mut l = Some(l); while let Some(x) = l { if ok(x) { break; } l = if bad.contains(&format!("!{}", x.id)) { None } else { x.alt.as_deref() }; } l }) { if l.id.starts_with("const") { sum.consts += 1 } else { sum.calls += 1 } let k = place(&l.id, parts.len()); parts[k].push(mark(l)); }
         for (m, _) in &tail { let l = Line { id: format!("module {m}"), code: format!("crate::{}__live_here::register(r);", if matches!(m.as_str(), "lib" | "main") { String::new() } else { format!("{}::", m.trim_start_matches("lib::").trim_start_matches("main::")) }), alt: None }; if ok(&l) { reg += &mark(&l); } }
+        // `mod shapes { .. }` in the middle of a file.
+        let mut inline: BTreeMap<PathBuf, Vec<(String, usize)>> = BTreeMap::new();
+        for (file, text) in &self.src {
+            fn go(m: &str, l: &[Item], out: &mut Vec<(String, usize)>) { for i in l { if let Item::Mod(x) = i { if let Some((b, l)) = &x.content { let n = if matches!(m, "lib" | "main") { x.ident.to_string() } else { format!("{m}::{}", x.ident) }; out.push((n.clone(), b.span.close().byte_range().start)); go(&n, l, out); } } } }
+            let mut l = vec![];
+            if text.contains("mod ") { go(&module(&self.root, file), &syn::parse_file(text).map_err(|e| e.to_string())?.items, &mut l); }
+            l.retain(|x| tail.contains_key(&x.0));
+            if !l.is_empty() { inline.insert(file.clone(), l); }
+        }
+        let mut here = |m: &str| -> Res<Option<String>> {
+            let Some((ty, f)) = tail.get(m) else { return Ok(None) };
+            let mut help = BTreeMap::new();
+            let (ty, f) = (self.share(m, ty, bad, &mut help), self.share(m, f, bad, &mut help));
+            let ty = help.into_values().collect::<String>() + &ty;
+            // In a file of its own, so that its lines stay where they are when yours move.
+            let p = app.join("__live").join(format!("in_{}.rs", m.replace("::", "_")));
+            put(&p, &format!("use super::*;\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{ty}pub(crate) fn register(r: &mut Reg) {{\n{f}}}\n"))?;
+            Ok(Some(format!("\n#[allow(warnings, clippy::all)]\n#[path = {p:?}]\npub(crate) mod __live_here;\n")))
+        };
+        for (file, l) in &inline { for (m, at) in l { if let Some(t) = here(m)? { edits.entry(file.clone()).or_default().push((*at, t)); } } }
+        let ends: BTreeMap<PathBuf, Option<String>> = edits.keys().map(|f| Ok((f.clone(), here(&module(&self.root, f))?))).collect::<Res<_>>()?;
         for (file, l) in &mut edits {
             let mut s = self.src[file].clone();
             l.sort_by(|a, b| b.0.cmp(&a.0));
             for (at, t) in l.iter() { s.insert_str(*at, t); }
             let m = module(&self.root, file);
-            if let Some((ty, f)) = tail.get(&m) {
-                let mut help = BTreeMap::new();
-                let (ty, f) = (self.share(&m, ty, bad, &mut help), self.share(&m, f, bad, &mut help));
-                let ty = help.into_values().collect::<String>() + &ty;
-                // In a file of its own, so that its lines stay where they are when yours move.
-                let p = app.join("__live").join(format!("in_{}.rs", m.replace("::", "_")));
-                put(&p, &format!("use super::*;\nuse ::rustlive::{{rt::{{self, Reg, Shim}}, value::*}};\n{ty}pub(crate) fn register(r: &mut Reg) {{\n{f}}}\n"))?;
-                let _ = write!(s, "\n#[allow(warnings, clippy::all)]\n#[path = {p:?}]\npub(crate) mod __live_here;\n"); }
+            if let Some(Some(t)) = ends.get(file) { s += t; }
             if matches!(m.as_str(), "lib" | "main") { s += "\n// Public, or a patch could not share it with the app.\n#[allow(warnings, clippy::all)]\n#[doc(hidden)]\npub mod __live;\n"; if u.alone.is_some() { s += "#[doc(hidden)]\npub fn __live_main() -> impl ::std::process::Termination { main() }\n"; } }
             // This copy is full of generated code; warnings about it help nobody.
             if matches!(m.as_str(), "lib" | "main") && !s.starts_with("#!/") { s.insert_str(0, "#![allow(warnings)] "); }

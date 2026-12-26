@@ -76,7 +76,7 @@ impl In {
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } if t == "String" { if let Some(s) = crate::rt::str_arg(&me) { return Ok(string(&*s)); } } }
+            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } if t == "String" { if let Some(s) = crate::rt::str_arg(&me) { return Ok(string(&*s)); } } }
             M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref if x.opens() => return Ok(me),
             _ => {}
         } }
@@ -109,7 +109,7 @@ impl In {
             M::clone => return Ok(r0),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(ty_name).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
+            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
             M::cmp | M::partial_cmp | M::total_cmp => { let b = self.d(a.remove(0)); let o = ord(self.cmp(&r0, &b)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
@@ -263,7 +263,7 @@ impl In {
             M::eq_ignore_ascii_case => V::Bool(s.eq_ignore_ascii_case(&self.txt(&a[0])?)),
             M::get => { let V::Range(r) = &a[0] else { return un("get") }; opt(self.bounds(r, s.len()).ok().and_then(|(x, y)| s.get(x..y)).map(sstr)) }
             M::parse => {
-                let t = h.map(|h| if ty_name(h) == "Result" { generic(h, 0).map(ty_name).unwrap_or_default() } else { ty_name(h) }).unwrap_or_default();
+                let t = h.map(|h| if ty_name(h) == "Result" { generic(h, 0).map(|h| self.wanted(h)).unwrap_or_default() } else { self.wanted(h) }).unwrap_or_default();
                 let kind = match t.as_str() { "f64" | "f32" => "ParseFloatError", "bool" => "ParseBoolError", "char" => "ParseCharError", _ => "ParseIntError" };
                 let e = |m: String| err(error(m, kind, V::Unit));
                 if let Some(t) = T::parse(&t) {

@@ -806,6 +806,11 @@ impl In {
         if d.tid == OPTION { let x = d.f.borrow()[0].clone(); return self.ordering(&x); }
         Ok([Ordering::Less, Ordering::Equal, Ordering::Greater][d.var.get() as usize])
     }
+    /// Which type is asked for: the full name of one of ours, or just the last part.
+    pub fn wanted(&self, t: &syn::Type) -> String {
+        if let syn::Type::Path(p) = t { if p.path.segments.len() > 1 { let k = p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"); if self.p.ty_id(&k).is_some() { return k; } } }
+        ty_name(t)
+    }
     pub fn conv(&mut self, t: &str, v: V) -> R {
         if self.type_name(&v) == t && t != "Error" { return Ok(v); }
         if let Some(l) = self.p.froms.get(t) { let n = self.type_name(&v); if let Some(f) = l.iter().find(|x| x.0 == n || (x.0 == "str" && n == "String")).map(|x| x.1) { return self.call(f, vec![v]); } }
@@ -813,6 +818,8 @@ impl In {
         let host = self.host.clone();
         if let Some(r) = host.convert(t, &v) { return Ok(r); }
         if t == "anyhow::Error" && !matches!(&v, V::Ext(_)) && !matches!(&v, V::D(d) if d.tid == ERROR) { let mut s = String::new(); self.show(&v, &mut s)?; return Ok(error(s, "Error", v)); }
+        // Not one of ours, or it is one already.
+        if self.p.ty_id(t).map_or(false, |i| i > ERROR && self.p.types[i as usize].src.is_some()) && !matches!(&v, V::Ext(x) if x.vt.name() == t) { return un(format!("turning a {} into a {t}", self.type_name(&v))); }
         Ok(v)
     }
     pub fn type_name(&self, v: &V) -> String {

@@ -265,6 +265,7 @@ pub fn ty_name(t: &Type) -> String {
         _ => "?".into(),
     }
 }
+fn path_of(t: &Type) -> Vec<String> { if let Type::Path(p) = t { p.path.segments.iter().map(|s| s.ident.to_string()).collect() } else { vec![ty_name(t)] } }
 pub fn generic(t: &Type, i: usize) -> Option<&Type> {
     match t {
         Type::Path(p) => match &p.path.segments.last()?.arguments {
@@ -397,9 +398,11 @@ impl Prog {
 
     /// Finds the types, and the modules that are not part of this build. Before the first `load`.
     pub fn scan(&mut self, module: &str, file: &File) {
-        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { go(p, &n, l); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } else if let Item::Type(t) = i { p.alias(module, t); } } }
+        fn go(p: &mut Prog, module: &str, l: &[Item]) { for i in l { if let Item::Mod(m) = i { let n = if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }; if off(&m.attrs) { p.dead.insert(n); } else if let Some((_, l)) = &m.content { if !p.is_dead(&n) { p.mods.insert(n.clone()); } go(p, &n, l); } } else if let Item::Use(u) = i { if !off(&u.attrs) && !p.is_dead(module) { p.import(module, u); } } else if let Item::Struct(ItemStruct { ident, attrs, .. }) | Item::Enum(ItemEnum { ident, attrs, .. }) = i { if !off(attrs) && !p.is_dead(module) { p.type_id(module, &ident.to_string()); } } else if let Item::Type(t) = i { p.alias(module, t); } } }
+        if !self.is_dead(module) { self.mods.insert(module.into()); }
         go(self, module, &file.items);
     }
+    fn import(&mut self, module: &str, u: &ItemUse) { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
     pub fn load(&mut self, module: &str, file: File) { if self.is_dead(module) { return; } self.mods.insert(module.into()); for i in file.items { self.item(module, i); } }
     /// Module `m` and the ones around it, down to the crate itself.
@@ -429,7 +432,7 @@ impl Prog {
                 let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::T::parse(&me).is_some();
                 // `impl From<X> for ansi_term::Color` is not about our own `Color`.
                 let far = self.far(&im.self_ty);
-                let id = if let Some(f) = far { self.type_id(module, &f) } else { self.resolve_own(module, &me).unwrap_or_else(|| self.type_id(if std { "" } else { module }, &me)) };
+                let id = if let Some(f) = far { self.type_id(module, &f) } else if let Some(i) = self.own_at(module, &im.self_ty) { i } else { self.resolve_own(module, &me).unwrap_or_else(|| self.type_id(if std { "" } else { module }, &me)) };
                 let kin = self.kin_of(module, &im.self_ty);
                 let me = self.types[id as usize].key.clone();
                 if let Some(k) = kin { let l = self.kin_impls.entry(k).or_default(); if !l.contains(&me) { l.push(me.clone()); } }
@@ -450,7 +453,7 @@ impl Prog {
                                 Some(k @ ("From" | "TryFrom")) => {
                                     let from: Type = tr.as_ref().map(|t| generic(&parse_quote!(#t), 0).unwrap().clone()).unwrap();
                                     let kin = self.kin_of(module, &from).map(|i| self.types[i as usize].key.clone());
-                                    let from = self.far(&from).unwrap_or_else(|| { let n = ty_name(&from); self.resolve_own(module, &n).map_or(n, |i| self.types[i as usize].key.clone()) });
+                                    let from = self.far(&from).unwrap_or_else(|| { if let Some(i) = self.own_at(module, &from) { return self.types[i as usize].key.clone(); } let n = ty_name(&from); self.resolve_own(module, &n).map_or(n, |i| self.types[i as usize].key.clone()) });
                                     if k == "TryFrom" {
                                         let id = self.func(module, format!("{me}::try_from"), None, f.sig, f.block, Some(me.clone()), false);
                                         let l = self.tryfroms.entry(from).or_default();
@@ -488,7 +491,7 @@ impl Prog {
             Item::Const(c) => self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, false),
             Item::Static(c) => { let fixed = !matches!(c.mutability, StaticMutability::None) || !never_changes(&c.ty); self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, fixed) }
             Item::Type(t) => self.alias(module, &t),
-            Item::Use(u) => { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
+            Item::Use(u) => self.import(module, &u),
             Item::Mod(m) => { if m.attrs.iter().any(|a| a.path().is_ident("cfg") && a.meta.require_list().map_or(false, |l| l.tokens.to_string() == "test")) { self.test_mods.insert(if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) }); } if let Some((_, items)) = m.content { let n = format!("{module}::{}", m.ident); self.mods.insert(n.clone()); for i in items { self.item(&n, i); } } }
             _ => {}
         }
@@ -666,17 +669,101 @@ impl Prog {
         }
         self.named_in(&l, name)
     }
+    /// `super::super::shapes`, written in `module`, from `crate` on: up to where, and how many parts that was.
+    pub fn from_top(&self, module: &str, s: &[String]) -> Option<(String, usize)> {
+        let top = |m: &str| matches!(m, "lib" | "main");
+        let mut home = module; while !top(home) && !self.mods.contains(home) { home = home.rfind("::").map(|i| &home[..i])?; }
+        let mut k = 0;
+        while k < s.len() { match s[k].as_str() { "self" if k == 0 => {} "super" => home = if top(home) { return None } else { home.rfind("::").map_or("lib", |i| &home[..i]) }, _ => break } k += 1; }
+        Some((if top(home) { "crate".into() } else { format!("crate::{home}") }, k))
+    }
+    /// The full names that `path` can stand for, written in `module`.
+    fn leads(&self, module: &str, path: &str) -> Vec<String> {
+        let top = |m: &str| matches!(m, "lib" | "main");
+        // The items of a function are not in a module of their own.
+        let mut home = module; while !top(home) && !self.mods.contains(home) { match home.rfind("::") { Some(i) => home = &home[..i], None => break } }
+        let parts: Vec<&str> = path.split("::").collect();
+        let (mut at, mut k) = (Some(module), 0);
+        while k < parts.len() {
+            match parts[k] {
+                "crate" => at = None,
+                "super" => { let m = if k == 0 { home } else { at.unwrap_or("lib") }; at = if top(m) { None } else { m.rfind("::").map(|i| &m[..i]) } }
+                "self" if k == 0 => at = Some(home),
+                _ => break,
+            }
+            k += 1;
+        }
+        let rest = parts[k..].join("::");
+        let mut out = vec![];
+        if let Some(m) = at.filter(|m| !top(m)) { out.push(format!("{m}::{rest}")); if k > 0 { return out; } }
+        out.extend([format!("lib::{rest}"), format!("main::{rest}"), rest]);
+        out
+    }
+    /// What `path` is in `module`, also by way of a `pub use` over there.
+    fn look<T>(&self, module: &str, path: &str, deep: u32, at: &dyn Fn(&str) -> Option<T>) -> Option<T> {
+        for k in self.leads(module, path) {
+            if let Some(x) = at(&k) { return Some(x); }
+            let Some((m, n)) = k.rsplit_once("::").filter(|_| deep < 4) else { continue };
+            if m == module && n == path { continue; }
+            if let Some(u) = self.uses.get(m).and_then(|u| u.get(n)) { if let Some(x) = self.look(m, u, deep + 1, at) { return Some(x); } }
+            if let Some(l) = self.globs.get(m) { if let Some(x) = l.iter().find_map(|g| self.look(m, &format!("{g}::{n}"), deep + 1, at)) { return Some(x); } }
+        }
+        None
+    }
+    fn type_or_alias(&self, k: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
+        match (self.tnames.get(k), self.alias_keys.get(k)) { (Some(&i), None) => Some(Ok(i)), (Some(&i), Some(_)) if self.types[i as usize].src.is_some() => Some(Ok(i)), (_, Some(a)) => Some(Err(a)), _ => None }
+    }
+    /// Does a path that starts like this lead out of the crate?
+    pub fn outer(&self, module: &str, first: &str) -> bool {
+        if matches!(first, "crate" | "self" | "super" | "Self") { return false; }
+        if matches!(first, "std" | "core" | "alloc") { return true; }
+        if self.around(module).any(|m| self.mods.contains(&format!("{m}::{first}"))) || self.mods.contains(first) { return false; }
+        self.around(module).find_map(|m| self.uses.get(m).and_then(|u| u.get(first))).map_or(false, |u| { let h = u.split("::").next().unwrap(); u.contains("::") && !matches!(h, "crate" | "self" | "super") && !self.mods.contains(h) && self.type_at(module, &[h.to_string()]).is_none() })
+    }
+    /// The type at a path like `shapes::Item`, if it is one of ours.
+    pub fn type_at(&self, module: &str, s: &[String]) -> Option<u32> { self.type_at_deep(module, s, 0) }
+    fn type_at_deep(&self, module: &str, s: &[String], deep: u32) -> Option<u32> {
+        if s.len() < 2 { return self.resolve_deep(module, s.first()?, deep); }
+        let path = s.join("::");
+        let at = |k: &str| self.type_or_alias(k);
+        let first = s[0].as_str();
+        let found = if matches!(first, "crate" | "self" | "super") { self.look(module, &path, 0, &at) } else {
+            self.around(module).find_map(|m| {
+                if let Some(x) = at(&format!("{m}::{path}")) { return Some(Some(x)); }
+                if let Some(u) = self.uses.get(m).and_then(|u| u.get(first)) { return Some(self.look(m, &format!("{u}::{}", s[1..].join("::")), 0, &at)); }
+                self.globs.get(m)?.iter().find_map(|g| self.look(m, &format!("{g}::{path}"), 0, &at)).map(Some)
+            }).unwrap_or_else(|| self.look(module, &path, 0, &at))
+        };
+        match found? { Ok(i) => Some(i), Err((m, a)) => if let (Type::Path(p), true) = (&*a.ty, deep < 8) { self.type_at_deep(m, &p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>(), deep + 1) } else { None } }
+    }
+    /// The same for a type, whatever is around it.
+    pub fn type_of(&self, module: &str, t: &Type) -> Option<u32> {
+        match t { Type::Path(p) if p.qself.is_none() => self.type_at(module, &p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>()), Type::Reference(r) => self.type_of(module, &r.elem), Type::Paren(p) => self.type_of(module, &p.elem), Type::Group(p) => self.type_of(module, &p.elem), _ => None }
+    }
+    /// With the full names of our types, so that it means the same anywhere.
+    pub fn full_names(&self, module: &str, t: &Type) -> Type {
+        struct F<'a>(&'a Prog, &'a str);
+        impl visit_mut::VisitMut for F<'_> {
+            fn visit_type_path_mut(&mut self, t: &mut TypePath) {
+                visit_mut::visit_type_path_mut(self, t);
+                if t.qself.is_some() { return; }
+                let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
+                let Some(i) = self.0.type_at(self.1, &s).filter(|i| *i >= 6) else { return };
+                let Ok(mut p) = parse_str::<Path>(&self.0.types[i as usize].key) else { return };
+                // An alias has parameters of its own.
+                if *s.last().unwrap() != self.0.types[i as usize].name && !t.path.segments.last().unwrap().arguments.is_empty() { return; }
+                p.segments.last_mut().unwrap().arguments = t.path.segments.last().unwrap().arguments.clone(); t.path = p;
+            }
+        }
+        let mut t = t.clone(); visit_mut::VisitMut::visit_type_mut(&mut F(self, module), &mut t); t
+    }
     fn named_in(&self, levels: &[&str], name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
-        let at = |k: &str| match (self.tnames.get(k), self.alias_keys.get(k)) { (Some(&i), None) => Some(Ok(i)), (Some(&i), Some(_)) if self.types[i as usize].src.is_some() => Some(Ok(i)), (_, Some(a)) => Some(Err(a)), _ => None };
+        let at = |k: &str| self.type_or_alias(k);
         for m in levels.iter().copied() {
             if let Some(x) = at(&format!("{m}::{name}")) { return Some(x); }
             // `use crate::error::Error`, maybe in the parent, for `use super::*`.
-            if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) {
-                let k = u.trim_start_matches("crate::").trim_start_matches("self::");
-                let up = m.rfind("::").map(|i| &m[..i]);
-                let l = [Some(k.to_string()), k.strip_prefix("super::").map(|k| up.map_or(k.to_string(), |u| format!("{u}::{k}"))), Some(format!("{m}::{k}")), Some(format!("lib::{k}")), Some(format!("main::{k}"))];
-                if let Some(x) = l.iter().flatten().find_map(|k| at(k)) { return Some(x); }
-            }
+            if let Some(u) = self.uses.get(m).and_then(|u| u.get(name)) { if let Some(x) = self.look(m, u, 0, &at) { return Some(x); } continue; }
+            if let Some(x) = self.globs.get(m).and_then(|l| l.iter().find_map(|g| self.look(m, &format!("{g}::{name}"), 0, &at))) { return Some(x); }
         }
         None
     }
@@ -686,19 +773,26 @@ impl Prog {
             Some(Ok(_)) => None,
             Some(Err(a)) => Some((&a.0, &a.1)),
             None if self.tsimple.get(name).map_or(false, |l| l.iter().any(|i| self.types[*i as usize].src.is_some())) => None,
-            None => self.alias_keys.values().find(|a| a.1.ident == name && !self.kin.contains(&a.0)).map(|a| (&*a.0, &a.1)),
+            // Of several, nobody can say which one.
+            None => { let mut l = self.alias_keys.values().filter(|a| a.1.ident == name && !self.kin.contains(&a.0)); match (l.next(), l.next()) { (Some(a), None) => Some((&*a.0, &a.1)), _ => None } }
         }
     }
     /// A type as seen from `module`: its own first, then the only one with that name.
     pub fn resolve_ty(&self, module: &str, name: &str) -> Option<u32> { self.resolve_deep(module, name, 0) }
+    /// The type at a path of more than one part, without what we know about other crates.
+    fn own_at(&mut self, module: &str, t: &Type) -> Option<u32> { let t = if let Type::Reference(r) = t { &*r.elem } else { t }; let s = path_of(t); if s.len() < 2 { return None; } let k = std::mem::take(&mut self.kin); let r = self.type_at(module, &s); self.kin = k; r }
     /// The same without what we know about other crates.
     fn resolve_own(&mut self, module: &str, name: &str) -> Option<u32> { let k = std::mem::take(&mut self.kin); let r = self.resolve_ty(module, name); self.kin = k; r }
     /// By full name.
     pub fn ty_id(&self, key: &str) -> Option<u32> { self.tnames.get(key).or_else(|| self.kin_names.get(key)).copied() }
     fn resolve_deep(&self, module: &str, name: &str, depth: u32) -> Option<u32> {
         if let Some(Ok(i)) = self.named(module, name) { return Some(i); }
-        if depth < 8 { if let Some((m, a)) = self.alias_of(module, name) { let n = ty_name(&a.ty); if n != name || m != module { return if matches!(&*a.ty, Type::Path(p) if p.path.segments.len() > 1 && !matches!(p.path.segments[0].ident.to_string().as_str(), "crate" | "self" | "super")) { self.tnames.get(&n).copied().filter(|i| *i < 6) } else { self.resolve_deep(m, &n, depth + 1) }; } } }
-        self.tnames.get(name).or_else(|| self.tsimple.get(name).and_then(|v| v.first())).copied()
+        if depth < 8 { if let Some((m, a)) = self.alias_of(module, name) { let n = ty_name(&a.ty); if n != name || m != module { return if matches!(&*a.ty, Type::Path(p) if p.path.segments.len() > 1 && !matches!(p.path.segments[0].ident.to_string().as_str(), "crate" | "self" | "super")) { self.type_at_deep(m, &path_of(&a.ty), depth + 1).or_else(|| self.tnames.get(&n).copied().filter(|i| *i < 6)) } else if path_of(&a.ty).len() > 1 { self.type_at_deep(m, &path_of(&a.ty), depth + 1) } else { self.resolve_deep(m, &n, depth + 1) }; } } }
+        if let Some(i) = self.tnames.get(name) { return Some(*i); }
+        let l = self.tsimple.get(name)?;
+        // Not one that we know from an `impl` only. And of several, nobody can say which one.
+        let mut own = l.iter().filter(|i| self.types[**i as usize].src.is_some());
+        match (own.next(), own.next()) { (Some(i), None) => Some(*i), (None, _) => l.first().copied(), _ => None }
     }
     pub fn resolve_fn(&self, module: &str, segs: &[String]) -> Option<u32> { self.resolve_in(module, segs, &self.fnames, &self.fsimple, &|i| &self.fns[i as usize].module) }
     /// The same for a `const` or `static`.
@@ -714,12 +808,11 @@ impl Prog {
             // `use crate::which::which`, or `use tools as t; t::run()`
             let Some(u) = self.uses.get(m).and_then(|u| u.get(&segs[k])) else {
                 // `use crate::limits::*`
-                let l = self.globs.get(m)?;
-                return l.iter().find_map(|g| { let g = g.trim_start_matches("crate::").trim_start_matches("self::"); let up = m.rfind("::").map_or("", |i| &m[..i]); [format!("{g}::{rest}"), format!("{m}::{g}::{rest}"), format!("lib::{g}::{rest}"), format!("main::{g}::{rest}"), g.strip_prefix("super").map_or(String::new(), |g| format!("{up}{g}::{rest}"))].iter().find_map(|p| names.get(p)).copied() });
+                return self.globs.get(m)?.iter().find_map(|g| self.look(m, &format!("{g}::{rest}"), 0, &|k| names.get(k).copied()));
             };
             let p = u.trim_start_matches("crate::").trim_start_matches("self::");
             let p = if segs.len() > k + 1 { format!("{p}::{}", segs[k + 1..].join("::")) } else { p.to_string() };
-            [p.clone(), format!("{m}::{p}"), format!("lib::{p}"), format!("main::{p}")].iter().find_map(|p| names.get(p)).copied()
+            [p.clone(), format!("{m}::{p}"), format!("lib::{p}"), format!("main::{p}")].iter().find_map(|p| names.get(p)).copied().or_else(|| self.look(m, &if segs.len() > k + 1 { format!("{u}::{}", segs[k + 1..].join("::")) } else { u.clone() }, 0, &|k| names.get(k).copied()))
         };
         let mut l: Vec<&str> = match at { Some(m) if fixed => vec![m], Some(m) => self.around(m).collect(), None => vec!["lib", "main"] };
         if at.is_none() { if let Some(i) = names.get(&rest) { return Some(*i); } }
@@ -820,7 +913,9 @@ impl Prog {
         let base = format!("{ty}::{name}");
         (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).find(|i| {
             let f = &self.fns[*i as usize];
-            let Some(t) = f.imp.as_ref().and_then(|i| i.1.as_ref()).and_then(|p| if let PathArguments::AngleBracketed(a) = &p.segments.last()?.arguments { a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(ty_name(t)) } else { None }) } else { None }) else { return arg == ty };
+            let Some(t) = f.imp.as_ref().and_then(|i| i.1.as_ref()).and_then(|p| if let PathArguments::AngleBracketed(a) = &p.segments.last()?.arguments { a.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }) } else { None }) else { return arg == ty };
+            if let Some(i) = self.type_of(&f.module, &t).filter(|i| self.types[*i as usize].src.is_some()) { return self.types[i as usize].key == arg; }
+            let t = ty_name(&t);
             if t == "Self" { return arg == ty; }
             t == arg || matches!((t.as_str(), arg), ("str", "String") | ("String", "str")) || self.resolve_ty(&f.module, &t).map_or(false, |i| self.types[i as usize].key == arg)
         })

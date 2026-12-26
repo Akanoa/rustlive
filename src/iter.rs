@@ -93,7 +93,7 @@ impl In {
             M::last => opt(self.drain(&mut i)?.pop()),
             M::nth => { let k = n(&f()); for _ in 0..k { if self.next(&mut i)?.is_none() { return Ok(Some(none())); } } opt(self.next(&mut i)?) }
             M::sum | M::product => {
-                let t = h.map(ty_name).unwrap_or_default();
+                let t = h.map(|h| self.wanted(h)).unwrap_or_default();
                 let op = if m == M::sum { Op::Add } else { Op::Mul };
                 let one = (m == M::product) as i64;
                 let mut acc = if t.starts_with('f') { V::F(one as f64) } else { V::Int(one, T::parse(&t).unwrap_or(T::Lit)) };
@@ -128,7 +128,7 @@ impl In {
         }))
     }
     fn collect(&mut self, mut i: It, h: Option<&syn::Type>) -> R {
-        let t = h.map(ty_name).unwrap_or_default();
+        let t = h.map(|h| self.wanted(h)).unwrap_or_default();
         Ok(match t.as_str() {
             "String" => { let mut s = String::new(); while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => s.push(c), x => match str_of(&x) { Some(t) => s.push_str(&t), None => return un("collect into String") } } } string(s) }
             "HashMap" | "BTreeMap" => { let mut m = BTreeMap::new(); while let Some(V::D(d)) = self.next(&mut i)? { let d = d.f.borrow(); m.insert(K(d[0].clone()), d[1].clone()); } map(m, false) }

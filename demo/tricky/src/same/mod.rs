@@ -1,5 +1,5 @@
 //! The same names in several modules: constants, statics, and those of the standard library.
-pub mod a; pub mod b;
+pub mod a; pub mod b; pub mod kinds;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 pub const MAX: usize = 5;
