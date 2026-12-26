@@ -230,10 +230,15 @@ pub(crate) fn after(now: V, v: &V) -> Result<bool, Option<bool>> {
 pub fn formatting<R>(v: &V, g: impl FnOnce(&'static mut std::fmt::Formatter<'static>) -> R) -> Option<R> { crate::eval::pen(v).map(|f| g(unsafe { &mut *(f as *mut std::fmt::Formatter<'static>) })) }
 pub fn formatter_ok(v: &V) -> bool { crate::eval::pen(v).is_some() }
 pub use crate::eval::{pen, tell, told};
+/// `&dyn Debug`: whatever it is, the interpreter can print it.
+pub fn printed(v: V) -> &'static Dyn { Box::leak(Box::new(Dyn(v, cur()))) }
+pub fn prints(v: &V, debug: bool) -> bool { match v { V::Clo(_) | V::FnP(_) | V::Ctor(..) => false, V::Ext(x) => x.opens() || x.shown(debug).is_some(), _ => true } }
 pub fn dyn_ok(name: &str, v: &V) -> bool {
-    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)), _ => return false };
+    // Rustc saw one of these become that.
+    let seen = || reg().dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some());
+    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name) || seen(), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)) || seen(), _ => return seen() };
     let p = current();
-    p.ty_id(key).map_or(false, |i| p.implements(i, name))
+    p.ty_id(key).map_or(false, |i| p.implements(i, name)) || seen()
 }
 /// The rest of a text the interpreter was going through.
 /// What is left of a list that the interpreter goes over, if nothing has to run for that.
@@ -1042,6 +1047,7 @@ fn lends_plain(t: &syn::ReturnType) -> bool {
 fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
+    if let Some(w) = p.book.as_ref().and_then(|b| b.facts(&p.fns[id].key).lost.first().cloned()) { return Err(format!("makes {w}")); }
     // What a generic function does with its `T` needs wrappers of its own.
     let (own, not) = g.locals.get(p.fns[seen[0]].key.as_str()).copied().unwrap_or((&[], &[]));
     let generic = p.fns[id].of_trait.is_none() && !crate::prog::type_params(&p.fns[id]).is_empty();

@@ -78,8 +78,7 @@ pub trait Of: Sized {
     fn dyn_from(name: &str, v: V, whole: impl Fn(V) -> Option<Self>) -> Option<Self> {
         if !dyn_ok(name, &v) { return whole(v); }
         let g = reg();
-        let d = g.dyns.iter().filter(|d| d.0 == name).find_map(|d| (d.1)(v.clone())).or_else(|| g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)).find_map(|b| (b.2)(v.clone())))?;
-        whole(d)
+        let d = g.dyns.iter().filter(|d| d.0 == name).find_map(|d| whole((d.1)(v.clone())?)).or_else(|| g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)).find_map(|b| whole((b.2)(v.clone())?))); d
     }
     /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
     fn box_from(name: &str, v: V) -> Option<Self> {

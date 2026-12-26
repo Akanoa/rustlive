@@ -128,6 +128,22 @@ impl std::fmt::Display for Shown { fn fmt(&self, f: &mut std::fmt::Formatter) ->
 #[derive(Debug, PartialEq)] struct Left(u8); impl Default for Left { fn default() -> Self { Left(9) } }
 #[derive(Debug, PartialEq)] struct Kept { at: std::path::PathBuf, n: Left, l: Vec<u8> }
 impl Kept { fn empty(&mut self) -> (std::path::PathBuf, Left, Vec<u8>) { (std::mem::take(&mut self.at), std::mem::take(&mut self.n), std::mem::replace(&mut self.l, vec![5])) } }
+// ---- the formatter knows how it was asked for ----
+struct Tag(String, u8);
+impl std::fmt::Display for Tag { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if f.alternate() { between(f, '<', &self.0)?; f.write_char('>') } else { f.pad(&self.0) } } }
+impl std::fmt::Debug for Tag { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if f.alternate() { f.write_str("Tag ")?; f.debug_set().entry(&format_args!("{}", self.0)).finish() } else { f.debug_tuple("Tag").field(&format_args!("{}", self.0)).finish() } } }
+use std::fmt::Write as _;
+fn between(f: &mut std::fmt::Formatter<'_>, c: char, s: &str) -> std::fmt::Result { for p in [c.to_string().as_str(), s] { f.write_str(p)?; } Ok(()) }
+struct Many(Vec<Tag>);
+impl std::fmt::Debug for Many { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { let mut d = f.debug_struct("Many"); d.field("all", &self.0); let n = self.0.len(); if n > 0 { d.field("more", &n); } d.finish_non_exhaustive() } }
+struct Inner(Tag);
+impl std::fmt::Display for Inner { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) } }
+fn listed(l: &[&dyn std::fmt::Debug]) -> String { format!("{l:?}") }
+fn told(a: &dyn std::fmt::Display, b: &dyn std::fmt::Display) -> String { format!("{a} {b}") }
+// ---- what only compiled code can turn into a `dyn Any` ----
+trait Anything { fn any(&self) -> &dyn std::any::Any; }
+impl<T: 'static> Anything for T { fn any(&self) -> &dyn std::any::Any { self } }
+struct Hold(Box<dyn Anything>);
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +153,11 @@ mod tests {
     #[test] fn t_iterators() { assert_eq!(iterators(), "(3, Some(\"pad\"), Some(\"pen\"), 1) [\"pen\", \"pad\"] [(\"pen\", 2), (\"ink\", 19)] 0 2 0 \"aabb\" [4, 7, 10, 4, 7, 10] pad-ink-pen"); }
     #[test] fn t_others() { assert_eq!(others(), "[12.0, 9.0] 1 12 nothing there,broken 4,broken 5,123456 is too long,invalid digit found in string,42 Ok('q') empty only 3 many (12) 5-"); }
     #[test] fn nothing_there() { assert_eq!(Shown(None).to_string(), "[] 0"); assert_eq!(Shown(Some("a".into())).to_string(), "[a] 1"); let mut k = Kept { at: "/x".into(), n: Left(7), l: vec![1] }; assert_eq!(k.empty(), ("/x".into(), Left(7), vec![1])); assert_eq!(k, Kept { at: "".into(), n: Left(9), l: vec![5] }); }
+    #[test] fn asked_for() {
+        let t = Tag("ab".into(), 7);
+        assert_eq!(format!("{t}|{t:#}|{t:>5}|{t:<5}|{t:.1}"), "ab|<ab>|   ab|ab   |a"); assert_eq!(format!("{t:?}|{t:#?}"), "Tag(ab)|Tag {\n    ab,\n}");
+        assert_eq!(format!("{:?}", Many(vec![t])), "Many { all: [Tag(ab)], more: 1, .. }"); assert_eq!(format!("{:>4}|{:#}", Inner(Tag("x".into(), 1)), Inner(Tag("y".into(), 2))), "   x|<y>");
+        assert_eq!(listed(&[&1u8, &"a", &Some('c')]), "[1, \"a\", Some('c')]"); assert_eq!(told(&5, &"x"), "5 x"); let h = Hold(Box::new(Tag("q".into(), 0))); assert_eq!((*h.0).any().downcast_ref::<Tag>().unwrap().1, 0);
+    }
     #[test] fn t_what_is_left() { use std::io::ErrorKind::*; assert_eq!((closed(None), closed(Some(BrokenPipe)), closed(Some(NotFound))), (Ok(()), Err("gone".into()), Err("me: NotFound".into()))); }
 }
