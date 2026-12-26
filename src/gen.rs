@@ -59,7 +59,7 @@ fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
     let (d, r) = t.split_once(" = ")?;
     let (r, s) = r.rsplit_once("; // scope ")?;
     let (file, line, col) = span(s.split_once(" at ")?.1).filter(|s| s.0.starts_with("src/"))?;
-    if !r.ends_with(')') || !r.starts_with(|c: char| c.is_ascii_lowercase()) || r.starts_with("std::option::Option::") || r.starts_with("std::result::Result::") { return None; }
+    if !r.ends_with(')') || !r.starts_with(|c: char| c.is_ascii_lowercase()) || r.starts_with("std::option::Option::") || r.starts_with("std::result::Result::") || r.starts_with("std::borrow::Cow::") { return None; }
     let (mut deep, mut at) = (0, None);
     for (i, c) in r.char_indices() { match c { '<' => deep += 1, '>' => deep -= 1, '(' if deep == 0 => { at = Some(i); break; } ' ' if deep == 0 => return None, _ => {} } }
     let path = &r[..at?];

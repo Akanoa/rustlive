@@ -146,6 +146,7 @@ impl<'a, X> Shape for &'a [X] {
     fn from_v(v: V) -> Option<Self> {
         if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
         if let Some(p) = <Vec<X> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
+        if let Some((p, n)) = <X as Of>::row_at(&v) { if let V::A(a) = &v { if let Some(V::Ext(e)) = a.v.borrow().first() { e.keep(); } } return Some(unsafe { std::slice::from_raw_parts(p, n) }); }
         Of::vec_from(v, from).map(|x| &*x.leak())
     }
     const TABLE: &'static Vt = <Self as Look>::LOOK;

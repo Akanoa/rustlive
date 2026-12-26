@@ -36,6 +36,13 @@ pub fn lazy() -> String {
     let (a, mut b) = (s.marked().count(), above(10));
     format!("{} {a} {:?} {:?} {:?}", out.join(","), b.next(), b.next(), above(4).take(3).collect::<Vec<_>>())
 }
+/// Text that may be borrowed, and may not.
+fn tidy(s: &str) -> std::borrow::Cow<'_, str> { if s.contains('\t') { s.replace('\t', " ").into() } else { s.into() } }
+pub fn cows() -> String {
+    let mut out = String::new();
+    for s in ["a b\nc", "a\tb\n\nc"] { let t = tidy(s); let first = t.lines().next().unwrap_or(""); out += &format!("{} {} {:?} {} {};", t.lines().count(), t.len(), first.split(' ').collect::<Vec<_>>(), t.starts_with("a b"), Some(&t).filter(|t| t.trim().ends_with('c')).is_some()); }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +56,7 @@ mod tests {
     /// `check.sh` looks for this in the output.
     #[test] fn printing() { greet(&["a", "b"]); }
     #[test] fn lazily() { assert_eq!(lazy(), "ac,ad,ab!a,ac!a 3 Some(10) Some(15) [4, 6, 8]"); }
+    #[test] fn t_cows() { assert_eq!(cows(), "2 5 [\"a\", \"b\"] true true;3 6 [\"a\", \"b\"] true true;"); }
     #[test] fn tokens() { assert_eq!(token(3, 5), "vrpbh7"); }
     #[test] fn inner_attributes() { assert_eq!(old_style("abc"), 4); }
 }

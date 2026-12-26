@@ -33,14 +33,16 @@ pub trait Of: Sized {
     fn is_whole(v: &V) -> bool { matches!(v, V::Ext(x) if x.is::<Self>()) }
     fn ptr_to(v: &V) -> Option<*mut Self> { if let V::Ext(x) = v { x.find::<Self>() } else { None } }
     /// A slice of elements that already lie next to each other in memory.
-    fn row(v: &V) -> Option<&'static [Self]> where Self: 'static {
+    fn row(v: &V) -> Option<&'static [Self]> where Self: 'static { <Self as Of>::row_at(v).map(|(p, n)| unsafe { std::slice::from_raw_parts(p, n) }) }
+    fn row_at(v: &V) -> Option<(*const Self, usize)> {
         let V::A(a) = v else { return None };
         let a = a.v.borrow();
         let V::Ext(f) = a.first()? else { return None };
         let (p, n) = (f.addr() as *const Self, std::mem::size_of::<Self>());
         if n == 0 || !a.iter().enumerate().all(|(i, v)| matches!(v, V::Ext(e) if e.at(unsafe { p.add(i) } as *const (), id_of::<Self>()))) { return None; }
         f.sync();
-        Some(unsafe { std::slice::from_raw_parts(p, a.len()) })
+        // Writing back may have moved it.
+        Some((f.addr() as *const Self, a.len()))
     }
     /// For containers and maps: the value itself, or something we can build it from.
     fn or_whole(v: V, f: impl FnOnce(V) -> Option<Self>) -> Option<Self> { if <Self as Of>::is_whole(&v) { return Of::whole(&v); } f(v) }
