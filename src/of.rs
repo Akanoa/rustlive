@@ -35,7 +35,9 @@ pub trait Of: Sized {
     /// A slice of elements that already lie next to each other in memory.
     fn row(v: &V) -> Option<&'static [Self]> where Self: 'static { <Self as Of>::row_at(v).map(|(p, n)| unsafe { std::slice::from_raw_parts(p, n) }) }
     fn row_at(v: &V) -> Option<(*const Self, usize)> {
-        let V::A(a) = v else { return None };
+        // Maybe behind a pointer to it.
+        let v = look(v.clone());
+        let V::A(a) = &v else { return None };
         let a = a.v.borrow();
         let V::Ext(f) = a.first()? else { return None };
         let (p, n) = (f.addr() as *const Self, std::mem::size_of::<Self>());
@@ -55,7 +57,7 @@ pub trait Of: Sized {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
         // All of them are in the same piece of memory, which has to stay.
-        if let Some(r) = <Self as Of>::row(&v) { if let V::A(a) = &v { if let Some(V::Ext(e)) = a.v.borrow().first() { e.keep(); } } return Some(r); }
+        if let Some(r) = <Self as Of>::row(&v) { if let V::A(a) = &look(v.clone()) { if let Some(V::Ext(e)) = a.v.borrow().first() { e.keep(); } } return Some(r); }
         Of::vec_from(v, from).map(|x| &*x.leak())
     }
     fn pairs<B>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(Self, B)>> { let l = map_of(&v)?; let mut out = Vec::with_capacity(l.len()); for (k, v) in l { match (f(k), g(v)) { (Some(k), Some(v)) => out.push((k, v)), _ => return None } } Some(out) }
@@ -95,7 +97,7 @@ pub trait Of: Sized {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(List::Ref(unsafe { *p }, v)); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { return Some(List::Vec(Arg::Ptr(p, v, mutable))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
-        match Of::vec_from(v.clone(), from) { Some(x) => Some(List::Vec(Arg::Own(Some(x), v, if mutable { Back::By(to) } else { Back::No }))), None => None }
+        match Of::vec_from(v.clone(), from) { Some(x) => Some(List::Vec(Arg::Own(Some(x), v, if mutable { Back::By(to) } else { Back::No }))), None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
     }
     /// An argument the result may borrow from: `tied` keeps it alive.
     fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {

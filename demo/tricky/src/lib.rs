@@ -3,6 +3,9 @@
 pub mod generic;
 pub mod points;
 pub mod results;
+mod left_out;
+mod core;
+mod lent;
 mod names;
 mod own_way;
 mod same;

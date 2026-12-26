@@ -3,4 +3,9 @@ name = "tricky"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["blue"]
+blue = []
+red = []
+
 [workspace]

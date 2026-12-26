@@ -111,6 +111,15 @@ impl Ws {
     pub fn unit(&self, name: &str) -> Option<&Unit> { self.units.iter().find(|u| u.name == name || self.units.len() == 1) }
     pub fn src(&self, u: &Unit) -> PathBuf { u.code_in(&self.root) }
     /// What we remember about this crate.
+    /// The `cfg`s of the last look at the crate, as rustc got them, and those of the machine.
+    pub fn cfgs(&self, u: &Unit) -> String {
+        static HERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let given = read(&self.out.join("types").join(format!("{}.args", u.name)));
+        let mut l: Vec<&str> = HERE.get_or_init(|| Command::new("rustc").current_dir(&self.root).args(["--print", "cfg"]).output().map(|o| text(&o.stdout).to_string()).unwrap_or_default()).lines().collect();
+        if l.is_empty() || given.is_empty() { return String::new(); }
+        let mut a = given.lines(); while let Some(x) = a.next() { if x == "--cfg" { l.extend(a.next()); } else if let Some(x) = x.strip_prefix("--cfg=") { l.push(x); } }
+        l.iter().map(|x| format!("{x}\n")).collect()
+    }
     pub fn memory(&self, u: &Unit) -> PathBuf { self.out.join("crates").join(&u.name) }
     /// The settings that count for this crate.
     pub fn toml(&self, u: &Unit) -> String { let a = read(&self.root.join(&u.at).join("Cargo.toml")); if u.at.as_os_str().is_empty() { a } else { a + "\n" + &read(&self.root.join("Cargo.toml")) } }
@@ -147,6 +156,12 @@ impl Ws {
                 if top && matches!(n.to_str(), Some("target" | ".git" | "Cargo.lock")) { continue; }
                 if code.contains(&e.path()) { continue; }
                 if n == "Cargo.toml" && (top || ours.contains_key(&from)) { let s = manifest(&from)?; put(&d, &match ours.get(&from) { Some(u) => u.as_library(s), None => s })?; continue; }
+                // `include!("src/cli.rs")` in a build script: ours has things in it that it cannot have.
+                if let (true, Some(u)) = (n == "build.rs", ours.get(&from)) {
+                    let (old, next) = (read(&e.path()), self.out.join("next"));
+                    let new: String = old.split_inclusive('"').scan(false, |quoted, s| { let was = *quoted; *quoted = !was; Some(if was && s.starts_with(&format!("{}/", u.code.display())) && s.ends_with(".rs\"") { format!("{}/{s}", next.join(&u.at).display()).replace('\\', "/") } else { s.to_string() }) }).collect();
+                    if new != old && !to.starts_with(&next) { if d.is_symlink() || read(&d) != new { let _ = std::fs::remove_file(&d); } put(&d, &new)?; continue; }
+                }
                 if ours.contains_key(&e.path()) || above.contains(&e.path()) { todo.push((e.path(), d)); continue; }
                 same_as(&e.path(), &d)?;
             }

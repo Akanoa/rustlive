@@ -88,6 +88,18 @@ pub fn small() -> String {
     format!("{} {} {} {} {:?} {:?} {} {} {:?} {a:?} {b:?} {c:?} {d:?} {n} {} {} {} {} {}", message("a"), message(String::from("b")), message(Cow::from("c")), show("str", 1.5) + &show(&[1, 2][..], 'c') + &show(&Some(c.clone()), "x"),
         pick(vec!["a", "b"], 1), pick(vec![Alias { name: "z", to: 9 }], 0), same(&1, &1), same(&vec![Some("a")], &vec![None]), both(&(1u8, String::from("s"))), l[1].0.get(), longest(&["a", "ccc", "bb"]), longest(&vec![String::from("only")]), made::<u32>(), count(&m))
 }
+// ---- `impl Trait` is a type parameter without a name ----
+use std::io::{BufRead, BufReader, Read, Write};
+#[derive(Clone, Debug)]
+pub struct Options<'a> { width: usize, before: &'a str }
+impl From<usize> for Options<'_> { fn from(width: usize) -> Self { Options { width, before: "" } } }
+impl<'a> From<&Options<'a>> for Options<'a> { fn from(o: &Options<'a>) -> Self { o.clone() } }
+fn table(out: &mut impl Write, rows: &[(&str, u32)]) -> std::io::Result<()> { for (n, v) in rows { writeln!(out, "{n:>3}|{v}")?; } write!(out, "{} rows", rows.len()) }
+fn lines(from: impl Read, out: &mut impl Write) -> std::io::Result<usize> { let mut n = 0; for l in BufReader::new(from).lines() { let l = l?; n += l.len(); writeln!(out, "> {l}")?; } out.flush()?; Ok(n) }
+fn cut<'a, O>(s: &str, o: O) -> String where O: Into<Options<'a>> { let o: Options = o.into(); format!("{}{}", o.before, &s[..o.width.min(s.len())]) }
+fn pairs<K: AsRef<str>, V: AsRef<str>>(l: &mut Vec<String>, k: K, v: V) { l.push(format!("{}={}", k.as_ref(), v.as_ref())); }
+fn is_it(p: &std::path::Path) -> bool { p.file_name().is_some_and(|n| n == "it") || p.extension() == Some("rs".as_ref()) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,4 +108,13 @@ mod tests {
     #[test] fn t_ranges() { assert_eq!(ranges(), "false true 1..4true false a..ctrue true 1..1"); }
     #[test] fn t_sinks() { assert_eq!(sinks(), "Ok(2) Err(\"no\") Ok(0) begin 5,X,Y,X,begin 7,Z7 xyx begin 00 0"); }
     #[test] fn t_small() { assert_eq!(small(), "a! b! c! \"str\" 1.5[1, 2] cSome(Alias { name: \"d\", to: 2 }) x Some(\"b\") Some(Alias { name: \"z\", to: 9 }) true false (\"s\", 1) [2, 3] [1] Alias { name: \"d\", to: 2 } Alias { name: \"c\", to: 1 } 2 2 ccc only 0 2"); }
+    #[test] fn a_type_without_a_name() {
+        let mut v = Vec::new(); table(&mut v, &[("a", 1), ("bc", 20)]).unwrap(); assert_eq!(String::from_utf8(v).unwrap(), "  a|1\n bc|20\n2 rows");
+        let mut c = std::io::Cursor::new(Vec::new()); table(&mut c, &[]).unwrap(); assert_eq!(c.into_inner(), b"0 rows");
+        let mut v = std::io::BufWriter::new(Vec::new()); assert_eq!(lines(&b"one\ntwo"[..], &mut v).unwrap(), 6); assert_eq!(v.into_inner().unwrap(), b"> one\n> two\n");
+        assert_eq!(lines(std::io::Cursor::new("x"), &mut std::io::sink()).unwrap(), 1);
+    }
+    #[test] fn options_of_somebody() { let s = String::from("> "); let o = Options { width: 2, before: &s }; assert_eq!((cut("abc", 1), cut("abc", &o), cut("abc", o)), ("a".into(), "> ab".into(), "> ab".into())); }
+    #[test] fn a_parameter_called_v() { let mut l = vec![]; pairs(&mut l, "a", String::from("b")); pairs(&mut l, String::from("c"), "d"); assert_eq!(l, ["a=b", "c=d"]); }
+    #[test] fn a_path_and_a_text() { assert!(is_it("a/it".as_ref()) && is_it("b.rs".as_ref()) && !is_it("c/d.r".as_ref())); }
 }

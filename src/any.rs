@@ -9,6 +9,8 @@ use crate::value::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hash};
 
+/// A field like this is a number to us, without an address.
+pub fn plain<T, X: Shape>(_: fn(&T) -> &X) -> bool { X::TABLE.prim.is_some() || X::TABLE.copy }
 pub trait Shape: Sized {
     /// Hands it over.
     fn to_v(x: Self) -> V;
@@ -41,9 +43,9 @@ impl<X> Shape for X {
     }
 }
 /// `self` in a default method of a trait. It need not have a size there.
-pub trait Any { fn me(&self) -> V; fn me_mut(&mut self) -> V; }
-impl<X: ?Sized> Any for X { default fn me(&self) -> V { nobody() } default fn me_mut(&mut self) -> V { nobody() } }
-impl<X> Any for X { fn me(&self) -> V { Shape::to_v(self) } fn me_mut(&mut self) -> V { Shape::to_v(self) } }
+pub trait Any { fn known(&self) -> bool; fn me(&self) -> V; fn me_mut(&mut self) -> V; }
+impl<X: ?Sized> Any for X { default fn known(&self) -> bool { needs("a default method of a trait was edited, and is used by a type without a size"); false } default fn me(&self) -> V { nobody() } default fn me_mut(&mut self) -> V { nobody() } }
+impl<X> Any for X { fn known(&self) -> bool { true } fn me(&self) -> V { Shape::to_v(self) } fn me_mut(&mut self) -> V { Shape::to_v(self) } }
 fn nobody() -> V { panic!("rustlive: a default method of a trait that was edited, for a type without a size, needs a rebuild") }
 /// For the types whose shape we know, whatever is in them.
 trait Look: Sized {
@@ -88,6 +90,10 @@ macro_rules! set { ([$($g:tt)*] $t:ty, $k:ty) => {
         fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
     }
 } }
+/// All that an iterator gives.
+/// An iterator that we made, for compiled code to go over: all that is in it, one after the other.
+pub fn goes_over<X>(v: V) -> Option<std::vec::IntoIter<X>> { let l = match &v { V::It(i) => crate::rt::drained(i)?, _ => list_of(v.clone())? }; Of::all(l, from).map(|l: Vec<X>| l.into_iter()) }
+pub fn gone_over<X: Iterator>(i: X) -> V { let mut l = vals(); for x in i { l.push(Shape::to_v(x)); } items(l) }
 /// A result that borrows: a copy if there can be one.
 pub fn copy<X>(x: &X) -> V { match Shape::see(x, true) { V::Ext(_) => Of::shared(x), v => v } }
 /// Maps are looked at through a copy of their keys.
@@ -103,6 +109,19 @@ map!([K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
 map!([K: Ord, X] BTreeMap<K, X>, K, X);
 set!([K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
 set!([K: Ord] BTreeSet<K>, K);
+
+shape!([X] Box<[X]>, |x| Ext::own(x, <Self as Look>::LOOK), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(Vec::into_boxed_slice)));
+impl<X> Look for Box<[X]> {
+    fn open(x: &Self) -> V { list(x.iter(), false) }
+    fn store(x: &mut Self, v: &V) -> Option<bool> { let V::A(a) = v else { return None }; let a = a.v.borrow().clone(); if a.len() != x.len() { return None; } let mut c = false; for (x, v) in x.iter_mut().zip(&a) { c |= Of::put(x, v, see, from)?; } Some(c) }
+}
+macro_rules! shared { ($($t:ident $p:path),*) => { $(
+    impl<X> Shape for $p { fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) } fn see(x: &Self, _: bool) -> V { there(x, true) } fn from_v(v: V) -> Option<Self> { Of::or_whole(v, |v| Of::vec_from(v, from).map(|l: Vec<X>| l.into())) } const TABLE: &'static Vt = <Self as Look>::LOOK; }
+    impl<X> Look for $p { fn open(x: &Self) -> V { list(x.iter(), true) } fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
+)* } }
+shared!(Rc std::rc::Rc<[X]>, Arc std::sync::Arc<[X]>);
+macro_rules! texts { ($($t:ty)*) => { $(impl Shape for $t { fn to_v(x: Self) -> V { sstr(&*x) } fn see(x: &Self, _: bool) -> V { sstr(&**x) } fn from_v(v: V) -> Option<Self> { Of::or_whole(v, |v| str_arg(&v).map(|s| (&*s).into())) } fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) } })* } }
+texts!(Box<str> std::rc::Rc<str> std::sync::Arc<str>);
 
 macro_rules! tuple { ($n:literal, $($x:ident $v:ident $i:tt),*) => {
     shape!([$($x),*] ($($x,)*), |x| tuple(vec![$(Shape::to_v(x.$i)),*]), |v| { let [$($v),*] = tup_from::<$n>(v)?; Some(($(from($v)?,)*)) });
@@ -152,6 +171,18 @@ impl<'a, X> Shape for &'a [X] {
     const TABLE: &'static Vt = <Self as Look>::LOOK;
 }
 impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(_: &mut Self, _: &V) -> Option<bool> { None } }
+/// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
+/// these out of what is left of it.
+macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*> Shape for $t { fn from_v(v: V) -> Option<$t> { Of::or_whole(v, |v| { let $v = plain_it(v); $from }) } } } }
+/// Without the shell around it.
+fn plain_it(v: V) -> V { let i = match &v { V::It(i) => match &*i.borrow() { It::Dyn(x) => Some(x.clone()), _ => None }, _ => None }; i.map_or(v, plain_it) }
+goes!([X] std::vec::IntoIter<X>, |v| Of::all(left(&v)?, from).map(|l: Vec<X>| l.into_iter()));
+goes!(['a, X] std::slice::Iter<'a, X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Arr(a, k, _) = &*i else { return None }; from::<&'a [X]>(V::A(a.clone()))?.get(*k..).map(|l| l.iter()) });
+goes!(['a] std::str::Chars<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Chars(s, k) = &*i else { return None }; leak(&sstr(&s[*k..])).map(|s| s.chars()) });
+goes!(['a] std::str::CharIndices<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Indices(s, k) = &*i else { return None }; let mut c = leak(&sstr(&**s))?.char_indices(); while c.offset() < *k { c.next(); } Some(c) });
+goes!([X: Iterator] std::iter::Peekable<X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Peek(i, None) = &*i else { return None }; from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))).map(|i| i.peekable()) });
+macro_rules! revs { ($($n:ty)*) => { $(goes!([] std::iter::Rev<std::ops::Range<$n>>, |v| { let V::It(i) = &v else { return None }; let It::RevRange(a, b, t) = &*i.borrow() else { return None }; Some((from::<$n>(V::Int(*a, *t))?..from::<$n>(V::Int(*b, *t))?).rev()) });)* } }
+revs!(usize u8 u16 u32 u64 isize i8 i16 i32 i64);
 /// A place for it that stays.
 fn at<X>(v: V, mutable: bool) -> Option<*mut X> {
     if let Some(p) = <X as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(p); }

@@ -16,6 +16,22 @@ rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*
 all() { LIVE=all "$@"; }
 $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
 export LIVE_SKIP=state::Shelf::put,generic::sinks; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
+# Each function interpreted alone, with everything around it compiled: it gives the right result or
+# says before it starts that it cannot (exit code 9). It never stops halfway.
+alone() { # DIR AT_LEAST
+  local B k c n=0 no=0 stops=0
+  $R hybrid $1 test --no-run --lib > /dev/null 2> $T/alone.b; B=$(sed -n 's/.*Executable unittests .*(\(.*\))$/\1/p' $T/alone.b | tail -1)
+  [ -x "$B" ] || B=$1/$B
+  for k in $(grep -oh 'r\.entries\.insert("[^"]*")' $1/target/rustlive/app/src/__live/mod.rs | sed 's/.*("//; s/")//' | sort -u); do
+    n=$((n+1)); LIVE_QUIET=1 LIVE=only:$k $B > $T/alone 2>&1; c=$?
+    [ $c = 0 ] || { [ $c = 9 ] && no=$((no+1)) || { stops=$((stops+1)); echo "$k alone:"; grep -m1 -A1 "not supported\|panicked" $T/alone; }; }
+  done
+  [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*8)) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
+}
+alone tricky 200
+# The same with types and macros of other crates.
+rm -f others/target/rustlive/crates/*/rejected.txt; alone others 10
+all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
 # What it prints, alone: tests that run at the same time write into the middle of each other's lines.
 for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done
 # Without a change, nothing is compiled again.

@@ -18,7 +18,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
  is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
- filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip
+ filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold is_none_or is_ok_and is_err_and
  elapsed as_secs_f64 as_millis as_micros then then_some then_with is_eq is_lt is_gt is_le is_ge }
 
 pub enum Ctl { Break(u32, Option<V>), Continue(u32), Return(V), Panic(String), Unsupported(String), Exit(i32) }
@@ -36,7 +36,12 @@ pub trait Host {
     /// The variables of a parameter like `State(db)`.
     fn undo(&self, _id: &str, _v: V) -> Option<Vec<V>> { None }
     /// A generic function of the app, compiled for the types of these values.
-    fn instance(&self, _key: &str, _a: &[V]) -> Option<R> { None }
+    fn instance(&self, _me: &mut In, _key: &str, _a: &[V]) -> Option<R> { None }
+    /// The field of a type that is not ours.
+    fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
+    fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
+    /// Could this function be interpreted?
+    fn may(&self, _p: &Prog, _id: usize) -> bool { false }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
     /// There is no wrapper for this. Try to get one; `true` means look again.
@@ -57,6 +62,8 @@ pub struct In { /** The next call is one that compiled code sent us. */ pub dire
 fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), _ => new } }
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
+/// The function behind an operator.
+pub fn sign(op: Op) -> &'static str { match op { Op::Add => "add", Op::Sub => "sub", Op::Mul => "mul", Op::Div => "div", Op::Rem => "rem", Op::And => "bitand", Op::Or => "bitor", Op::Xor => "bitxor", Op::Shl => "shl", Op::Shr => "shr", Op::Eq => "eq", Op::Ne => "ne", Op::Lt => "lt", Op::Le => "le", Op::Gt => "gt", Op::Ge => "ge" } }
 fn overflow<X>(op: Op) -> R<X> {
     pn(match op { Op::Add => "attempt to add with overflow", Op::Sub => "attempt to subtract with overflow", Op::Mul => "attempt to multiply with overflow", Op::Div => "attempt to divide by zero", _ => "attempt to calculate the remainder with a divisor of zero" })
 }
@@ -102,23 +109,34 @@ impl In {
         // Where its `static` is, only the function itself can say. It comes back to us as well.
         if self.live && !direct && f.scope != f.module && f.native.get().is_some() && self.p.globals.iter().any(|g| g.fixed && g.module == f.scope) {
             let n = f.native.get().unwrap();
-            let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();
+            let mut back = vec![];
+            let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect();
             let key = f.key.clone();
             self.host.note(&key);
-            return match n(a) { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
+            let r = n(a); if let Some(r) = &r { self.back(back, r)?; }
+            return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
         if self.live && !direct && crate::prog::is_generic(f) {
-            let a: Vec<V> = self.stack[nb..].iter().map(|v| self.strip(v.clone())).collect();
+            let mut back = vec![];
+            let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             let h = self.host.clone();
-            if let Some(r) = h.instance(&f.key, &a) { self.stack.truncate(nb); return r; }
+            let key = f.key.clone();
+            if let Some(r) = h.instance(self, &key, &a) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
         }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
-            let a = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.strip(v)).collect();
-            let a: Vec<V> = a;
+            let had = self.stack.split_off(nb); let mut back = vec![];
+            let a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             self.host.note(&self.p.fns[id as usize].key);
-            return match n(a) { Some(_) if lost() => un(format!("what the compiled `{}` changed", self.p.fns[id as usize].key)), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
+            let r = n(a.clone()); if let Some(r) = &r { self.back(back, r)?; }
+            // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
+            // nothing is gone yet, we can as well go on in there.
+            if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
+            return match r { Some(_) if lost() => un(format!("what the compiled `{}` changed", self.p.fns[id as usize].key)), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
         } }
+        self.run(id, nb)
+    }
+    fn run(&mut self, id: u32, nb: usize) -> R {
         let c = self.code(id);
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
@@ -157,12 +175,12 @@ impl In {
         }
         fn iter(i: &In, x: &It, at: (usize, usize), f: &mut Option<Rc<RefCell<Vec<V>>>>, deep: u32) {
             match x {
-                It::Map(a, v) | It::Filter(a, v) | It::FilterMap(a, v) | It::TakeWhile(a, v, _) | It::SkipWhile(a, v, _) => { iter(i, a, at, f, deep); clo(i, v, at, f, deep) }
+                It::Map(a, v) | It::Filter(a, v) | It::FilterMap(a, v) | It::TakeWhile(a, v, _) | It::SkipWhile(a, v, _) | It::MapWhile(a, v, _) | It::Inspect(a, v) => { iter(i, a, at, f, deep); clo(i, v, at, f, deep) }
                 It::FlatMap(a, v, b) => { iter(i, a, at, f, deep); if let Some(v) = v { clo(i, v, at, f, deep); } if let Some(b) = b { iter(i, b, at, f, deep); } }
                 It::Enumerate(a, _) | It::Take(a, _) | It::Skip(a, _) | It::StepBy(a, ..) | It::Peek(a, _) | It::Cloned(a) => iter(i, a, at, f, deep),
-                It::Zip(a, b) | It::Chain(a, b, _) => { iter(i, a, at, f, deep); iter(i, b, at, f, deep) }
+                It::Zip(a, b) | It::Chain(a, b, _) | It::Cycle(a, b) => { iter(i, a, at, f, deep); iter(i, b, at, f, deep) }
                 It::Dyn(v) | It::RepeatWith(v) | It::FromFn(v) | It::After(_, v) | It::Repeat(v) => clo(i, v, at, f, deep),
-                It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) => {}
+                It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => {}
             }
         }
         if let V::It(_) | V::Clo(_) | V::D(_) = v { clo(self, v, (nb, n), &mut None, 0); }
@@ -199,6 +217,21 @@ impl In {
     }
 
     /// Follows the interpreter's own pointers, but leaves a value in compiled memory where it is.
+    /// For compiled code. A number behind a `&mut` gets a place in memory for the time of the call.
+    pub fn lend(&self, v: V, back: &mut Vec<(V, V)>) -> V {
+        if !matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { return self.strip(v); }
+        let n = self.strip(v.clone());
+        match crate::rt::cell(&n) { Some(c) => { back.push((v, c.clone())); c } None => n }
+    }
+    /// And what became of it goes back.
+    pub fn back(&mut self, l: Vec<(V, V)>, got: &V) -> R<()> {
+        for (to, c) in l {
+            let V::Ext(x) = &c else { continue };
+            if matches!(got, V::Ext(g) if g.is::<Fut>() || g.addr() == x.addr()) { return un("a `&mut` to a number that compiled code keeps"); }
+            if let Some(n) = x.prim() { let old = self.strip(to.clone()); if !crate::value::same(&n, &old) { self.write(&to, n)?; } }
+        }
+        Ok(())
+    }
     pub fn strip(&self, v: V) -> V {
         match &v {
             V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_) => { let n = self.step(&v); self.strip(n) }
@@ -282,13 +315,13 @@ impl In {
             (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
             (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => pn("key not found in map") },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
-            _ => un("indexing this value"),
+            _ => match self.compiled(&b, "index", vec![i.clone()]) { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => un("indexing this value") } },
         }
     }
     fn store(&mut self, p: &Pl, v: V) -> R<()> {
         match p {
             Pl::Local(s) => { let i = self.base + *s as usize; self.stack[i] = as_was(&self.stack[i], v); }
-            Pl::Field(b, f) => { let b = self.reach(b)?; let (d, i) = self.field_mut(b, f)?; let x = &mut d.f.borrow_mut()[i as usize]; *x = as_was(x, v); }
+            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } let (d, i) = self.field_mut(b, f)?; let x = &mut d.f.borrow_mut()[i as usize]; *x = as_was(x, v); }
             Pl::Index(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.ev(i)?; let i = self.d(i);
                 match &b { V::A(a) => { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; a[i] = as_was(&a[i], v); } _ => return un("assigning through this index") }
@@ -359,7 +392,7 @@ impl In {
     fn ref_mut(&mut self, p: &Pl) -> R {
         Ok(match p {
             Pl::Local(s) => { let i = self.base + *s as usize; let c = &self.stack[i]; if c.is_obj() || c.is_ptr() { c.clone() } else { V::PStack(i as u32) } }
-            Pl::Field(b, f) => { let b = self.reach(b)?; let (d, i) = self.field_mut(b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
+            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { return if v.is_obj() || v.is_ptr() { Ok(v) } else { un(format!("`&mut` to `{}`", f.name)) }; } } let (d, i) = self.field_mut(b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
             Pl::Index(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.ev(i)?; let i = self.d(i);
                 let V::A(a) = &b else { return self.index(b, i) };
@@ -421,6 +454,8 @@ impl In {
                 }
             }
             P::Eq(p) => { let h = self.host.clone(); let c = match h.call(self, p, &mut vec![], None) { Some(c) => c?, None => return un(format!("`{}` in a pattern", crate::rt::said(p))) }; let v = self.strip(v); self.eq(&c, &v)? }
+            P::Is(n) => { let c = self.evd(n)?; let v = self.strip(v); self.eq(&c, &v)? }
+            P::Within(r, closed) => { let v = self.d(v); if let Some(a) = &r.0 { let a = self.evd(a)?; if self.cmp(&a, &v)?.is_gt() { return Ok(false); } } if let Some(b) = &r.1 { let b = self.evd(b)?; let o = self.cmp(&v, &b)?; if o.is_gt() || o.is_eq() && !*closed { return Ok(false); } } true }
             P::Bad | P::Undo(..) => return un("this pattern"),
             P::Or(ps) => { for p in ps { if self.bind(p, v.clone())? { return Ok(true); } } false }
         })
@@ -512,11 +547,11 @@ impl In {
     /// Field `f` of `b`, which has been evaluated: that must not happen twice.
     #[inline(never)]
     fn field_of(&mut self, mut b: V, f: &FieldRef) -> R {
-        if let V::Ext(x) = &b { let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.rust())) }; b = v; }
+        if let V::Ext(x) = &b { if x.vt.key.is_empty() { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { if !x.opens() { self.temps.push(b.clone()); } return Ok(v); } } let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.rust())) }; b = v; }
         if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
         // `web::Form(x)` and friends are represented by `x` itself.
         if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
-        if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if let Some(v) = x.open() { b = v; } } } } }
+        if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if x.vt.key.is_empty() { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { return Ok(v); } } if let Some(v) = x.open() { b = v; } } } } }
         if let V::Range(r) = &b { return Ok(if &*f.name == "start" { r.0.clone() } else { r.1.clone() }); }
         let (d, i) = self.field(&b, f)?;
         let v = d.f.borrow()[i as usize].clone();
@@ -527,6 +562,7 @@ impl In {
     #[inline(never)]
     fn op_assign(&mut self, op: Op, i: usize, r: V) -> R {
         let l = self.stack[i].clone();
+        if !matches!(l, V::Int(..) | V::F(_) | V::S(_)) { let c = self.d(l.clone()); if let Some(r) = self.assigned(op, &l, &c, &r) { return r.map(|_| V::Unit); } }
         if l.is_ptr() { let c = self.d(l.clone()); let v = self.bin(op, c, r)?; self.write(&l, v)?; } else { self.stack[i] = V::Unit; let v = self.bin(op, l, r)?; self.stack[i] = v; }
         Ok(V::Unit)
     }
@@ -559,12 +595,11 @@ impl In {
             N::OpAssign(op, p, e) => {
                 let r = self.evd(e)?;
                 match p {
-                    Pl::Local(s) => {
-                        let i = self.base + *s as usize;
-                        let l = self.stack[i].clone();
-                        if l.is_ptr() { let c = self.d(l.clone()); let v = self.bin(*op, c, r)?; self.write(&l, v)?; } else { self.stack[i] = V::Unit; let v = self.bin(*op, l, r)?; self.stack[i] = v; }
-                    }
-                    _ => { let t = self.ref_mut(p)?; let t = if let Pl::Deref(_) = p { self.target(t, None)? } else { t }; if let V::S(s) = &t { if let Some(x) = str_of(&r) { s.borrow_mut().push_str(&x); return Ok(V::Unit); } } let c = self.d(t.clone()); let v = self.bin(*op, c, r)?; self.write(&t, v)?; }
+                    Pl::Local(s) => { let i = self.base + *s as usize; self.op_assign(*op, i, r)?; }
+                    _ => { let t = self.ref_mut(p)?; let mut t = if let Pl::Deref(_) = p { self.target(t, None)? } else { t };
+                        // A guard of somebody else: what it points to.
+                        while let (Pl::Deref(_), V::Ext(x)) = (p, self.d(t.clone())) { let Some(i) = x.inner() else { break }; t = i; }
+                        if let V::S(s) = &t { if let Some(x) = str_of(&r) { s.borrow_mut().push_str(&x); return Ok(V::Unit); } } let c = self.d(t.clone()); if let Some(r) = self.assigned(*op, &t, &c, &r) { r?; } else { let v = self.bin(*op, c, r)?; self.write(&t, v)?; } }
                 }
                 V::Unit
             }
@@ -678,7 +713,7 @@ impl In {
                     FK::Print | FK::Println => { if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
-                    FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
+                    FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
             N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
@@ -746,13 +781,21 @@ impl In {
             (V::S(s), _) if op == Add => { if let Some(t) = str_of(&b) { s.borrow_mut().push_str(&t); } a }
             (V::M(x), V::M(y)) if x.set => { let y = y.m.borrow(); let x = x.m.borrow(); let mut r = BTreeMap::new(); for k in x.keys() { if match op { And => y.contains_key(k), Sub => !y.contains_key(k), _ => true } { r.insert(K(k.0.clone()), V::Unit); } } if op == Or { for k in y.keys() { r.insert(K(k.0.clone()), V::Unit); } } map(r, true) }
             (V::D(_), _) => { let m = match op { Add => "add", Sub => "sub", Mul => "mul", Div => "div", Rem => "rem", _ => return un("operator on this type") }; return self.user(&a.clone(), m, vec![a, b]); }
-            _ => return un("operator on these types"),
+            _ => return self.compiled(&a.clone(), sign(op), vec![b]).unwrap_or_else(|| un("operator on these types")),
         })
+    }
+    /// An operator of a type that only compiled code knows.
+    #[inline(never)]
+    fn compiled(&mut self, a: &V, m: &str, mut b: Vec<V>) -> Option<R> { if !matches!(a, V::Ext(_)) && !b.iter().any(|b| matches!(b, V::Ext(_))) { return None; } let h = self.host.clone(); h.method(self, a, m, &mut b, None) }
+    /// `a += b` with a type that has a function for it. Else it is `a = a + b`.
+    fn assigned(&mut self, op: Op, to: &V, now: &V, b: &V) -> Option<R> {
+        let m = format!("{}_assign", sign(op));
+        match now { V::D(d) => { let t = self.p.types[d.tid as usize].key.clone(); let f = self.p.method_arg(&t, &m, &self.type_name(b)).or_else(|| self.p.method(&t, &m))?; Some(self.call(f, vec![to.clone(), b.clone()])) } V::Ext(_) => self.compiled(to, &m, vec![b.clone()]), _ => None }
     }
     fn eq(&mut self, a: &V, b: &V) -> R<bool> {
         if let (V::F(x), V::F(y)) = (a, b) { return Ok(x == y); }
         if let (V::Ext(x), V::S(_) | V::Str(_)) = (a, b) { if let Some(p) = x.find::<std::ffi::OsString>() { return Ok(unsafe { &*p }.as_os_str() == std::ffi::OsStr::new(&*str_of(b).unwrap())); } }
-        self.comparable(a, b)?;
+        if let Err(e) = self.comparable(a, b) { return match self.compiled(a, "eq", vec![b.clone()]) { Some(r) => Ok(matches!(r?, V::Bool(true))), None => Err(e) }; }
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some()) { (a, b) } else { (&oa, &ob) };
         if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } if self.p.way(d.tid, crate::prog::EQ) { return un(format!("comparing two {}, which has its own way", self.p.types[d.tid as usize].key)); } }
@@ -768,8 +811,8 @@ impl In {
             _ => return un(format!("comparing {} with {}, which has its own way", self.type_name(a), self.type_name(b))),
         })
     }
-    fn eq_all(&mut self, a: &[V], b: &[V]) -> R<bool> { if a.len() != b.len() { return Ok(false); } for (x, y) in a.iter().zip(b) { if !self.eq(x, y)? { return Ok(false); } } Ok(true) }
-    fn cmp_all(&mut self, a: &[V], b: &[V]) -> R<Ordering> { for (x, y) in a.iter().zip(b) { let o = self.cmp(x, y)?; if o.is_ne() { return Ok(o); } } Ok(a.len().cmp(&b.len())) }
+    pub fn eq_all(&mut self, a: &[V], b: &[V]) -> R<bool> { if a.len() != b.len() { return Ok(false); } for (x, y) in a.iter().zip(b) { if !self.eq(x, y)? { return Ok(false); } } Ok(true) }
+    pub fn cmp_all(&mut self, a: &[V], b: &[V]) -> R<Ordering> { for (x, y) in a.iter().zip(b) { let o = self.cmp(x, y)?; if o.is_ne() { return Ok(o); } } Ok(a.len().cmp(&b.len())) }
     /// `clone()`
     pub fn cloned(&mut self, v: &V) -> R {
         if let Some(c) = plainly(|| v.deep()) { return Ok(c); }
@@ -822,7 +865,7 @@ impl In {
     }
     pub fn conv(&mut self, t: &str, v: V) -> R {
         if self.type_name(&v) == t && t != "Error" { return Ok(v); }
-        if let Some(l) = self.p.froms.get(t) { let n = self.type_name(&v); if let Some(f) = l.iter().find(|x| x.0 == n || (x.0 == "str" && n == "String")).map(|x| x.1) { return self.call(f, vec![v]); } }
+        if let Some(l) = self.p.froms.get(t) { let n = self.type_name(&v); if let Some(f) = l.iter().find(|x| x.0 == n).or_else(|| l.iter().find(|x| x.0 == "str" && n == "String")).map(|x| x.1) { return self.call(f, vec![v]); } }
         if t == "String" { if let Some(s) = str_of(&v) { return Ok(string(&*s)); } }
         let host = self.host.clone();
         if let Some(r) = host.convert(t, &v) { return Ok(r); }

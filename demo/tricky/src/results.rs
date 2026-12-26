@@ -116,6 +116,13 @@ pub fn others() -> String {
     let p: Vec<String> = ["", "x", "y", "123456", "z", "21"].iter().map(|s| match parse(s) { Ok(n) => n.to_string(), Err(e) => e.to_string() }).collect();
     format!("{areas:?} {} {} {} {:?} {} {} {} {}", counted(0).area(), counted(2).area(), p.join(","), shared("q").map_err(|e| e.to_string()), shared("").unwrap_err(), label(3), label(12), maybe(5).map_or("-".into(), |m| m.to_string()) + &maybe(0).map_or("-".into(), |m| m.to_string()))
 }
+// ---- a trait of ours for a `Result` of theirs, and what is left of it ----
+trait Quiet { fn quiet(self, who: &str) -> Result<(), String>; }
+impl Quiet for std::io::Result<()> {
+    fn quiet(self, who: &str) -> Result<(), String> { match self { Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err("gone".into()), result => result.map_err(|e| format!("{who}: {:?}", e.kind())) } }
+}
+fn closed(k: Option<std::io::ErrorKind>) -> Result<(), String> { let r = match k { Some(k) => Err(std::io::Error::from(k)), None => Ok(()) }; r.quiet("me") }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,4 +131,5 @@ mod tests {
     #[test] fn t_defaults() { assert_eq!(defaults(), "hello pen!; welcome!; hello byte 7!; true hello new false; hello TEXT; Some(10) Some(2); Some(\"pen\") 5 Some(5) 3 [5, 1, 2]"); }
     #[test] fn t_iterators() { assert_eq!(iterators(), "(3, Some(\"pad\"), Some(\"pen\"), 1) [\"pen\", \"pad\"] [(\"pen\", 2), (\"ink\", 19)] 0 2 0 \"aabb\" [4, 7, 10, 4, 7, 10] pad-ink-pen"); }
     #[test] fn t_others() { assert_eq!(others(), "[12.0, 9.0] 1 12 nothing there,broken 4,broken 5,123456 is too long,invalid digit found in string,42 Ok('q') empty only 3 many (12) 5-"); }
+    #[test] fn t_what_is_left() { use std::io::ErrorKind::*; assert_eq!((closed(None), closed(Some(BrokenPipe)), closed(Some(NotFound))), (Ok(()), Err("gone".into()), Err("me: NotFound".into()))); }
 }

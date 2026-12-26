@@ -14,7 +14,8 @@ impl In {
         Ok(r)
     }
     #[inline(never)]
-    fn method_in(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
+    fn method_in(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], said: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
+        let h = crate::sure::out_of(said);
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.
@@ -41,7 +42,7 @@ impl In {
             let g = if shared { None } else { self.deref_mut_fn(d.tid) };
             let mut t = self.call(match g { Some(g) if changes(name) => g, _ => f }, vec![me.clone()])?;
             if let (Some(g), false) = (g, changes(name)) { let n = self.type_name(&t); if self.p.method(&n, name).map_or(false, |i| matches!(self.p.fns[i as usize].sig.inputs.first(), Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_some())) { t = self.call(g, vec![me.clone()])?; } }
-            if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, h, &Cell::new((u32::MAX, 0))); }
+            if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, said, &Cell::new((u32::MAX, 0))); }
         } } }
         // `Vec` fast paths, no argument vector.
         if let V::A(v) = &r0 {
@@ -53,8 +54,13 @@ impl In {
         if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
             let t = self.type_name(&r0);
             // Our methods on a type that is not ours, or that a macro made.
-            if let V::Ext(_) | V::Range(_) = &me { if let Some(f) = self.p.tsimple.get(&t).and_then(|l| l.iter().filter(|i| self.p.types[**i as usize].src.is_none()).find_map(|i| self.p.method(&self.p.types[*i as usize].key, name))) { a.insert(0, me); return self.call(f, a); } }
-            if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, r); return self.call(f, a); }
+            let foreign = if let V::Ext(_) | V::Range(_) = &me { self.p.tsimple.get(&t).and_then(|l| l.iter().filter(|i| self.p.types[**i as usize].src.is_none()).find_map(|i| self.p.method(&self.p.types[*i as usize].key, name))) } else { None };
+            if let Some(f) = foreign.or_else(|| self.p.method(&t, name)).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) {
+                // Nobody edited it, and there is compiled code for it: no need to run it ourselves.
+                let e = &self.p.fns[f as usize];
+                if !e.live.get() && e.native.get().is_none() && self.host.knows(name) { let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } }
+                a.insert(0, if foreign.is_some() { me } else { r }); return self.call(f, a);
+            }
         }
         if &**name == "fmt" && a.len() == 1 { if let V::Ext(_) = &a[0] { let mut s = String::new(); self.show(&me, &mut s)?; let h = self.host.clone(); if let Some(r) = h.method(self, &a[0], "write!", &mut vec![string(s)], None) { return r; } } }
         if &**name == "fmt" && a.len() == 1 { if let Some(V::S(b)) = a.first() { let mut s = String::new(); self.show(&r0, &mut s)?; b.borrow_mut().push_str(&s); return Ok(ok(V::Unit)); } }
@@ -72,7 +78,7 @@ impl In {
         // One for another type does not help. These names mean nothing to us, so there
         // is nothing below that could still work.
         let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "source");
-        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, h) { return v; } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
+        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, said) { return v; } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
@@ -94,16 +100,20 @@ impl In {
                 M::eq | M::ne | M::cmp | M::partial_cmp | M::into | M::as_ref | M::as_mut | M::borrow | M::borrow_mut | M::by_ref => {}
                 _ if x.open().is_some() => {}
                 _ => {
+                    // A method of what is behind it.
+                    if let Some(t) = crate::rt::through(&r0) { return self.again(t, m, name, a, h); }
                     let (mut b, i) = (a.clone(), self.to_it(me.clone(), false)?);
                     let r = self.finish_iter(i, m, &mut a, h, name);
                     // `headers.len()`: not an iterator, but something that has a `len` of its own.
                     let Err(e) = &r else { return r };
                     if !matches!(&**e, Ctl::Unsupported(s) if s.starts_with("iterating ") || s.starts_with("iterator method ")) { return r; }
-                    for _ in 0..3 { if !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } if let Some(v) = host.method(self, &me, name, &mut b, h) { return v; } }
+                    for _ in 0..3 { if !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } if let Some(v) = host.method(self, &me, name, &mut b, said) { return v; } }
                     return r;
                 }
             }
         }
+        // Text is also a list of bytes, if that is what it is wanted as.
+        if let (M::as_ref | M::into | M::borrow, Some(s), true) = (m, str_of(&r0), h.map_or(false, |h| matches!(crate::prog::norm(h).as_str(), "[u8]" | "Vec<u8>"))) { return Ok(arr(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect())); }
         // `lock().unwrap().entry(..)`: the map itself.
         let r0 = if let V::Ext(x) = &r0 { self.look(x).unwrap_or(r0) } else { r0 };
         match m {
@@ -113,6 +123,7 @@ impl In {
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
             M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
+            M::eq | M::ne | M::cmp if matches!(r0, V::It(_)) => { let own = self.to_it(r0, false)?; return self.finish_iter(own, m, &mut a, h, name); }
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
             M::cmp | M::partial_cmp | M::total_cmp => { let b = self.d(a.remove(0)); let o = ord(self.cmp(&r0, &b)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
             _ => {}
@@ -156,8 +167,12 @@ impl In {
         if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         // A method of a trait of ours, with a name that some type of `std` uses as well.
         if !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }
+        // Compiled code got it as `impl AsRef<OsStr>`, and we still have the text.
+        if let (V::Str(_) | V::S(_), true) = (&r0, m == M::Other && host.knows(name)) { let s = str_of(&r0).unwrap(); for v in [crate::rt::Of::own(std::ffi::OsString::from(&*s)), crate::rt::Of::own(std::path::PathBuf::from(&*s))] { if let Some(r) = host.method(self, &v, name, &mut a, h) { return r; } } }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
+    /// The same method of something else, with arguments that are there already.
+    fn again(&mut self, v: V, m: M, name: &Rc<str>, a: Vec<V>, h: Option<&syn::Type>) -> R { let a: Vec<N> = a.into_iter().map(N::Const).collect(); self.method_in(v, m, name, &a, h, &Cell::new((u32::MAX, 0))) }
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
     fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
@@ -241,7 +256,7 @@ impl In {
         Ok(Some(match m {
             M::len => us(s.len()), M::is_empty => V::Bool(s.is_empty()), M::as_str => V::Str(s), M::into_iter => return Ok(None),
             M::chars => it(It::Chars(s, 0)), M::bytes => it(It::Own(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect())), M::as_bytes => arr(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect()),
-            M::char_indices => it(It::Own(s.char_indices().map(|(i, c)| tuple(vec![us(i), V::Char(c)])).collect())),
+            M::char_indices => it(It::Indices(s, 0)),
             M::trim => sstr(s.trim()), M::trim_start => sstr(s.trim_start()), M::trim_end => sstr(s.trim_end()),
             M::trim_matches | M::trim_start_matches | M::trim_end_matches => {
                 let (mut i, mut j) = (0, s.len());
@@ -334,7 +349,7 @@ impl In {
         let sel = |f: &dyn Fn(&K) -> bool| map(v.m.borrow().keys().filter(|k| f(k)).map(|k| (K(k.0.clone()), V::Unit)).collect(), true);
         Ok(Some(match m {
             M::len => us(v.m.borrow().len()), M::is_empty => V::Bool(v.m.borrow().is_empty()), M::clear => { v.m.borrow_mut().clear(); V::Unit }
-            M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); opt(v.m.borrow_mut().insert(K(a.remove(0)), x)) },
+            M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); let k = K(a.remove(0)); /* The new one goes where that was. */ let old = v.m.borrow().get(&k).cloned(); let old = old.map(leave); v.m.borrow_mut().insert(k, x); opt(old) },
             M::get | M::get_mut => { let k = a.remove(0); let b = v.m.borrow(); match b.get(&K(k.clone())) { Some(x) => some(if v.set { k } else { ptr(&k, x, m == M::get_mut) }), None => none() } }
             M::contains_key | M::contains => V::Bool(v.m.borrow().contains_key(&K(a.remove(0)))),
             M::remove => { let r = v.m.borrow_mut().remove(&K(a.remove(0))); if v.set { V::Bool(r.is_some()) } else { opt(r) } }
@@ -356,7 +371,7 @@ impl In {
         let x = d.f.borrow().first().cloned().unwrap_or(V::Unit);
         let wrap = |v: V| if o { some(v) } else { ok(v) };
         Ok(Some(match m {
-            M::is_some | M::is_ok => V::Bool(good), M::is_none | M::is_err => V::Bool(!good), M::is_some_and => V::Bool(good && self.test(&a[0], x)?),
+            M::is_some | M::is_ok => V::Bool(good), M::is_none | M::is_err => V::Bool(!good), M::is_some_and | M::is_ok_and => V::Bool(good && self.test(&a[0], x)?), M::is_none_or => V::Bool(!good || self.test(&a[0], x)?), M::is_err_and => V::Bool(!good && self.test(&a[0], x)?),
             M::unwrap => if good { x } else if o { return pn("called `Option::unwrap()` on a `None` value") } else { return pn(format!("called `Result::unwrap()` on an `Err` value: {}", self.debug(&x, |d| format!("{d:?}"))?)) },
             M::expect => if good { x } else { let s = self.txt(&a[0])?; return pn(if o { s.to_string() } else { format!("{s}: {}", self.debug(&x, |d| format!("{d:?}"))?) }) },
             M::unwrap_err | M::expect_err => if !good { x } else { return pn("called `Result::unwrap_err()` on an `Ok` value") },

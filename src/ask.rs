@@ -29,8 +29,8 @@ macro_rules! ask { ($q:ident: $ret:ty, [$($b:tt)*] |$($a:ident: $t:ty),*| $($r:t
     impl<X: $($b)*> $q for X { const F: Option<$ret> = { unsafe fn f<X: $($b)*>($($a: $t),*) $(-> $r)? { $e } Some(f::<X>) }; }
 } }
 ask!(HasClone: unsafe fn(*const ()) -> *mut (), [Clone] |p: *const ()| *mut (), Box::into_raw(Box::new((*(p as *const X)).clone())) as *mut ());
-ask!(HasDisplay: unsafe fn(*const (), &mut String), [std::fmt::Display] |p: *const (), s: &mut String|, { let _ = std::fmt::Write::write_fmt(s, format_args!("{}", &*(p as *const X))); });
-ask!(HasDebug: unsafe fn(*const (), &mut String), [std::fmt::Debug] |p: *const (), s: &mut String|, { let _ = std::fmt::Write::write_fmt(s, format_args!("{:?}", &*(p as *const X))); });
+ask!(HasDisplay: crate::value::Show, [std::fmt::Display] |p: *const (), f: &mut std::fmt::Formatter<'_>| std::fmt::Result, std::fmt::Display::fmt(&*(p as *const X), f));
+ask!(HasDebug: crate::value::Show, [std::fmt::Debug] |p: *const (), f: &mut std::fmt::Formatter<'_>| std::fmt::Result, std::fmt::Debug::fmt(&*(p as *const X), f));
 ask!(HasEq: unsafe fn(*const (), *const ()) -> bool, [PartialEq] |a: *const (), b: *const ()| bool, *(a as *const X) == *(b as *const X));
 ask!(HasOrd: unsafe fn(*const (), *const ()) -> std::cmp::Ordering, [Ord] |a: *const (), b: *const ()| std::cmp::Ordering, (*(a as *const X)).cmp(&*(b as *const X)));
 ask!(IsError: unsafe fn(*const ()) -> V, [std::error::Error] |p: *const ()| V, match std::error::Error::source(&*(p as *const X)) { None => none(), Some(e) => some(dyn_error(e)) });

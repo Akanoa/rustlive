@@ -3,7 +3,7 @@
 #![cfg_attr(feature = "live", feature(specialization), allow(incomplete_features))]
 #[cfg(feature = "live")] pub mod any;
 #[cfg(feature = "live")] mod ask;
-pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
+pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; pub mod sure; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -15,6 +15,30 @@ pub fn t0() -> Instant { T0.with(|t| *t) }
 
 pub fn files(p: &Path, out: &mut Vec<PathBuf>) {
     if p.is_dir() { let mut v: Vec<_> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect(); v.sort(); for q in v { files(&q, out); } } else if p.extension().map_or(false, |e| e == "rs") { out.push(p.into()); }
+}
+/// The files that a crate consists of, from its top file down.
+fn reach(top: &Path, out: &mut std::collections::HashSet<PathBuf>) {
+    fn go(l: &[syn::Item], dir: &Path, out: &mut std::collections::HashSet<PathBuf>) {
+        for i in l { if let syn::Item::Mod(m) = i {
+            let n = m.ident.to_string(); let n = n.trim_start_matches("r#");
+            if let Some((_, l)) = &m.content { go(l, &dir.join(n), out); continue; }
+            let given = m.attrs.iter().find_map(|a| if a.path().is_ident("path") { if let syn::Meta::NameValue(v) = &a.meta { if let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) = &v.value { return Some(s.value()); } } None } else { None });
+            let l = match given { Some(p) => vec![dir.join(p)], None => vec![dir.join(format!("{n}.rs")), dir.join(n).join("mod.rs")] };
+            for f in l { if f.is_file() { reach(&f, out); } }
+        } }
+    }
+    if !out.insert(top.into()) { return; }
+    let Ok(f) = syn::parse_file(&std::fs::read_to_string(top).unwrap_or_default()) else { return };
+    let (dir, name) = (top.parent().unwrap(), top.file_stem().unwrap_or_default());
+    let dir = if out.len() == 1 || name == "mod" || name == "lib" || name == "main" { dir.to_path_buf() } else { dir.join(name) };
+    go(&f.items, &dir, out);
+}
+/// Next to a library, `main.rs` is a crate of its own, and so are the modules that only it has.
+pub fn of_main(root: &Path) -> std::collections::HashSet<PathBuf> {
+    let (a, b) = (root.join("lib.rs"), root.join("main.rs"));
+    let (mut l, mut m) = Default::default();
+    if a.is_file() && b.is_file() { reach(&a, &mut l); reach(&b, &mut m); m.retain(|f| !l.contains(f)); }
+    m
 }
 /// `src/routes/login/post.rs` is module `routes::login::post`.
 pub fn module(root: &Path, p: &Path) -> String {

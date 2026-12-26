@@ -2,7 +2,7 @@
 //! wrappers here, and every compiled function asks `live()` on entry whether it
 //! has been edited since the build. If so, its body is interpreted instead.
 use crate::eval::{un, Ctl, Fut, Host, In, Native, R};
-use crate::lower::{lower_fn, Pl, N, P};
+use crate::lower::{lower_fn, walk, N, P};
 pub use crate::of::Of;
 use crate::prog::{ty_name, Prog};
 use crate::value::*;
@@ -37,6 +37,12 @@ pub trait App: Sized + 'static {
     /// From a value the interpreter made. `copy` leaves that value usable.
     fn build(v: V) -> Option<Self>;
     fn copy(v: V) -> Option<Self>;
+}
+impl Conv for std::cmp::Ordering {
+    fn to_v(self) -> V { ord(self) }
+    fn ref_v(&self) -> V { ord(*self) }
+    fn from_v(v: V) -> Option<Self> { if let V::D(d) = &v { if d.tid == ORDERING { return Some(match d.var.get() { 0 => Self::Less, 1 => Self::Equal, _ => Self::Greater }); } } None }
+    fn ok(v: &V) -> bool { matches!(v, V::D(d) if d.tid == ORDERING) }
 }
 macro_rules! conv_int { ($($t:ident $k:ident)*) => { $(impl Conv for $t {
     fn to_v(self) -> V { V::Int(self as i64, T::$k) }
@@ -79,7 +85,14 @@ impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std
 impl std::error::Error for Dyn {}
 impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } }
 
-pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Rc::from(&**p))) }, v => str_of(v) } }
+pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Rc::from(&**p))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
+/// What `Deref` of a type gives that only compiled code knows.
+pub fn through(v: &V) -> Option<V> {
+    let a = [v.clone()];
+    let find = |g: &Reg| { let s = g.methods.get("deref")?.iter().find(|s| (s.fits)(&a))?; (s.call)(a.to_vec()) };
+    // A type of somebody else that derefs says so itself.
+    local().and_then(|l| find(&l)).or_else(|| find(&reg())).or_else(|| if let V::Ext(x) = v { x.inner() } else { None })
+}
 pub fn str_ok(v: &V) -> bool { match v { V::Str(_) | V::S(_) => true, V::Ext(x) => x.find::<String>().is_some(), _ => false } }
 /// For compiled code that wants a `&'static str`, or whose result borrows from a
 /// string argument. Each distinct text is kept once.
@@ -121,6 +134,8 @@ pub fn tied<X>(a: Option<Rc<Vec<V>>>, x: X, f: impl FnOnce(X) -> V) -> V { let _
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
 pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }
+/// So many of them?
+pub fn many(v: &V, n: usize) -> bool { list_of(v.clone()).map_or(false, |l| l.len() == n) }
 pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { a.v.borrow().first().map_or(true, f) } else { false } }
 pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v) else { return None }; if d.tid != TUPLE { return None; } let f = d.f.borrow().clone(); f.try_into().ok() }
 pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
@@ -148,9 +163,20 @@ fn opened(v: &V, p: *mut (), vt: &'static Vt) {
     let n = if let V::Ext(x) = Ext::owned(p, vt) { x.open() } else { None };
     if let Some(n) = n { graft(v, n) }
 }
-pub enum List<X: 'static> { Vec(Arg<Vec<X>>), Ref(&'static [X], #[allow(dead_code)] V) }
-impl<X> std::ops::Deref for List<X> { type Target = [X]; fn deref(&self) -> &[X] { match self { List::Vec(a) => a, List::Ref(r, _) => r } } }
-impl<X> std::ops::DerefMut for List<X> { fn deref_mut(&mut self) -> &mut [X] { match self { List::Vec(a) => a, List::Ref(..) => panic!("rustlive: a shared slice where a mutable one is needed") } } }
+pub enum List<X: 'static> { Vec(Arg<Vec<X>>), Ref(&'static [X], #[allow(dead_code)] V), Lent(Scattered<X>) }
+/// Values that lie here and there, next to each other for the time of a call. What somebody
+/// changes behind the `&`, a counter, say, goes back.
+pub struct Scattered<X> { l: Vec<X>, at: Vec<*mut X>, #[allow(dead_code)] v: V }
+impl<X> Scattered<X> {
+    pub fn new(v: V) -> Option<Scattered<X>> {
+        let V::A(a) = &look(v.clone()) else { return None };
+        let at = a.v.borrow().iter().map(|v| { let p = <X as Of>::ptr_to(v)?; if let V::Ext(e) = v { e.sync(); } Some(p) }).collect::<Option<Vec<*mut X>>>()?;
+        Some(Scattered { l: at.iter().map(|p| unsafe { std::ptr::read(*p) }).collect(), at, v })
+    }
+}
+impl<X> Drop for Scattered<X> { fn drop(&mut self) { for (i, p) in self.at.iter().enumerate() { unsafe { std::ptr::copy_nonoverlapping(self.l.as_ptr().add(i), *p, 1); } } unsafe { self.l.set_len(0); } } }
+impl<X> std::ops::Deref for List<X> { type Target = [X]; fn deref(&self) -> &[X] { match self { List::Vec(a) => a, List::Ref(r, _) => r, List::Lent(l) => &l.l } } }
+impl<X> std::ops::DerefMut for List<X> { fn deref_mut(&mut self) -> &mut [X] { match self { List::Vec(a) => a, List::Ref(..) | List::Lent(_) => panic!("rustlive: a shared slice where a mutable one is needed") } } }
 
 /// The same function. Only the pointer that it gets has another name.
 pub const unsafe fn opener<X>(f: fn(&X) -> V) -> Open { std::mem::transmute::<fn(&X) -> V, Open>(f) }
@@ -179,9 +205,14 @@ pub(crate) fn miss<X, Y>(v: &V) -> Option<Y> { note_miss(v, std::any::type_name:
 pub fn note_miss(v: &V, x: &str) {
     MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = format!("{:?}", crate::eval::Dbg(v, &current())); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({x} from {s})"); } });
 }
+/// If nobody has said more.
+fn note_was(s: &str) { MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { *m = format!(": {s}"); } }) }
 pub fn missed() -> String { MISS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
 /// Moved into compiled code. Rust makes sure that nobody looks at that place again.
 pub(crate) fn gone(v: &V) -> bool { matches!(v, V::Ext(x) if x.addr().is_null()) }
+pub fn is<X>(v: &V) -> bool { <X as Of>::is_whole(v) }
+/// Compiled code has taken nothing out of it.
+pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.borrow().iter().all(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().values().all(intact), _ => true } }
 pub(crate) fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }
 pub(crate) enum Before { Done(Option<bool>), Vacant, Look }
 pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
@@ -218,11 +249,8 @@ pub fn dyn_ok(name: &str, v: &V) -> bool {
     p.ty_id(key).map_or(false, |i| p.implements(i, name))
 }
 /// The rest of a text the interpreter was going through.
-pub fn chars_from(v: V) -> Option<std::str::Chars<'static>> {
-    if let V::Ext(x) = &v { return x.take(); }
-    let V::It(i) = &v else { return None };
-    if let It::Chars(s, k) = &*i.borrow() { leak(&sstr(&s[*k..])).map(|s| s.chars()) } else { None }
-}
+/// What is left of a list that the interpreter goes over, if nothing has to run for that.
+pub fn left(v: &V) -> Option<Vec<V>> { let V::It(i) = v else { return list_of(v.clone()) }; let i = i.borrow(); match &*i { It::Own(l) => Some(l.iter().cloned().collect()), It::Arr(a, k, _) => Some(a.v.borrow().iter().skip(*k).cloned().collect()), It::Range(a, b, t) => Some((*a..*b).map(|n| V::Int(n, *t)).collect()), _ => None } }
 /// Compiled code had a `&mut` to it.
 pub struct Touch(pub(crate) Option<V>);
 impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.touched(); } } }
@@ -251,6 +279,15 @@ impl<X> Known for X { const PLAIN: Option<Plain<X>> = None; const MINE: Option<M
 
 pub(crate) fn copy_of(p: *const (), vt: &'static Vt) -> V { let b = Ext::lend(p, vt, true); if let V::Ext(e) = &b { if let Some(c) = e.dup() { return c; } } b }
 /// The table of a guard or smart pointer, with our own way to look into what it holds.
+/// A plain value that is somewhere in memory.
+pub(crate) fn cell(v: &V) -> Option<V> {
+    macro_rules! at { ($t:ty, $n:expr) => { Ext::own($n as $t, <$t as Known>::VT) } }
+    Some(match v {
+        V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f),
+        V::Int(n, t) => match t { T::I8 => at!(i8, *n), T::I16 => at!(i16, *n), T::I32 => at!(i32, *n), T::I64 => at!(i64, *n), T::Isize => at!(isize, *n), T::U8 => at!(u8, *n), T::U16 => at!(u16, *n), T::U32 => at!(u32, *n), T::U64 => at!(u64, *n), T::Usize => at!(usize, *n), T::Lit => return None },
+        _ => return None,
+    })
+}
 pub(crate) fn pointing(vt: &'static Vt, next: fn() -> &'static Vt) -> &'static Vt {
     static ALL: std::sync::Mutex<Vec<(TypeId, fn() -> &'static Vt, &'static Vt)>> = std::sync::Mutex::new(vec![]);
     let mut l = ALL.lock().unwrap_or_else(|e| e.into_inner());
@@ -270,6 +307,9 @@ macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_pa
 /// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to
 /// be told that whatever it borrows from stays. Else this does not compile.
 pub fn still<X: 'static>(_: &X) {}
+/// The same type, only that its lifetime is not the one of some caller any more. What it points to is
+/// kept as long as the value is, like all that came out of a call.
+pub unsafe fn longer<A, B>(a: A) -> B { assert!(std::mem::size_of::<A>() == std::mem::size_of::<B>()); let a = std::mem::ManuallyDrop::new(a); std::mem::transmute_copy::<A, B>(&a) }
 // Hand a value to the interpreter: plain values as they are, the rest by address. Macros
 // only for the `let`: what is made on the way must be gone before the result is used.
 #[macro_export]
@@ -300,7 +340,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::rt::Of>::fits(
 /// One call the app makes to compiled code, with concrete types.
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
 #[derive(Default)]
-pub struct Reg { /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** Fields of types that are not ours, by name: how to see one, and how to set it. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, fn(*mut (), bool) -> V, fn(*mut (), V) -> bool, bool)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -308,6 +348,8 @@ impl Reg {
     pub fn value(&mut self, name: &'static str, f: fn() -> V) { let (n, p) = named(name); let l = self.consts.entry(n).or_default(); l.retain(|x| x.0 != p); l.push((p, f)); }
     pub fn local(&mut self, f: &'static str, what: &'static [&'static str], not: &'static [&'static str]) { self.locals.insert(f, (what, not)); }
     pub fn made_for(&mut self, s: Shim) { Self::add(self.gens.entry(s.name).or_default(), s); }
+    pub fn field(&mut self, id: &'static str, name: &'static str, of: TypeId, see: fn(*mut (), bool) -> V, put: fn(*mut (), V) -> bool, plain: bool) { self.fields.entry(name).or_default().push((id, of, see, put, plain)); }
+    pub fn stays(&mut self, f: fn(Task)) { let _ = STAY.set(f); }
     pub fn attempt(&mut self, s: Shim) { Self::add(&mut self.tries, s); }
 }
 /// `fs::write` and, if there is more to say, `std::fs::write`.
@@ -324,11 +366,22 @@ fn meant<'a>(want: &'a str, l: impl Iterator<Item = &'a str> + Clone) -> Option<
     if near.all(|p| p == first) { Some(first) } else { None }
 }
 pub const ANY: usize = usize::MAX;
+/// Rust also takes a `&Bytes` where a `&[u8]` is wanted: what `Deref` gives.
+fn pick_through<'a>(a: &mut Vec<V>, f: impl Fn(&[V]) -> Option<&'a Shim>) -> Option<&'a Shim> {
+    if let Some(s) = f(a) { return Some(s); }
+    let mut b = a.clone();
+    // The receiver is looked through by whoever calls this.
+    for i in (0..b.len()).rev() { if let V::Ext(_) = &b[i] { if let Some(t) = through(&b[i]) { let old = std::mem::replace(&mut b[i], t); if let Some(s) = f(&b) { *a = b; return Some(s); } if b.len() == 1 { b[i] = old; } } } }
+    None
+}
 fn pick<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>) -> Option<&'a Shim> { pick_of(name, l, a, want, |_| true) }
 fn pick_of<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>, this: impl Fn(&Shim) -> bool) -> Option<&'a Shim> {
     let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && (s.fits)(a);
     // `x.into()` means different things depending on who receives it. Never guess:
     // what we do ourselves then keeps the value as it is, and that fits any of them.
+    let (exact, want) = crate::sure::parts(want);
+    // Rustc said which one, by the types of its arguments.
+    if let Some(x) = exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| crate::sure::flat(s.args) == x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { return Some(s); } }
     let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
     let only = |s: &'a Shim| if l.iter().any(|o| (turns || o.args == s.args) && o.full != s.full && ok(&o)) { None } else { Some(s) };
     if let Some(w) = want {
@@ -347,7 +400,9 @@ fn last_two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)
 
 // ---- the program in memory, one copy per thread ----
 
-pub struct Setup { /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], pub register: fn(&mut Reg), /** Runs a task without letting it change threads, if this runtime would. */ pub stay: Option<fn(Task)> }
+pub struct Setup { /** Built as a test. */ pub test: bool, /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], pub register: fn(&mut Reg) }
+/// Runs a task without letting it change threads, if this runtime would.
+static STAY: std::sync::OnceLock<fn(Task)> = std::sync::OnceLock::new();
 /// A crate that can be edited, with its own program, types and functions: `lib::Config`
 /// is something else in every crate.
 struct Unit { setup: Setup, /** The edited functions as of some generation, so that threads which never reach one of them do not have to load the program. */ hot: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> }
@@ -396,7 +451,7 @@ fn held(g: u64) -> Option<String> {
     }
     last.1.clone()
 }
-struct Live { gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 thread_local! {
     static LIVE: RefCell<Vec<Option<Live>>> = const { RefCell::new(vec![]) };
     static REG: RefCell<Vec<Option<(usize, Rc<Reg>)>>> = const { RefCell::new(vec![]) };
@@ -481,7 +536,8 @@ fn load(f: &Path) -> Result<fn(&mut Reg), String> {
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn load(_: &Path) -> Result<fn(&mut Reg), String> { Err("only on x86-64 Linux".into()) }
 fn list(root: &Path) -> Vec<PathBuf> { let mut l = vec![]; files(root, &mut l); l }
-fn say(s: String) { eprintln!("[live] {s}"); }
+/// `LIVE_QUIET` is for programs whose tests look at everything they print.
+fn say(s: String) { if std::env::var_os("LIVE_QUIET").is_none() { eprintln!("[live] {s}"); } }
 /// Every thread finds out about an edit by itself. The first one says so.
 fn say_once(what: &str, more: &str) {
     static SAID: std::sync::Mutex<(u64, std::collections::BTreeSet<String>)> = std::sync::Mutex::new((0, std::collections::BTreeSet::new()));
@@ -496,7 +552,7 @@ pub fn init(me: &'static Me, s: Setup) {
     let i = { let mut l = APPS.write().unwrap(); l.push(a); l.len() - 1 };
     me.set(i);
     let _in = within(i);
-    if std::env::var_os("LIVE").is_some() { GEN.fetch_max(1, Relaxed); }
+    if std::env::var_os("LIVE").is_some() || std::env::var_os("LIVE_TRACE").is_some() { GEN.fetch_max(1, Relaxed); }
     // Edits made since the build count too, even if the app was not running. A short
     // program may be over soon, so look before anything runs. Times and sizes are
     // enough for files that nobody touched.
@@ -539,25 +595,30 @@ pub fn init(me: &'static Me, s: Setup) {
         }
     }); }
 }
-fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).collect() }
+fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.4).then(|| format!("&mut {}", f.0))))).collect() }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());
     let mut p = Prog::new();
+    p.book = crate::sure::Book::read(&base.join("../sites.txt")).map(Rc::new);
     p.provided = provided(&reg);
+    p.cfgs = crate::cfgs::Cfgs::read(&std::fs::read_to_string(base.join("../cfg.txt")).unwrap_or_default(), Some(s.test));
     let mut text = HashMap::new();
     let mut l = vec![];
+    let other = crate::of_main(&base);
     for f in list(&base) {
         let rel = f.strip_prefix(&base).unwrap();
+        if other.contains(&f) { continue; }
         let m = module(&base, &f);
         p.dirs.insert(m.clone(), Path::new(s.src).join(rel).parent().unwrap().into());
         let t = std::fs::read_to_string(&f).unwrap_or_default();
-        if let Ok(x) = syn::parse_file(crate::without_tests(&t)) { p.scan(&m, &x); l.push((m, x)); }
+        if let Ok(mut x) = syn::parse_file(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
         text.insert(Path::new(s.src).join(rel), t);
     }
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
     for (m, x) in l { p.load(&m, x); }
     p.finish(); p.stale.clear();
+    crate::value::FREE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).extend(p.types.iter().filter(|t| match &t.src { Some(syn::Item::Struct(s)) => s.generics.lifetimes().next().is_none(), Some(syn::Item::Enum(s)) => s.generics.lifetimes().next().is_none(), _ => false }).map(|t| t.key.trim_start_matches("lib::").trim_start_matches("main::").to_string()));
     p.known = p.types.iter().filter_map(|t| Some((t.key.clone(), t.src.clone()?))).collect();
     for (k, f) in &reg.fns { if let Some(i) = p.fnames.get(*k) { p.fns[*i as usize].native.set(Some(*f)); } }
     for f in &mut p.fns { f.built = Some((f.sig.clone(), f.body.clone())); }
@@ -571,11 +632,11 @@ fn start() -> Live {
     // LIVE=only:some::function pretends that this one was edited.
     if let Some(k) = std::env::var("LIVE").ok().and_then(|v| v.strip_prefix("only:").map(String::from)) {
         let k = if s.name.is_empty() { k } else { p.fns.iter().map(|f| f.key.clone()).find(|x| full(x) == k).unwrap_or_default() };
-        if let Some(&i) = p.fnames.get(&k) { match check(&p, i as usize, &reg) { Ok(()) => p.fns[i as usize].live.set(true), Err(e) => { eprintln!("[live] {k}: refused: {e}"); std::process::exit(9); } } }
+        if let Some(&i) = p.fnames.get(&k) { match check(&p, i as usize, &reg) { Ok(()) => p.fns[i as usize].live.set(true), Err(e) => { eprintln!("[live] {k}: refused: {e}"); if let Some(f) = std::env::var_os("LIVE_ERRORS") { let _ = std::fs::write(f, format!("refused: {e}")); } std::process::exit(9); } } }
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
-    Live { gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
+    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -585,18 +646,21 @@ fn sync(l: &mut Live) {
     l.gen = g;
     if let Some(t) = held(g) { return rebuild(&format!("type {t} changed")); }
     let t = std::time::Instant::now();
+    let mut away = vec![];
     for f in &l.list {
         let Some(s) = stamp(f) else { continue };
         if l.seen.insert(f.clone(), s) == Some(s) { continue; }
+        // The program next to the library has no code in here.
+        if l.other.contains(f) { if std::fs::read(f).ok() != std::fs::read(base().join(f.strip_prefix(&l.root).unwrap())).ok() { away.push(format!("{} changed, which is not part of the library", f.strip_prefix(&l.root).unwrap().display())); } continue; }
         // Only touched, or back to what we have.
         let new = std::fs::read_to_string(f).unwrap_or_default();
         if new.is_empty() { l.seen.remove(f); continue; }
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
         let parsed = crate::parse_text(f, crate::without_tests(&new));
         l.text.insert(f.clone(), new);
-        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
+        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(_) if syn::parse_file(&std::fs::read_to_string(base().join(f.strip_prefix(&l.root).unwrap_or(f))).unwrap_or_default()).is_err() => {} Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
-    let mut why = vec![];
+    let mut why = away;
     let mut changed = p.finish();
     // Nothing new here, maybe in another crate? Then there is nothing new to say.
     let edit = EDITS.load(Relaxed);
@@ -626,7 +690,7 @@ fn sync(l: &mut Live) {
         f.over.set(false);
         if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{}: new version compiled", full(&k)), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
-        match r { Ok(()) => { f.live.set(true); say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
+        match r { Ok(()) => { f.live.set(true); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (crate::sure::known(p, f).unsure.first(), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
     for s in p.stale.drain(..) { why.push(if s.starts_with("static ") { format!("{s} changed") } else { format!("type {s} changed") }); }
@@ -652,8 +716,11 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
     let v = if g.over.iter().any(|x| x.0 == f.key) { crate::prog::finger(&f.sig, &f.body, added(f, text)) } else { 0 };
     // Interpreting it may look possible and still have failed: that is why there is one.
     if let Some(x) = g.over.iter().rev().find(|x| x.0 == f.key && x.1 == v) { return Ok(Some(x.2)); }
-    let e = if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { "uses a call that needs a new type".to_string() } else { let Err(e) = check(p, i, g) else { return Ok(None) }; e };
-    Err(e)
+    if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { return Err("uses a call that needs a new type".into()); }
+    check(p, i, g)?;
+    // It could be tried. But with a compiler at hand, what is not certain can wait for it.
+    if std::env::var_os("LIVE_PATCH").is_some() { if let Some(w) = crate::sure::known(p, f).unsure.first() { return Err(format!("does something new: {w}")); } }
+    Ok(None)
 }
 /// The source as it was built.
 fn crates() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(app().setup.base), PathBuf::from) }
@@ -664,8 +731,14 @@ pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l
 #[inline]
 pub fn live(me: &'static Me, key: &'static str) -> bool { GEN.load(Relaxed) != 0 && is_live(me, key) }
 #[cold]
-fn is_live(me: &'static Me, key: &str) -> bool {
+fn is_live(me: &'static Me, key: &'static str) -> bool {
     let _in = within(me.0.load(Acquire));
+    // LIVE_TRACE=file: only write down which functions are called, the first time each.
+    static TRACE: std::sync::OnceLock<Option<(PathBuf, std::sync::Mutex<std::collections::HashSet<(usize, &'static str)>>)>> = std::sync::OnceLock::new();
+    if let Some((f, seen)) = TRACE.get_or_init(|| std::env::var_os("LIVE_TRACE").map(|f| (f.into(), std::sync::Mutex::default()))) {
+        if seen.lock().unwrap().insert((cur(), key)) { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = f.write_all(format!("{}\n", full(key)).as_bytes()); } }
+        return false;
+    }
     let app = app();
     { let h = app.hot.read().unwrap(); if h.0 == GEN.load(Relaxed) && !h.1.contains(key) { return false; } }
     let p = current();
@@ -684,7 +757,18 @@ pub fn callback<X>(me: &'static Me, f: &V, a: impl FnOnce() -> Vec<V>, back: imp
     let i = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == me).map(|x| x.1)).expect("rustlive: an interpreted closure outlived the call it was made for");
     let _in = within(me);
     // The interpreter below us on the stack is waiting for this very call.
-    match back(called(i, f, a())) { Some(x) => x, None => panic!("rustlive: a closure returned a value of the wrong type") }
+    let a = a(); let lent: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect();
+    let r = called(i, f, a);
+    // What it changed is in memory before compiled code looks at it again.
+    settle("closure", &lent, false);
+    match back(r) { Some(x) => x, None => panic!("rustlive: a closure returned a value of the wrong type") }
+}
+/// All that is left in it, which may run closures.
+pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
+    let n = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == cur()).map(|x| x.1))?;
+    let mut it = std::mem::replace(&mut *i.borrow_mut(), It::Own(Default::default()));
+    let r = { let _l = lend_to(None); unsafe { (*n).drain(&mut it) } };
+    match r { Ok(l) => { for v in &l { if let V::Ext(x) = v { x.sync(); } } Some(l) } Err(e) => { finish("an iterator", Err(e)); None } }
 }
 fn called(i: *mut In, f: &V, a: Vec<V>) -> V { let r = { let _l = lend_to(None); unsafe { (*i).call_v(f, a) } }; finish("closure", r) }
 struct Active;
@@ -692,6 +776,8 @@ impl Active { fn new(i: &mut In) -> Active { ACTIVE.with(|c| c.borrow_mut().push
 impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.borrow_mut().pop()); } }
 #[derive(Default)]
 struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<String> }
+/// This one cannot be interpreted. The old version runs until there is a new one.
+pub fn needs(what: &str) { rebuild(what); }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
 fn rebuild(why: &str) {
     if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say_once("keeping the previous version", ""); }
@@ -731,6 +817,8 @@ fn settle(key: &str, lent: &[V], failed: bool) { for v in lent { if let V::Ext(x
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { wrong_as(key, false) }
 fn wrong_as(key: &str, had: bool) -> ! { finish_as(key, un(format!("the value it returned has an unexpected type{}", missed())), had); unreachable!() }
+/// What a value is, as long as we have it. Only for messages, so it has to cost nothing.
+fn seen_as(v: &V) -> impl Fn() -> &'static str { let (k, t) = match v { V::Ext(x) => ("", Some(x.vt.ty)), V::D(d) => (match d.tid { OPTION => "an Option", RESULT => "a Result", ERROR => "an error", _ => "a value" }, None), V::It(_) => ("an iterator", None), V::Clo(_) | V::FnP(_) => ("a function", None), V::Str(_) | V::S(_) => ("text", None), V::A(_) => ("a list", None), _ => ("a value", None) }; move || t.map_or(k, |t| t()) }
 thread_local!(static KNOWN: RefCell<HashMap<(usize, &'static str), V>> = RefCell::default());
 /// For a function that was compiled alone: that of the app.
 pub fn static_of<X>(id: &'static str) -> &'static X {
@@ -765,7 +853,7 @@ impl Entry {
     /// The same for a result that is an iterator: it goes on when this call is over.
     pub fn end_iter<X>(mut self, a: Vec<V>, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, self.run(a), from) { Some(x) => x, None => wrong(self.key) } }
     #[inline(always)]
-    pub fn end<X>(mut self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { match back(self.run(a)) { Some(x) => x, None => wrong_as(self.key, self.had) } }
+    pub fn end<X>(mut self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { let v = self.run(a); let was = seen_as(&v); match back(v) { Some(x) => x, None => { note_was(was()); wrong_as(self.key, self.had) } } }
     fn run(&mut self, a: Vec<V>) -> V {
         self.lent = None;
         let (p, key) = (current(), self.key);
@@ -857,7 +945,7 @@ impl<F: std::future::Future> std::future::Future for OneThread<F> {
         let me = unsafe { self.get_unchecked_mut() };
         if me.1.is_none() {
             me.1 = Some(std::thread::current().id());
-            if let Some(stay) = APPS.read().unwrap().iter().find_map(|a| a.setup.stay) {
+            if let Some(stay) = STAY.get() {
                 let mut out = None;
                 let f: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>> = Box::pin(async { out = Some(unsafe { std::pin::Pin::new_unchecked(&mut me.0) }.await) });
                 // `stay` either finishes the task before returning or drops it untouched.
@@ -877,9 +965,13 @@ impl Host for Auto {
         // Lives on the coroutine's stack, like the interpreter itself.
         unsafe { &*y }.suspend(f).map_or_else(|| un(format!("passing these values to compiled code: {}", self.last.borrow())), Ok)
     }
+    fn part(&self, of: &Ext, name: &str) -> Option<V> { reg().fields.get(name)?.iter().find_map(|f| of.part(f.1, f.2)) }
+    fn put(&self, of: &Ext, name: &str, v: V) -> Option<bool> { let g = reg(); let (f, p) = g.fields.get(name)?.iter().find_map(|f| Some((f, of.find_as(f.1)?)))?; Some(!of.shared && (f.3)(p, v)) }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
     fn undo(&self, id: &str, v: V) -> Option<Vec<V>> { let f = *reg().undo.get(id)?; f(v) }
-    fn instance(&self, key: &str, a: &[V]) -> Option<R> {
+    fn instance(&self, me: &mut In, key: &str, a: &[V]) -> Option<R> {
+        // It may call a closure that it is given.
+        let _on = Active::new(me);
         // What we made ourselves does not say what its `T` is.
         fn unclear(v: &V, p: &Prog, deep: u32) -> bool {
             match v {
@@ -891,9 +983,10 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
-        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; Some(match (s.call)(a.to_vec()) { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; Some(match (s.call)(a.to_vec()) { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
+    fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) || local().map_or(false, |r| r.methods.contains_key(name)) }
     fn missing(&self, what: &str) -> bool {
         let had = REG.with(|r| mine(&mut r.borrow_mut()).as_ref().map_or(0, |r| r.0));
@@ -917,22 +1010,23 @@ impl Auto {
         let (path, full) = named(path);
         let path = last_two(path);
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { return Some(Ok((l.iter().find(|x| x.0 == p)?.1)())); } } }
-        for v in a.iter_mut() { *v = i.strip(v.clone()); }
-        if path == "anyhow!" && !g.statics.contains_key(path) { return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))); }
+        let whole = a.clone();
+        let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(v.clone(), &mut back); }
+        if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
         let l = g.statics.get(path)?;
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
-        let s = pick_of(path, l, a, h, |s| named(s.name).1 == p)?;
-        let _on = Active::new(i);
-        Some(match (s.call)(std::mem::take(a)) { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
+        let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
+        let r = { let _on = Active::new(i); (s.call)(std::mem::take(a)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let l = g.methods.get(name)?;
         let mut all = vec![r.clone()];
-        for v in a.iter() { all.push(i.strip(v.clone())); }
-        let s = pick(name, l, &all, h)?;
+        let mut back = vec![]; for v in a.iter() { all.push(i.lend(v.clone(), &mut back)); }
+        let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
-        let _on = Active::new(i);
-        Some(match (s.call)(all) { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
+        let r = { let _on = Active::new(i); (s.call)(all) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }
 
@@ -949,7 +1043,15 @@ fn has(path: &str, g: &Reg) -> bool {
 /// Looks at everything the function does before running any of it, so an edit
 /// that needs new compiled code asks for a rebuild instead of failing halfway.
 const NEW: &str = ", which no compiled code calls yet";
-fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> { if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); } check_in(p, id, g, &mut vec![]) }
+fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> {
+    if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); }
+    if lends_plain(&p.fns[id].sig.output) { return Err("gives a `&mut` to a plain value, which the interpreter has no address for".into()); }
+    check_in(p, id, g, &mut vec![]) }
+fn lends_plain(t: &syn::ReturnType) -> bool {
+    struct L(bool);
+    impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (T::parse(&n).is_some() || matches!(n.as_str(), "bool" | "char" | "f64" | "f32")); syn::visit::visit_type_reference(self, r); } }
+    let mut l = L(false); syn::visit::Visit::visit_return_type(&mut l, t); l.0
+}
 fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
     seen.push(id);
@@ -960,12 +1062,23 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     let missing = |n: &str| generic && !own_has(n) && (not.contains(&n) || g.locals.values().any(|l| l.0.contains(&n)));
     let closed = |t: &u32| p.types.get(*t as usize).map_or(false, |t| g.closed.contains(&*t.key));
     let me = p.fns[id].self_ty.as_ref().and_then(|t| p.tnames.get(t)).map_or(false, closed) && matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_)));
-    let c = lower_fn(p, &p.fns[id]);
+    let mut c = lower_fn(p, &p.fns[id]);
+    let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
-    for (_, q) in &c.pats { pat(q, &mut bad); known(q, g, &mut bad); }
-    walk(&c.body, &mut |n| {
+    // And those that nobody wrote down as calls.
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_in(p, i as usize, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
+    let mut first = vec![]; for (_, q) in &c.pats { pat(q, &mut bad, &mut first); known(q, p, g, &mut bad); }
+    // Constants it uses are made when it gets there.
+    let (mut todo, mut had) = (vec![std::mem::replace(&mut c.body, N::Const(V::Unit))], vec![]);
+    todo.extend(first.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
+    while let (Some(body), None) = (todo.pop(), &bad) {
+    let mut more = vec![];
+    walk(&body, &mut |n| {
         if bad.is_some() { return; }
         match n {
+            N::Global(g) => if p.globals[*g as usize].val.borrow().is_none() && !had.contains(g) { had.push(*g); more.push(*g); },
+            // A method of its own type, which has no compiled version either.
+            N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i)) => { let i = mine(name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
             N::Call(f, _) if g.gens.contains_key(p.fns[*f as usize].key.as_str()) || own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
@@ -973,50 +1086,28 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Host(path, ..) => if !has(path, g) && !own_has(last_two(named(path).0)) { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
             // The only one of that name, and there is no compiled version to call: a default method, say.
-            N::Method(_, m, name, ..) if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && only_one(p, name).map_or(false, |i| p.fns[i].native.get().is_none() && !seen.contains(&i)) => { let i = only_one(p, name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
+            N::Method(_, m, name, ..) if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && only_one(p, name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[i].key)) && !seen.contains(&i)) => { let i = only_one(p, name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Method(_, _, name, ..) if not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
+            // No type of ours has one of that name.
+            N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if closed(t) => bad = Some(format!("makes a `{}`, which cannot be looked into", p.types[*t as usize].key)),
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && own_has(name) => {}
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, m, name, ..) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "source") && !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name)) { bad = Some(format!("uses `.{name}()`{NEW}")); },
-            N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad); known(q, g, &mut bad) }
-            N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad); known(&a.0, g, &mut bad) },
+            N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad, &mut more); known(q, p, g, &mut bad) }
+            N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad, &mut more); known(&a.0, p, g, &mut bad) },
             _ => {}
         }
     });
+    todo.extend(more.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
+    }
     bad.map_or(Ok(()), Err)
 }
-fn known(q: &P, g: &Reg, bad: &mut Option<String>) {
-    match q { P::Undo(id, _) => if !g.undo.contains_key(&**id) { *bad = Some("takes a parameter apart that cannot be".into()) }, P::Eq(p) => if !g.consts.contains_key(last_two(named(p).0)) || !has(p, g) { *bad = Some(format!("uses `{}` in a pattern{NEW}", said(p))) }, P::Bind(_, _, Some(q)) => known(q, g, bad), P::Data(_, _, l) => l.iter().for_each(|q| known(&q.1, g, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| known(q, g, bad)), _ => {} }
+fn known(q: &P, p: &Prog, g: &Reg, bad: &mut Option<String>) {
+    match q { P::Undo(id, _) => if !g.undo.contains_key(&**id) { *bad = Some("takes a parameter apart that cannot be".into()) }, P::Eq(n) => if !g.consts.contains_key(last_two(named(n).0)) || !has(n, g) { *bad = Some(format!("uses `{}` in a pattern{NEW}", said(n))) }, P::Bind(_, _, Some(q)) => known(q, p, g, bad), P::Data(t, _, l) => { if p.types.get(*t as usize).map_or(false, |t| g.closed.contains(&*t.key)) { *bad = Some(format!("takes a `{}` apart, which cannot be looked into", p.types[*t as usize].key)); } l.iter().for_each(|q| known(&q.1, p, g, bad)) } P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| known(q, p, g, bad)), _ => {} }
 }
-fn pat(q: &P, bad: &mut Option<String>) {
-    match q { P::Bad => *bad = Some("uses a pattern that is not supported".into()), P::Bind(_, _, Some(q)) => pat(q, bad), P::Data(_, _, l) => l.iter().for_each(|q| pat(&q.1, bad)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| pat(q, bad)), _ => {} }
+fn pat(q: &P, bad: &mut Option<String>, more: &mut Vec<u32>) {
+    match q { P::Bad => *bad = Some("uses a pattern that is not supported".into()), P::Bind(_, _, Some(q)) => pat(q, bad, more), P::Data(_, _, l) => l.iter().for_each(|q| pat(&q.1, bad, more)), P::Seq(l, ..) | P::Or(l) => l.iter().for_each(|q| pat(q, bad, more)), P::Is(n) => if let N::Global(g) = &**n { more.push(*g); }, P::Within(r, _) => for n in [&r.0, &r.1] { if let Some(N::Global(g)) = n { more.push(*g); } }, _ => {} }
 }
-fn walk(n: &N, f: &mut dyn FnMut(&N)) {
-    f(n);
-    let mut all = |l: &[N]| l.iter().for_each(|n| walk(n, f));
-    match n {
-        N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
-        N::Bin(_, a, b) | N::AndAnd(a, b) | N::OrOr(a, b) | N::Index(a, b) | N::Repeat(a, b, _) | N::While(_, a, b) | N::For(_, _, a, _, b) => { walk(a, f); walk(b, f) }
-        N::Assign(p, a) | N::OpAssign(_, p, a) => { place(p, f); walk(a, f) }
-        N::RefMut(p) => place(p, f),
-        N::Let(_, a, b) | N::Assert(a, _, b) => { walk(a, f); if let Some(b) = b { walk(b, f) } }
-        N::Scope(b, ..) => walk(b, f),
-        N::Block(l, t) => { all(l); if let Some(t) = t { walk(t, f) } }
-        N::If(a, b, c) => { walk(a, f); walk(b, f); if let Some(c) = c { walk(c, f) } }
-        N::ForRange(_, _, a, b, _, c) => { walk(a, f); walk(b, f); walk(c, f) }
-        N::Match(a, arms) => { walk(a, f); for (_, g, b) in arms { if let Some(g) = g { walk(g, f) } walk(b, f) } }
-        N::Call(_, l) | N::Builtin(_, l, _) | N::Data(_, _, l) | N::Array(l, _) | N::Host(_, l, _) => all(l),
-        N::CallV(a, l) | N::Method(a, _, _, l, _, _) => { walk(a, f); l.iter().for_each(|n| walk(n, f)) }
-        N::Struct(_, _, l, r) => { l.iter().for_each(|n| walk(&n.1, f)); if let Some(r) = r { walk(r, f) } }
-        N::Closure(c, _) => walk(&c.body, f),
-        N::Range(a, b, _) => { for n in [a, b].into_iter().flatten() { walk(n, f) } }
-        N::Return(a) | N::Break(_, a) => if let Some(a) = a { walk(a, f) },
-        N::Format(_, d, _, l) => { if let Some(d) = d { walk(d, f) } l.iter().for_each(|n| walk(n, f)) }
-        N::AssertEq(a, b, _, m) => { walk(a, f); walk(b, f); if let Some(m) = m { walk(m, f) } }
-        N::Const(_) | N::NewStr(_) | N::Local(_) | N::Default(_) | N::Continue(_) | N::Global(_) | N::Unsupported(_) => {}
-    }
-}
-fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(a) | Pl::Temp(a) => walk(a, f), Pl::Index(a, b) => { walk(a, f); walk(b, f) } Pl::Tuple(l) => l.iter().for_each(|p| place(p, f)), Pl::Local(_) | Pl::Wild => {} } }

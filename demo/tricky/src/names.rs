@@ -35,6 +35,12 @@ pub fn turned(s: &str) -> (Vec<String>, std::path::PathBuf, std::ffi::OsString) 
 }
 pub fn has(l: &[String], s: &str) -> bool { l.iter().any(|x| x == s) }
 
+// ---- constants of ours in a pattern: they are compared, never bound ----
+const NODE: &[u8] = b"node"; const ROW: &[u8] = b"row"; const LOW: i32 = -3; const HIGH: i32 = LOW + 10; const HELLO: &str = "hello";
+struct Port; impl Port { const HTTP: u16 = 80; const TLS: u16 = Self::HTTP + 363; }
+fn tag(t: &[u8], n: i32) -> (u8, bool, &'static str) { (match t { NODE => 1, ROW => 2, _ => 3 }, matches!(t, NODE | ROW), match n { LOW => "low", LOW..HIGH => "in", HIGH..=20 => "high", i32::MAX => "max", _ => "out" }) }
+fn port(p: u16, s: &str) -> u8 { match (p, s) { (Port::HTTP, HELLO) => 1, (Port::HTTP | Port::TLS, _) => 2, (_, HELLO) => 3, _ => 4 } }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,4 +50,8 @@ mod tests {
     #[test] fn borrowed_results() { assert_eq!((text(&parse("#hi")), text(&parse("word"))), ("hi", "word")); }
     #[test] fn paths_from_the_top() { assert_eq!(inner::pick(1), "inner, outer 2"); }
     #[test] fn into_what_is_wanted() { let (l, p, o) = turned("a"); assert!(has(&l, "a")); assert_eq!((l[0].as_str(), p.to_str(), o.to_str()), ("a", Some("a"), Some("a"))); }
+    #[test] fn constants_in_a_pattern() {
+        assert_eq!([tag(b"node", -3), tag(b"row", 0), tag(b"x", 7), tag(b"", i32::MAX), tag(b"", 21)], [(1, true, "low"), (2, true, "in"), (3, false, "high"), (3, false, "max"), (3, false, "out")]);
+        assert_eq!([port(80, "hello"), port(443, "hello"), port(80, ""), port(1, "hello"), port(1, "")], [1, 2, 2, 3, 4]);
+    }
 }

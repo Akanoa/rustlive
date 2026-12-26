@@ -44,6 +44,7 @@ impl In {
             It::Arr(a, k, m) => { let v = a.v.borrow(); if *k < v.len() { let x = v[*k].clone(); *k += 1; Some(if *m && !x.is_obj() && !x.is_ptr() { V::PIdx(a.clone(), *k as u32 - 1) } else { x }) } else { None } }
             It::Own(q) => q.pop_front(),
             It::Chars(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(V::Char(c)) } None => None },
+            It::Indices(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(tuple(vec![V::Int((*k - c.len_utf8()) as i64, T::Usize), V::Char(c)])) } None => None },
             It::Map(i, f) => match self.next(i)? { Some(x) => Some(self.call_v(f, vec![x])?), None => None },
             It::Filter(i, f) => loop { match self.next(i)? { Some(x) => if self.test(f, x.clone())? { break Some(x); }, None => break None } },
             It::FilterMap(i, f) => loop { match self.next(i)? { Some(x) => if let V::D(d) = self.call_v(f, vec![x])? { if d.var.get() == (d.tid == OPTION) as u32 { break Some(d.f.borrow()[0].clone()); } }, None => break None } },
@@ -58,6 +59,9 @@ impl In {
             It::Chain(a, b, second) => { if !*second { if let Some(x) = self.next(a)? { return Ok(Some(x)); } *second = true; } self.next(b)? }
             It::TakeWhile(i, f, done) => if *done { None } else { match self.next(i)? { Some(x) => if self.test(f, x.clone())? { Some(x) } else { *done = true; None }, None => None } },
             It::SkipWhile(i, f, started) => loop { match self.next(i)? { Some(x) => { if *started || !self.test(f, x.clone())? { *started = true; break Some(x); } } None => break None } },
+            It::MapWhile(i, f, done) => if *done { None } else { match self.next(i)? { Some(x) => { let r = self.call_v(f, vec![x])?; match self.d(r) { V::D(d) if d.var.get() == 1 => { let x = d.f.borrow()[0].clone(); Some(x) } _ => { *done = true; None } } } None => None } },
+            It::Inspect(i, f) => match self.next(i)? { Some(x) => { self.call_v(f, vec![x.clone()])?; Some(x) } None => None },
+            It::Cycle(whole, i) => match self.next(i)? { Some(x) => Some(x), None => { **i = whole.dup(); self.next(i)? } },
             It::StepBy(i, n, first) => { if *first { *first = false; } else { for _ in 1..*n { if self.next(i)?.is_none() { return Ok(None); } } } self.next(i)? }
             It::Peek(i, p) => match p.take() { Some(x) => x, None => self.next(i)? },
             It::Cloned(i) => match self.next(i)? { Some(x) => { let x = self.strip(x); Some(self.cloned(&x)?) } None => None },
@@ -82,6 +86,7 @@ impl In {
             M::iter | M::into_iter | M::iter_mut | M::fuse => it(i),
             M::map => it(It::Map(bi(i), f())), M::filter => it(It::Filter(bi(i), f())), M::filter_map => it(It::FilterMap(bi(i), f())),
             M::flat_map => { let g = f(); it(It::FlatMap(bi(i), Some(g), None)) }
+            M::eq | M::ne | M::cmp => { let o = f(); let mut o = self.to_it(o, false)?; let (a, b) = (self.drain(&mut i)?, self.drain(&mut o)?); if m == M::cmp { ord(self.cmp_all(&a, &b)?) } else { V::Bool(self.eq_all(&a, &b)? == (m == M::eq)) } }
             M::flatten => it(It::FlatMap(bi(i), None, None)),
             M::enumerate => it(It::Enumerate(bi(i), 0)), M::rev => it(self.rev(i)?),
             M::zip => { let o = f(); let o = self.to_it(o, false)?; it(It::Zip(bi(i), bi(o))) }
@@ -101,6 +106,24 @@ impl In {
                 acc
             }
             M::fold => { let mut acc = f(); let g = f(); while let Some(x) = self.next(&mut i)? { acc = self.call_v(&g, vec![acc, x])?; } acc }
+            M::map_while => it(It::MapWhile(bi(i), f(), false)), M::inspect => it(It::Inspect(bi(i), f())),
+            M::cycle => { let whole = i.dup(); it(It::Cycle(bi(whole), bi(i))) }
+            M::reduce => { let g = f(); let Some(mut acc) = self.next(&mut i)? else { return Ok(Some(none())) }; while let Some(x) = self.next(&mut i)? { acc = self.call_v(&g, vec![acc, x])?; } some(acc) }
+            M::rfold => { let mut acc = f(); let g = f(); let mut i = self.rev(i)?; while let Some(x) = self.next(&mut i)? { acc = self.call_v(&g, vec![acc, x])?; } acc }
+            M::rfind => { let g = f(); let mut i = self.rev(i)?; while let Some(x) = self.next(&mut i)? { if self.test(&g, x.clone())? { return Ok(Some(some(x))); } } none() }
+            M::rposition => { let g = f(); let l = self.drain(&mut i)?; for (k, x) in l.into_iter().enumerate().rev() { if self.test(&g, x)? { return Ok(Some(some(us(k)))); } } none() }
+            M::try_fold | M::try_for_each => {
+                let mut acc = if m == M::try_fold { f() } else { V::Unit }; let g = f();
+                // With nothing to go over, only its type says what a good end looks like.
+                let mut good = h.map(|h| self.wanted(h)).and_then(|t| match t.as_str() { "Option" => Some(some as fn(V) -> V), "Result" => Some(ok), _ => None });
+                while let Some(x) = self.next(&mut i)? {
+                    let r = self.call_v(&g, if m == M::try_fold { vec![acc, x] } else { vec![x] })?;
+                    let V::D(d) = self.d(r.clone()) else { return un("what this closure gives") };
+                    match (d.tid, d.var.get()) { (RESULT, 0) => good = Some(ok), (OPTION, 1) => good = Some(some), (RESULT | OPTION, _) => return Ok(Some(r)), _ => return un("what this closure gives") }
+                    acc = d.f.borrow()[0].clone();
+                }
+                match good { Some(w) => w(acc), None => return un("an end without knowing what to give") }
+            }
             M::any => { let g = f(); while let Some(x) = self.next(&mut i)? { if self.test(&g, x)? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
             M::all => { let g = f(); while let Some(x) = self.next(&mut i)? { if !self.test(&g, x)? { return Ok(Some(V::Bool(false))); } } V::Bool(true) }
             M::find => { let g = f(); while let Some(x) = self.next(&mut i)? { if self.test(&g, x.clone())? { return Ok(Some(some(x))); } } none() }

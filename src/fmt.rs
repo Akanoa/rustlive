@@ -23,10 +23,20 @@ impl fmt::Debug for Dbg<'_> {
                 if var.tuple { let mut b = f.debug_tuple(&var.name); for v in fs.iter() { b.field(&Dbg(v, p)); } b.finish() } else { let mut b = f.debug_struct(&var.name); for (n, v) in var.fields.iter().zip(fs.iter()) { b.field(n, &Dbg(v, p)); } b.finish() }
             }
             V::Range(r) => { if !matches!(r.0, V::Unit) { Dbg(&r.0, p).fmt(f)?; } f.write_str(if r.2 { "..=" } else { ".." })?; if !matches!(r.1, V::Unit) { Dbg(&r.1, p).fmt(f)?; } Ok(()) }
-            V::Ext(x) => { let mut s = String::new(); if x.show(true, &mut s) { f.write_str(&s) } else { write!(f, "<{}>", x.vt.rust()) } }
+            V::Ext(x) => match x.shown(true) { Some(s) => fmt::Display::fmt(&s, f), None => write!(f, "<{}>", x.vt.rust()) },
             _ => f.write_str("<value>"),
         }
     }
+}
+/// The same for something that is printed by compiled code. A format string is made when that is compiled, so
+/// here is one for every way. The only thing that has to come later is what to fill up with.
+fn asked(x: &dyn fmt::Display, s: &Spec, w: Option<usize>, p: Option<usize>, out: &mut String) {
+    const FILL: char = '\u{10FFFE}';
+    let mut t = String::new();
+    macro_rules! one { ($($a:tt)*) => { match (w, p) { (Some(w), Some(p)) => write!(t, concat!("{x:", $($a)*, "w$.p$}"), x = x, w = w, p = p), (Some(w), None) => write!(t, concat!("{x:", $($a)*, "w$}"), x = x, w = w), (None, Some(p)) => write!(t, concat!("{x:", $($a)*, ".p$}"), x = x, p = p), (None, None) => write!(t, concat!("{x:", $($a)*, "}"), x = x) } } }
+    macro_rules! two { ($a:literal) => { match (s.plus, s.alt, s.zero) { (false, false, false) => one!($a, ""), (false, true, false) => one!($a, "#"), (true, false, false) => one!($a, "+"), (true, true, false) => one!($a, "+#"), (false, false, true) => one!($a, "0"), (false, true, true) => one!($a, "#0"), (true, false, true) => one!($a, "+0"), (true, true, true) => one!($a, "+#0") } } }
+    let _ = match s.align { '<' => two!("\u{10FFFE}<"), '>' => two!("\u{10FFFE}>"), '^' => two!("\u{10FFFE}^"), _ => two!("") };
+    if t.contains(FILL) { out.extend(t.chars().map(|c| if c == FILL { s.fill } else { c })); } else { out.push_str(&t); }
 }
 impl In {
     pub fn show(&mut self, v: &V, out: &mut String) -> R<()> {
@@ -83,7 +93,12 @@ impl In {
             let v = self.strip(v.clone());
             let v = if let V::Ext(x) = &v { if x.opens() && (s.debug && (s.alt || x.vt.debug.is_none()) || x.vt.id == std::any::TypeId::of::<String>()) { self.d(v) } else { v } } else { v };
             let (w, p) = (self.cnt(s.width, a), self.cnt(s.prec, a));
-            if w.is_none() && p.is_none() && !s.debug && !s.plus && s.kind == ' ' { self.show(&v, out)?; continue; }
+            if w.is_none() && p.is_none() && !s.debug && !s.plus && !s.alt && s.kind == ' ' { self.show(&v, out)?; continue; }
+            // Compiled code prints it, and it is up to that what a width means.
+            if let V::Ext(x) = &v { if x.vt.id != std::any::TypeId::of::<String>() { if let Some(x) = x.shown(s.debug) {
+                if s.kind != ' ' { return un(format!("{{:{}}} of a type that only compiled code knows", s.kind)); }
+                asked(&x, s, w, p, out); continue;
+            } } }
             let num = matches!(v, V::Int(..) | V::F(_));
             let mut t = String::new();
             if s.debug {
