@@ -1798,7 +1798,7 @@ impl Gen {
             let ret = if let ReturnType::Type(_, t) = &b.output { (**t).clone() } else { syn::parse_quote!(()) };
             // If what comes out borrows from the arguments, they have to stay.
             let given = b.inputs.iter().map(|a| a.ty.clone()).collect::<Vec<_>>();
-            let line = |how: For, id: String| { let (pre, e, fit) = args_of(&given, how)?; let x = txt(t); Some(Line { id, code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); let a0 = <{x} as rt::Of>::fn_from(a.next()?, {n:?})?; {pre} Some({}) }} }});", b.inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }) };
+            let line = |how: For, id: String| { let (pre, e, fit) = args_of(&given, how)?; /* Written by hand, it says what borrows from what. */ let x = if txt(t).contains("'static") { fixed(t) } else { txt(t) }; Some(Line { id, code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); let a0 = <{x} as rt::Of>::fn_from(a.next()?, {n:?})?; {pre} Some({}) }} }});", b.inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }) };
             if let Some(mut l) = line(For::Call, format!("call {n}")) { l.alt = line(For::Ever, format!("call {n} +ever")).map(Box::new); out.push((String::new(), l)); }
             for f in used.iter().map(|i| &self.p.fns[*i as usize]).filter(|f| f.imp.is_none() && self.p.mods.contains(&f.module) && only_lifetimes(&f.sig.generics)) {
                 let Some(ps) = self.params(f) else { continue };

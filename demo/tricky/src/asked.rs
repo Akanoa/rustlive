@@ -12,3 +12,7 @@ pub trait Wide { fn wide(&self) -> usize; } impl Wide for Of { fn wide(&self) ->
 #[cfg(test)] mod tests { use super::*;
 #[test] fn results() { assert_eq!(number(" 3").unwrap(), 3); assert!(number("x").is_err()); assert_eq!(frame("2").unwrap().0, 2); assert_eq!(frame("9").unwrap_err().to_string(), "Short"); assert_eq!(frame("0").unwrap_err().to_string(), "Other(\"none\")"); }
 #[test] fn values() { assert_eq!(Way::new().all("a b c"), ["a", "b", "c"]); assert_eq!(least(&[Of(3.0), Of(1.5), Of(2.0)]), Some(Of(1.5))); assert_eq!(both(Of(1.0), Of(f64::NAN)), (false, false, None)); assert_eq!(both(Of(2.0), Of(1.0)), (false, true, Some(std::cmp::Ordering::Greater))); assert_eq!(fits(&[Of(2.0), Of(3.0), Of(1.0), Of(9.0)]), [2, 1, 1]); } }
+const B: usize = 16; type Sp = fn(&[bool]) -> [bool; B]; type Pd = fn(isize, isize) -> Vec<bool>;
+fn turn(l: &[bool]) -> [bool; B] { let mut o = [false; B]; for (i, x) in l.iter().enumerate() { o[(i + 1) % B] = !x; } o } fn pad(a: isize, b: isize) -> Vec<bool> { vec![true; ((a - b % a) % a) as usize] }
+fn sponge(f: Sp, pad: Pd, r: usize, n: &[bool], d: usize) -> Vec<bool> { let mut p = Vec::from(n); p.append(&mut pad(r as isize, n.len() as isize)); let mut s = [false; B]; for c in p.chunks(r) { for (a, b) in s.iter_mut().zip(c) { *a ^= b; } s = f(&s); } let mut z = Vec::<bool>::new(); while z.len() < d { z.extend(&s); s = f(&s); } z.truncate(d); z }
+#[test] fn rounds() { assert_eq!(sponge(turn, pad, 8, &[true, false, true], 20).iter().filter(|x| **x).count(), 10); }
