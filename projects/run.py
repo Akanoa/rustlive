@@ -21,7 +21,7 @@ compiled, and the tests that reach it run. What comes out is compared with `resu
 It is an error if a function `fails` that did not before, or if one is `refused` that was
 interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
 clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
-import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, time
+import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -132,8 +132,10 @@ class Project:
 
     def run(self, program, tests, limit, **env):
         exe, cwd = self.programs[program]
-        try: return subprocess.run([exe, '--exact', *tests], cwd=cwd, env=dict(ENV, **env), capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=limit)
-        except subprocess.TimeoutExpired: return None
+        # Several run at the same time, and their tests may all write to `/tmp/test.txt`.
+        with tempfile.TemporaryDirectory(dir=self.tmp) as own:
+            try: return subprocess.run([exe, '--exact', *tests], cwd=cwd, env=dict(ENV, TMPDIR=own, **env), capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=limit)
+            except subprocess.TimeoutExpired: return None
 
     def reached(self):
         """Function -> program -> the tests that get there. Tests that fail without rustlive's help do not count."""

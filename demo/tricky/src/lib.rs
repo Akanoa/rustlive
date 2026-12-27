@@ -19,6 +19,7 @@ mod names;
 mod numbers;
 mod own_way;
 mod owned;
+mod rotated;
 mod same;
 mod shapes;
 mod slices;

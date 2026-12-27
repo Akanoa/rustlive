@@ -251,7 +251,9 @@ pub fn boxed_dyn(t: &str) -> Option<String> {
     let (mut s, mut deep, mut at) = (k.to_string(), 0, 0); let r = r.trim_end_matches(", alloc::alloc::Global");
     let mut one = |b: &str| { let b = b.trim(); let b = b.strip_prefix("for<").and_then(|b| b.split_once("> ")).map_or(b, |b| b.1); let b = b.split(['<', '(']).next().unwrap(); if !b.starts_with('\'') { s.push(' '); s += b.rsplit("::").next().unwrap(); } };
     for (i, c) in r.char_indices() { match c { '<' | '(' => deep += 1, '>' if !r[..i].ends_with('-') => deep -= 1, ')' => deep -= 1, '+' if deep == 0 => { one(&r[at..i]); at = i + 1; } _ => {} } }
-    one(&r[at..]); Some(s)
+    one(&r[at..]);
+    // Whether a closure can be one of those is known elsewhere.
+    if ["Fn", "FnMut", "FnOnce"].iter().any(|f| s.split(' ').nth(1) == Some(f)) { None } else { Some(s) }
 }
 pub fn boxes(name: &str) -> bool { let has = |g: &Reg| g.boxes.iter().any(|b| b.0 == name); local().map_or(false, |l| has(&l)) || has(&reg()) }
 pub fn dyn_ok(name: &str, v: &V) -> bool {

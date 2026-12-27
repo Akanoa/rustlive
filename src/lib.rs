@@ -28,7 +28,10 @@ fn reach(top: &Path, out: &mut std::collections::HashSet<PathBuf>) {
         } }
     }
     if !out.insert(top.into()) { return; }
-    let Ok(f) = syn::parse_file(&std::fs::read_to_string(top).unwrap_or_default()) else { return };
+    let t = std::fs::read_to_string(top).unwrap_or_default();
+    // Most have no `mod name;`, and reading all of an app properly takes a while.
+    if !t.match_indices("mod").any(|(i, _)| { let r = t[i + 3..].trim_start(); let r = r.strip_prefix("r#").unwrap_or(r); let n = r.find(|c: char| c != '_' && !c.is_alphanumeric()).unwrap_or(0); n > 0 && r[n..].trim_start().starts_with(';') }) { return; }
+    let Ok(f) = syn::parse_file(&t) else { return };
     let (dir, name) = (top.parent().unwrap(), top.file_stem().unwrap_or_default());
     let dir = if out.len() == 1 || name == "mod" || name == "lib" || name == "main" { dir.to_path_buf() } else { dir.join(name) };
     go(&f.items, &dir, out);
@@ -37,7 +40,7 @@ fn reach(top: &Path, out: &mut std::collections::HashSet<PathBuf>) {
 pub fn of_main(root: &Path) -> std::collections::HashSet<PathBuf> {
     let (a, b) = (root.join("lib.rs"), root.join("main.rs"));
     let (mut l, mut m) = Default::default();
-    if a.is_file() && b.is_file() { reach(&a, &mut l); reach(&b, &mut m); m.retain(|f| !l.contains(f)); }
+    if a.is_file() && b.is_file() { reach(&b, &mut m); if m.len() > 1 { reach(&a, &mut l); m.retain(|f| !l.contains(f)); } }
     m
 }
 /// `src/routes/login/post.rs` is module `routes::login::post`.
