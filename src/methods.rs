@@ -8,14 +8,14 @@ pub fn changes(name: &str) -> bool {
     name.ends_with("_mut") || name.starts_with("sort") || name.starts_with("get_or_insert") || name.starts_with("make_ascii") || matches!(name, "push" | "push_str" | "push_back" | "push_front" | "pop" | "pop_back" | "pop_front" | "clear" | "insert" | "insert_str" | "remove" | "truncate" | "swap_remove" | "swap" | "extend" | "extend_from_slice" | "extend_from_within" | "append" | "dedup" | "dedup_by" | "dedup_by_key" | "reverse" | "swap_with_slice" | "drain" | "retain" | "resize" | "resize_with" | "reserve" | "shrink_to_fit" | "fill" | "fill_with" | "split_off" | "splice" | "entry" | "remove_entry" | "take" | "replace" | "copy_from_slice" | "clone_from_slice" | "rotate_left" | "rotate_right" | "next" | "next_back" | "write_str" | "write_fmt" | "write_all" | "write" | "flush" | "read_line" | "read_to_end" | "read_to_string")
 }
 impl In {
-    fn method(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
-        let r = self.method_in(r, m, name, an, h, cache)?;
+    fn method(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], h: Option<&syn::Type>, who: &Who) -> R {
+        let r = self.method_in(r, m, name, an, h, who)?;
         // Maps compare their keys without asking us.
         if let Some(what) = odd() { return un(what); }
         Ok(r)
     }
     #[inline(never)]
-    fn method_in(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], said: Option<&syn::Type>, cache: &Cell<(u32, u32)>) -> R {
+    fn method_in(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], said: Option<&syn::Type>, who: &Who) -> R {
         let h = crate::sure::out_of(said);
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
@@ -27,9 +27,21 @@ impl In {
             if let Some(f) = self.p.method_of(&t, tr, n).or_else(|| if t == "String" { self.p.method_of("str", tr, n) } else { None }) { let mut a = self.args(an)?; a.insert(0, me); return self.call(f, a); }
             own = Rc::from(n); &own
         } else { name };
-        if let V::D(d) = &r0 {
-            let (k, f) = cache.get();
-            let f = if k == d.tid { f } else { let f = self.p.method(&self.p.types[d.tid as usize].key, name).unwrap_or(u32::MAX); cache.set((d.tid, f)); f };
+        // Rustc said it is this one. It may take a few `deref` to get to what it is for.
+        if let To::Ours(f) = who.to {
+            let e = &self.p.fns[f as usize];
+            let there = match (&r0, &e.self_ty) { (V::D(d), Some(t)) if d.tid > ERROR => self.p.types[d.tid as usize].key == *t || self.deref_fn(d.tid).is_none(), _ => true };
+            if there {
+                if !e.live.get() && e.native.get().is_none() && self.host.knows(name) { let mut a = self.args(an)?; let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } a.insert(0, if let V::D(_) = &r0 { me } else { r }); return self.call(f, a); }
+                let nb = self.stack.len();
+                self.stack.push(if let V::D(_) = &r0 { me } else { r });
+                for x in an { let v = self.ev(x)?; self.stack.push(v); }
+                return self.enter(f, nb);
+            }
+        }
+        if let (V::D(d), To::Any) = (&r0, who.to) {
+            let (k, f) = who.hit.get();
+            let f = if k == d.tid { f } else { let f = self.p.method(&self.p.types[d.tid as usize].key, name).unwrap_or(u32::MAX); who.hit.set((d.tid, f)); f };
             if f != u32::MAX {
                 let nb = self.stack.len();
                 self.stack.push(me);
@@ -43,7 +55,7 @@ impl In {
             let g = if shared { None } else { self.deref_mut_fn(d.tid) };
             let mut t = self.call(match g { Some(g) if changes(name) => g, _ => f }, vec![me.clone()])?;
             if let (Some(g), false) = (g, changes(name)) { let n = self.type_name(&t); if self.p.method(&n, name).map_or(false, |i| matches!(self.p.fns[i as usize].sig.inputs.first(), Some(syn::FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_some())) { t = self.call(g, vec![me.clone()])?; } }
-            if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, said, &Cell::new((u32::MAX, 0))); }
+            if !matches!(&t, V::D(e) if e.tid == d.tid) { return self.method(t, m, name, an, said, &Who::is(who.to)); }
         } } }
         // `Vec` fast paths, no argument vector.
         if let V::A(v) = &r0 {
@@ -57,7 +69,7 @@ impl In {
         if let (V::It(i), M::len) = (&r0, m) { return match Self::left(&i.borrow()) { Some(n) => Ok(us(n)), None => un("how many this iterator gives") }; }
         if let (V::It(i), "next_back" | "nth_back") = (&r0, &**name) { let skip = if let Some(V::Int(n, _)) = a.first().map(|x| self.d(x.clone())) { n } else { 0 }; let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut x = self.from_end(&mut c)?; for _ in 0..skip { if x.is_none() { break; } x = self.from_end(&mut c)?; } *i.borrow_mut() = c; return Ok(opt(x)); }
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
-        if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other {
+        if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other && who.to == To::Any {
             let t = self.type_name(&r0);
             // Our methods on a type that is not ours, or that a macro made.
             let foreign = if let V::Ext(_) | V::Range(_) = &me { self.p.tsimple.get(&t).and_then(|l| l.iter().filter(|i| self.p.types[**i as usize].src.is_none()).find_map(|i| self.p.method(&self.p.types[*i as usize].key, name))) } else { None };
@@ -91,7 +103,7 @@ impl In {
         let same = a.is_empty() && (matches!(m, M::as_ref | M::as_mut | M::borrow | M::borrow_mut) || matches!(&**name, "deref" | "deref_mut")) && !matches!(&r0, V::S(_) | V::Str(_)) && match &me { V::Ext(x) => x.open().is_some(), _ => true };
         if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
-            M::clone | M::to_owned => { if let Some(c) = x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()) { return Ok(c); } return match crate::rt::through(&me) { /* A guard has no `clone`, so that is one of what it guards. */ Some(t) => self.again(t, m, name, a, h), None => un(format!("cloning {}", x.vt.rust())) }; }
+            M::clone | M::to_owned => { if let Some(c) = x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()) { return Ok(c); } return match crate::rt::through(&me) { /* A guard has no `clone`, so that is one of what it guards. */ Some(t) => self.again(t, m, name, a, h, who.to), None => un(format!("cloning {}", x.vt.rust())) }; }
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
             M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } if t == "String" { if let Some(s) = crate::rt::str_arg(&me) { return Ok(string(&*s)); } } }
             M::as_ref | M::as_mut | M::borrow | M::borrow_mut if same => return Ok(me),
@@ -104,7 +116,7 @@ impl In {
             if let Some(o) = self.look(x) {
                 let t = self.type_name(&o);
                 // Behind an `Arc` or the like, with a `Deref` of its own.
-                if let V::D(d) = &o { if self.p.method(&t, name).is_none() && self.deref_fn(d.tid).is_some() && !matches!(m, M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp | M::to_string) { return self.again(o, m, name, a, h); } }
+                if let V::D(d) = &o { if self.p.method(&t, name).is_none() && self.deref_fn(d.tid).is_some() && !matches!(m, M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp | M::to_string) { return self.again(o, m, name, a, h, who.to); } }
                 // What `std` has itself wins over a trait of ours: `list.first()`.
                 if let Some(f) = self.p.method(&t, name).filter(|_| m == M::Other || matches!(o, V::D(_))) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
             }
@@ -115,7 +127,7 @@ impl In {
                 _ if x.open().is_some() => {}
                 _ => {
                     // A method of what is behind it.
-                    if let Some(t) = crate::rt::through(&r0) { return self.again(t, m, name, a, h); }
+                    if let Some(t) = crate::rt::through(&r0) { return self.again(t, m, name, a, h, who.to); }
                     let (mut b, i) = (a.clone(), self.to_it(me.clone(), false)?);
                     let r = self.finish_iter(i, m, &mut a, h, name);
                     // `headers.len()`: not an iterator, but something that has a `len` of its own.
@@ -190,7 +202,7 @@ impl In {
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.
-    fn again(&mut self, v: V, m: M, name: &Rc<str>, a: Vec<V>, h: Option<&syn::Type>) -> R { let a: Vec<N> = a.into_iter().map(N::Const).collect(); self.method_in(v, m, name, &a, h, &Cell::new((u32::MAX, 0))) }
+    fn again(&mut self, v: V, m: M, name: &Rc<str>, a: Vec<V>, h: Option<&syn::Type>, to: To) -> R { let a: Vec<N> = a.into_iter().map(N::Const).collect(); self.method_in(v, m, name, &a, h, &Who::is(to)) }
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
     fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.

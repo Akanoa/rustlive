@@ -36,7 +36,7 @@ pub trait Host {
     /// The variables of a parameter like `State(db)`.
     fn undo(&self, _id: &str, _v: V) -> Option<Vec<V>> { None }
     /// A generic function of the app, compiled for the types of these values.
-    fn instance(&self, _me: &mut In, _key: &str, _a: &[V]) -> Option<R> { None }
+    fn instance(&self, _me: &mut In, _id: u32, _key: &str, _a: &[V]) -> Option<R> { None }
     /// The field of a type that is not ours.
     fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
@@ -115,7 +115,7 @@ impl In {
             let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect();
             let key = f.key.clone();
             self.host.note(&key); if aliased() { settle_aliases(&a); }
-            let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
+            crate::again::did(); let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
         if self.live && !direct && crate::prog::is_generic(f) {
@@ -124,13 +124,14 @@ impl In {
             let h = self.host.clone();
             let key = f.key.clone();
             if aliased() { settle_aliases(&a); }
-            if let Some(r) = h.instance(self, &key, &a) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
+            if let Some(r) = h.instance(self, id, &key, &a) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
         }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             let had = self.stack.split_off(nb); let mut back = vec![];
             let a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
+            crate::again::calls_ours(&self.p, id, &a);
             let r = crate::rt::at_home(|| n(a.clone())); if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
@@ -765,8 +766,8 @@ impl In {
                 self.fmt(specs, &a, &mut s)?;
                 match k {
                     FK::Str => string(s),
-                    FK::Print | FK::Println => { if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
-                    FK::Eprint | FK::Eprintln => { eprint!("{s}"); V::Unit }
+                    FK::Print | FK::Println => { crate::again::did(); if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
+                    FK::Eprint | FK::Eprintln => { crate::again::did(); eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
                     FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }

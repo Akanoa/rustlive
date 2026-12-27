@@ -11,6 +11,11 @@ use syn::*;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge }
 
+/// Whose method it is, if rustc said so.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum To { /** Nobody said: the value decides. */ Any, /** This function of ours. */ Ours(u32), /** One of `std`, whatever we have under that name. */ Std }
+pub struct Who { pub to: To, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)> }
+impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, hit: Cell::new((u32::MAX, 0)) } } }
 pub struct FieldRef { pub name: Rc<str>, pub cache: Cell<(u32, u32)> }
 pub enum Pl { Local(u32), Field(Box<N>, FieldRef), Index(Box<N>, Box<N>), Deref(Box<N>), Temp(Box<N>), Wild, Tuple(Vec<Pl>) }
 
@@ -78,7 +83,7 @@ pub enum N {
     Match(Box<N>, Vec<(P, Option<N>, N)>),
     Call(u32, Vec<N>),
     CallV(Box<N>, Vec<N>),
-    Method(Box<N>, crate::eval::M, Rc<str>, Vec<N>, Option<Rc<Type>>, Cell<(u32, u32)>),
+    Method(Box<N>, crate::eval::M, Rc<str>, Vec<N>, Option<Rc<Type>>, Who),
     Builtin(&'static str, Vec<N>, Option<Rc<Type>>),
     From(String, Box<N>),
     Default(Rc<Type>),
@@ -819,7 +824,7 @@ impl<'p> Lw<'p> {
                 if matches!(p.fns[f as usize].sig.inputs.first(), Some(FnArg::Receiver(_))) && !c.args.is_empty() {
                     let mut a = self.args(&c.args, &[]); let r = a.remove(0);
                     let to = if p.shared_name(name) { p.fns[f as usize].key.rsplit_once("::").map(|k| k.0) } else { None };
-                    return N::Method(bx(r), if to.is_some() { crate::eval::M::Other } else { crate::eval::M::of(name) }, Rc::from(to.map_or(name.clone(), |k| format!("{name}@{k}"))), a, None, Cell::new((u32::MAX, 0)));
+                    return N::Method(bx(r), if to.is_some() { crate::eval::M::Other } else { crate::eval::M::of(name) }, Rc::from(to.map_or(name.clone(), |k| format!("{name}@{k}"))), a, None, Who::any());
                 }
                 match q.and_then(|q| p.method(&self.ty_at(&[ty_name(&q.ty)]), name)) { Some(g) => f = g, None => return N::Unsupported(format!("`{}` without a type", s.join("::"))) }
             }
@@ -844,7 +849,7 @@ impl<'p> Lw<'p> {
         let path = format!("{t}::{f}");
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
         // `Ord::cmp(a, b)` is `a.cmp(b)`.
-        if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))); } }
+        if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Who::any()); } }
         // A function in an `Rc<dyn Fn()>` is that function.
         if let ("Rc" | "Arc" | "Box", "new", [N::Closure(..) | N::Const(V::Clo(_) | V::FnP(_) | V::Ctor(..))]) = (t, f, a.as_slice()) { return a.remove(0); }
         if let ("Cow", "Borrowed" | "Owned", 1) = (t, f, a.len()) { return a.remove(0); }
@@ -853,7 +858,7 @@ impl<'p> Lw<'p> {
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
         match (t, f) {
             ("String", "new" | "with_capacity") => N::NewStr(Rc::from("")),
-            ("String", "from") => N::Method(bx(a.remove(0)), crate::eval::M::to_string, Rc::from("to_string"), vec![], None, Cell::new((u32::MAX, 0))),
+            ("String", "from") => N::Method(bx(a.remove(0)), crate::eval::M::to_string, Rc::from("to_string"), vec![], None, Who::any()),
             ("Vec" | "VecDeque", "new" | "with_capacity") => N::Array(vec![], false),
             ("HashMap" | "BTreeMap", "new" | "with_capacity") => b("map_new", vec![]),
             ("HashSet" | "BTreeSet", "new" | "with_capacity") => b("set_new", vec![]),
@@ -865,17 +870,27 @@ impl<'p> Lw<'p> {
             ("Default", "default") => match h { Some(h) => N::Default(Rc::new(self.p.full_names(self.module, h))), None => N::Unsupported("Default::default() with no known type".into()) },
             ("hint", "black_box") => a.remove(0),
             ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "repeat_n") if a.len() == 2 => b("repeat_n", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
-            ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Cell::new((u32::MAX, 0))),
+            ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Who::any()),
             ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
             ("iter", "successors") => N::Unsupported(format!("std::iter::{f}")),
-            ("Display" | "Debug", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(if t == "Debug" { "fmt Debug" } else { "fmt" }), a, None, Cell::new((u32::MAX, 0))) }
-            ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Cell::new((u32::MAX, 0))),
+            ("Display" | "Debug", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(if t == "Debug" { "fmt Debug" } else { "fmt" }), a, None, Who::any()) }
+            ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
             (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
             (t, "from") if T::parse(t).is_some() || t == "f64" || t == "f32" => N::Cast(bx(a.remove(0)), Rc::from(t)),
             (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
-            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))) }
+            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Who::any()) }
             _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
+        }
+    }
+    /// Which function rustc said is called here.
+    fn whose(&self, place: (usize, usize)) -> To {
+        let Some(s) = self.known.get(&(place, (0, 0))) else { return To::Any };
+        match s.kind {
+            // One that comes with a trait is for many types.
+            'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none()).map_or(To::Any, |f| To::Ours(*f)),
+            'i' | '?' | 'w' if crate::sure::of_std(&s.path) => To::Std,
+            _ => To::Any,
         }
     }
     fn method(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N { self.within(|l| l.method_in(m, h)) }
@@ -897,7 +912,7 @@ impl<'p> Lw<'p> {
                 let r = self.raw(&m.receiver);
                 let f = N::Closure(Rc::new(CloCode { params: vec![], body: N::Host(Rc::from(d), vec![], None), nslots: 0, shared: true, ncap: 0 }), vec![]);
                 let (m, n) = if name == "or_default" { (crate::eval::M::or_insert_with, "or_insert_with") } else { (crate::eval::M::unwrap_or_else, "unwrap_or_else") };
-                return N::Method(bx(r), m, Rc::from(n), vec![f], None, Cell::new((u32::MAX, 0)));
+                return N::Method(bx(r), m, Rc::from(n), vec![f], None, Who::any());
             }
         }
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
@@ -912,14 +927,16 @@ impl<'p> Lw<'p> {
         // `cow.as_ref()` as a `&str`: a text is a text.
         if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return match self.derefs(crate::sure::start(m), crate::sure::finish(m)) { Some(f) => N::Call(f, vec![r]), None => r }; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
-        if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Cell::new((u32::MAX, 0))); } }
+        if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Who::any()); } }
         if name == "fmt" && a.len() == 1 {
             let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
-            return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Cell::new((u32::MAX, 0)));
+            return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Who::any());
         }
+        let to = self.whose(place);
+        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::is(to)); }
         // Two traits have it. Rust takes the one that can be seen from here.
-        if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Cell::new((u32::MAX, 0))); }
-        N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Cell::new((u32::MAX, 0)))
+        if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
+        N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::any())
     }
 
     fn mac(&mut self, m: &Macro, h: Option<&Type>) -> N {

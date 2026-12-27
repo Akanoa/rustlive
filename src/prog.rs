@@ -77,6 +77,25 @@ pub fn is_generic(f: &FnE) -> bool {
     of(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| of(&i.2)) || f.sig.inputs.iter().any(|a| match a { FnArg::Typed(t) => match &*t.ty { Type::ImplTrait(_) => true, Type::Reference(r) => matches!(&*r.elem, Type::ImplTrait(_)), _ => false }, _ => false })
 }
 /// `T` of the function and of its `impl`.
+/// Could `a`, as it is in the source, be `b`, as rustc writes it? What is in `open` can be anything.
+pub fn alike(a: &Type, b: &Type, open: &[String]) -> bool {
+    match (a, b) {
+        (Type::Paren(a), b) => alike(&a.elem, b, open), (Type::Group(a), b) => alike(&a.elem, b, open), (a, Type::Paren(b)) => alike(a, &b.elem, open),
+        (Type::Path(p), _) if p.path.get_ident().map_or(false, |i| open.iter().any(|o| i == o.as_str())) => true,
+        (Type::Reference(a), Type::Reference(b)) => a.mutability.is_some() == b.mutability.is_some() && alike(&a.elem, &b.elem, open),
+        (Type::Slice(a), Type::Slice(b)) => alike(&a.elem, &b.elem, open), (Type::Array(a), Type::Array(b)) => alike(&a.elem, &b.elem, open),
+        (Type::Tuple(a), Type::Tuple(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| alike(a, b, open)),
+        (Type::Path(x), Type::Path(y)) => {
+            if x.qself.is_some() || y.qself.is_some() { return true; }
+            let (x, y) = (x.path.segments.last().unwrap(), y.path.segments.last().unwrap());
+            let args = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
+            // Rust leaves out what is the default, like the hasher of a map.
+            x.ident == "Self" || x.ident == y.ident && args(x).iter().zip(&args(y)).all(|(a, b)| alike(a, b, open))
+        }
+        (Type::Path(_), _) | (_, Type::Path(_)) | (Type::Reference(_), _) | (_, Type::Reference(_)) => false,
+        _ => true,
+    }
+}
 pub fn type_params(f: &FnE) -> Vec<String> {
     let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();
     let mut l: Vec<String> = of(&f.sig.generics).into_iter().chain(f.imp.iter().flat_map(|i| of(&i.2))).collect();
@@ -1085,11 +1104,23 @@ impl Prog {
     }
     /// The method of this trait, unless the type has one of its own, without any trait.
     /// Exactly the one of this trait: `<T as Named>::name`, even if `T` has a `name` itself.
-    pub fn method_by(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> {
+    pub fn method_by(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> { let t = PathSegment::from(Ident::new_raw(trait_, proc_macro2::Span::call_site())); self.method_for(ty, None, &t, name) }
+    /// The same with what rustc knows about it: the whole type, and `Add<f64>`, which a type
+    /// may have next to its `Add<Point>`.
+    pub fn method_for(&self, ty: &str, whole: Option<&Type>, trait_: &PathSegment, name: &str) -> Option<u32> {
         let base = format!("{ty}::{name}");
         let l: Vec<u32> = (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect();
-        let mut of = l.iter().filter(|i| self.fns[**i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| s.ident == trait_));
-        match (of.next(), of.next()) { (Some(i), None) => Some(*i), (Some(_), _) => None, (None, _) => self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()) }
+        let same = |a: &Ident, b: &Ident| a.to_string().trim_start_matches("r#") == b.to_string().trim_start_matches("r#");
+        let of: Vec<u32> = l.into_iter().filter(|i| self.fns[*i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| same(&s.ident, &trait_.ident))).collect();
+        if of.is_empty() { return self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()); }
+        let types = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
+        let fits = |i: &u32| {
+            let f = &self.fns[*i as usize]; let Some(imp) = &f.imp else { return false }; let open: Vec<String> = imp.2.type_params().map(|p| p.ident.to_string()).collect();
+            let eq = |a: &Type, b: &Type| alike(&self.unfold(&f.module, a), b, &open);
+            whole.map_or(true, |w| eq(&imp.0, w)) && { let (a, b) = (types(imp.1.as_ref().unwrap().segments.last().unwrap()), types(trait_)); a.is_empty() || b.is_empty() || a.iter().zip(&b).all(|(a, b)| matches!(a, Type::Path(p) if p.path.is_ident("Self")) || eq(a, b)) }
+        };
+        let mut l = of.iter().filter(|i| fits(i));
+        match (l.next(), l.next()) { (Some(i), None) => Some(*i), _ => None }
     }
     pub fn method_of(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> {
         let base = format!("{ty}::{name}");

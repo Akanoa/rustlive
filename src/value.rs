@@ -143,7 +143,7 @@ impl Vt {
     fn known(&self) -> bool { self.me.map_or(true, |m| m().tid(self.key) != u32::MAX) }
 }
 /// Memory that belongs to us, freed when nothing points into it any more.
-struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, drop: unsafe fn(*mut ()) }
+struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, born: u64, drop: unsafe fn(*mut ()) }
 impl Drop for Mem { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { (self.drop)(self.ptr.get()) } } } }
 /// A value in compiled code's memory. Reading a field gives another of these that
 /// points at the field, so nothing is copied and nothing needs to be cloneable.
@@ -267,7 +267,7 @@ impl Drop for Ext { fn drop(&mut self) { if let Some(m) = &self.mem { if m.part.
     if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared, std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
 impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
-    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), left: Cell::new(false), part: Cell::new(false), drop: vt.drop })), Weak::new(), false, owner) }
+    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
     pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
     pub fn owned(p: *mut (), vt: &'static Vt) -> V { Self::boxed(vt, p, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
@@ -343,6 +343,7 @@ impl Ext {
     /// place waits for a new value.
     pub fn move_out(&self) -> Option<V> {
         if self.ptr.get().is_null() || self.shared { return None; }
+        if self.outside() { crate::again::did(); }
         self.flush()?;
         if let Some(m) = &self.mem { m.left.set(true); }
         let p = self.ptr.get();
@@ -400,6 +401,7 @@ impl Ext {
     /// `*self = v`
     pub fn put(&self, v: V) -> bool {
         if self.shared || self.ptr.get().is_null() { return false; }
+        if self.outside() { crate::again::did(); }
         if !vacant_at(self.ptr.get() as usize, self.vt.size) { self.sync(); }
         let p = self.ptr.get();
         let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
@@ -408,6 +410,12 @@ impl Ext {
         self.refresh();
         if ok { drop(old); } else { std::mem::forget(old); }
         ok
+    }
+    /// Somebody else sees what is written there: it was not made by the function that runs.
+    pub fn outside(&self) -> bool {
+        if self.far.get() { return true; }
+        if let Some(m) = &self.mem { return m.born <= crate::again::since(); }
+        self.owner.as_ref().map_or(true, |o| o.is_empty() || o.iter().any(|v| match v { V::Ext(x) => std::ptr::eq(&**x, self) || x.outside(), _ => false }))
     }
     /// What it is a part of, or itself.
     fn top(&self) -> *const Ext { if self.root.ptr_eq(&Weak::new()) { self.me.as_ptr() } else { self.root.as_ptr() } }
@@ -440,7 +448,7 @@ impl Ext {
     fn ended(&self) -> Option<V> { self.flush()?; if self.ptr.get().is_null() || vacant_at(self.ptr.get() as usize, self.vt.size) { return None; } self.move_out() }
     /// Memory gets what the interpreter changed. `None` if that is not possible.
     pub fn flush(&self) -> Option<()> {
-        if self.shared || self.busy.get() { return Some(()); }
+        if self.shared || self.busy.get() || crate::again::forgetting() { return Some(()); }
         for x in self.parts.borrow().iter() { x.flush()?; }
         let Some(v) = self.seen.borrow().clone() else { return Some(()) };
         let Some((p, vt)) = self.level() else { return Some(()) };
@@ -448,6 +456,7 @@ impl Ext {
         self.busy.set(true);
         let r = self.within(|| unsafe { s(p as *mut (), &v) });
         self.busy.set(false);
+        if r != Some(false) && self.outside() { crate::again::did(); }
         if r? { self.refresh(); if aliased() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
     }

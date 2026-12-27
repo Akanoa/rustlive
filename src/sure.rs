@@ -117,6 +117,16 @@ fn plainly(t: impl ToTokens) -> (String, HashSet<String>) {
     } } }
     let (mut s, mut u) = (String::new(), HashSet::new()); go(t.to_token_stream(), &mut s, &mut u); (s, u)
 }
+/// A function of `std` for one of its own types, which nothing in the source can stand in for:
+/// `std::f64::<impl f64>::acos`, `<std::vec::Vec<u8> as std::clone::Clone>::clone`.
+pub fn of_std(path: &str) -> bool {
+    let std = |p: &str| ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s));
+    let Some(r) = path.strip_prefix('<') else { return std(path) };
+    let mut r = r; loop { if let Some(x) = r.strip_prefix('&') { r = x.trim_start(); if r.starts_with('\'') { r = r.split_once(' ').map_or(r, |x| x.1); } r = r.strip_prefix("mut ").unwrap_or(r); } else { break; } }
+    let mut d = 0; let mut prev = ' '; let Some(k) = r.char_indices().find(|(k, c)| { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, _ => {} } prev = *c; d == 0 && r[*k..].starts_with(" as ") }) else { return false };
+    let (t, tr) = (&r[..k.0], &r[k.0 + 4..]);
+    std(tr) && (std(t) || t.starts_with(['[', '(']) || matches!(t, "str" | "bool" | "char" | "f32" | "f64" | "i128" | "u128") || crate::value::T::parse(t).is_some())
+}
 pub fn start(t: impl ToTokens) -> At { t.to_token_stream().into_iter().next().map_or((0, 0), |t| { let s = t.span().start(); (s.line, s.column + 1) }) }
 pub fn finish(t: impl ToTokens) -> At { t.to_token_stream().into_iter().last().map_or((0, 0), |t| { let s = t.span().end(); (s.line, s.column + 1) }) }
 /// Where rustc sees the `[..]` of `a[..]`.
@@ -203,6 +213,11 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     // As it was built: every place is where it was.
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known::default();
+        if std::env::var("LIVE_LEFT").is_ok() {
+            let used: Vec<Rc<Site>> = new.nodes.iter().filter_map(|n| facts.at(n)).collect();
+            for (at, l) in &facts.calls { for s in l { if !used.iter().any(|u| Rc::ptr_eq(u, s)) { eprintln!("LEFT\t{}\t{}\t{}:{}\t{}\t{}\t{}", f.key, s.kind, at.0, at.1, s.path, s.params.join(" ; "), s.ret); } } }
+            for n in &new.nodes { if matches!(n.kind, 'm' | 'p') && facts.at(n).is_none() { eprintln!("BLANK\t{}\t{}\t{}:{}\t{}", f.key, n.kind, n.at.0, n.at.1, n.name); } }
+        }
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } }
         for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
@@ -229,6 +244,7 @@ pub fn fields(p: &Prog, f: &FnE, book: &Book) -> Vec<(String, String)> {
 /// How the wrapper of a field is called.
 pub fn field_name(of: &str, name: &str) -> String { format!("field {} {name}", bare(of)) }
 impl Facts {
+    pub fn sites(&self) -> impl Iterator<Item = &Rc<Site>> { self.calls.values().flatten() }
     /// The types of its variables. Without a name: what it gives.
     pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
     /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.

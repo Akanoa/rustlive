@@ -788,6 +788,15 @@ fn awaited(src: &[&str], line: usize, col: usize) -> bool {
     false
 }
 /// Where the first `::<T>` is, which `::<impl T>` is not.
+fn of_std_root(p: &syn::Path) -> bool { ["std", "core", "alloc"].iter().any(|s| p.segments[0].ident == s) }
+/// One that the language has by itself.
+fn plain_type(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "f32" | "f64" | "bool" | "char" | "str" | "i128" | "u128"))) }
+/// `<S as Trait>::name` in its three parts.
+fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
+    let e = close(p, 0).filter(|_| p.starts_with('<'))?; let i = &p[1..e - 1]; let mut d = 0; let mut prev = ' ';
+    for (k, c) in i.char_indices() { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, ' ' if d == 0 && i[k..].starts_with(" as ") => return Some((&i[..k], &i[k + 4..], p[e..].strip_prefix("::")?)), _ => {} } prev = c; }
+    None
+}
 fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ")) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
 impl Gen {
@@ -1068,12 +1077,31 @@ impl Gen {
         while let Some(i) = generics_at(&p) { let e = close(&p, i + 2)?; p.replace_range(i..e, ""); }
         ["", "lib::", "main::"].iter().map(|r| format!("{r}{p}")).find(|k| self.p.fnames.contains_key(k)).or_else(|| self.inner().get(&p).filter(|k| !k.is_empty()).cloned()).or_else(|| {
             // An `impl` in another module than its type.
-            if let Some((t, m)) = p.split_once("::<impl ").and_then(|x| x.1.rsplit_once(">::")) { let i = self.p.said(&syn::parse_str::<Type>(t).ok()?)?; return self.p.method(&self.p.types[i as usize].key, m).map(|f| self.p.fns[f as usize].key.clone()); }
-            let (t, r) = p.strip_prefix('<')?.split_once(" as ")?;
+            let at = path.find("::<impl ").and_then(|i| Some((&path[i + 8..close(path, i + 2)? - 1], path[close(path, i + 2)?..].strip_prefix("::")?)));
+            let (t, r, m) = match at {
+                Some((i, m)) => match i.split_once(" for ") { Some((r, t)) => (t, r, m), None => { let i = self.p.said(&syn::parse_str::<Type>(i).ok()?)?; return self.p.method(&self.p.types[i as usize].key, last_seg(m)).map(|f| self.p.fns[f as usize].key.clone()); } },
+                None => as_trait(path)?,
+            };
             let t = syn::parse_str::<Type>(t).ok()?;
-            let i = self.p.said(&t).filter(|i| self.p.types[*i as usize].src.is_some())?;
-            self.p.method_by(&self.p.types[i as usize].key, last_seg(r.rsplit_once(">::").map_or(r, |x| x.0).split('<').next().unwrap()), last_seg(r)).map(|f| self.p.fns[f as usize].key.clone())
+            let tr = syn::parse_str::<syn::Path>(r).ok()?.segments.into_iter().last()?;
+            let ty = match self.p.said(&t).filter(|i| self.p.types[*i as usize].src.is_some()) {
+                Some(i) => self.p.types[i as usize].key.clone(),
+                // `impl Named for str` is ours as well, even if the type is not.
+                None => match &t { Type::Path(q) if q.qself.is_none() && !["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), _ => return None },
+            };
+            self.p.method_for(&ty, Some(&t), &tr, last_seg(m)).map(|f| self.p.fns[f as usize].key.clone())
         })
+    }
+    /// A method that nothing here can lead to: that of a trait which is not one of `std`, for a type
+    /// that has none in the source (a macro made it, or it is in another crate), or one of a `T`
+    /// that does not come with a value to ask.
+    fn nowhere(&self, c: &Call) -> bool {
+        let Some((t, r, _)) = as_trait(&c.path) else { return false };
+        let open = self.generics(&c.file, (c.line, c.col));
+        let any = |t: &str| { let t = behind(t); t.starts_with(['<', '{']) || t.starts_with("impl ") || t.starts_with("dyn ") || t == "Self" || open.contains(t) };
+        let std = ["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s));
+        if !any(t) { return !std; }
+        !t.starts_with("dyn ") && !c.params.iter().any(|p| p.contains(behind(t)))
     }
     /// What the source has, by the names that rustc uses: what is inside of a function is
     /// `Op::adj::step` there, and `Op.adj::step` here. Types and variants have no function.
@@ -1998,6 +2026,7 @@ impl Gen {
             let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
             // `impl From<A> for B` may be in a macro, and then only rustc has it.
             let kind = if kind == '?' && matches!(last_seg(&c.path), "into") && c.path.contains(" as std::convert::Into<") { let t = c.ret.split('<').next().unwrap(); if self.types.contains(t) && !self.p.froms.contains_key(t) && self.p.tnames.get(t).map_or(true, |i| !self.p.froms.contains_key(&self.p.types[*i as usize].name)) { 'g' } else { kind } } else { kind };
+            let kind = if matches!(kind, '?' | 'i') && self.nowhere(c) { 'g' } else { kind };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {
