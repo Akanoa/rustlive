@@ -80,6 +80,12 @@ pub trait Of: Sized {
         let g = reg();
         let d = g.dyns.iter().filter(|d| d.0 == name).find_map(|d| whole((d.1)(v.clone())?)).or_else(|| g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)).find_map(|b| whole((b.2)(v.clone())?))); d
     }
+    /// It is borrowed if it lives elsewhere.
+    fn cow_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<std::borrow::Cow<'static, Self>> where Self: Clone + 'static {
+        if <std::borrow::Cow<'static, Self> as Of>::is_whole(&v) { return Of::whole(&v); }
+        if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <Self as Of>::ptr_to(&v) { e.keep(); return Some(std::borrow::Cow::Borrowed(unsafe { &*p })); } } }
+        from(v).map(std::borrow::Cow::Owned)
+    }
     /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
     fn box_from(name: &str, v: V) -> Option<Self> {
         if <Self as Of>::is_whole(&v) { return Of::whole(&v); }

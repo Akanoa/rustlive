@@ -562,6 +562,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Box" | "Rc" | "Arc", [o]) if dynamic(o) => format!("<{} as rt::Of>::box_from({:?}, {v})", fixed(t), box_key(t)),
         ("Cow", [x]) if matches!(ty_name(x).as_str(), "Path" | "OsStr") => format!("rt::Of::or_whole({v}, |v| <{} as rt::Of>::path_from(v).map(::std::borrow::Cow::Owned))", if ty_name(x) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" }),
         ("Cow", [Type::Slice(s)]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(::std::borrow::Cow::Owned))", from_v(&s.elem, "v")?),
+        ("Cow", [x]) if !matches!(x, Type::Slice(_) | Type::TraitObject(_)) && !matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr" | "CStr") => format!("rt::Of::cow_from({v}, |v| {})", from_v(x, "v")?),
         ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::cow(v))"),
         ("VecDeque", [x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
@@ -1979,7 +1980,9 @@ impl Gen {
         let one = |s: &str| s.replace(['\n', '\t'], " ");
         for (c, n) in self.calls.iter().zip(self.notes.borrow().iter()) {
             let theirs = || { let p = c.params.first().map_or("", |p| behind(p)); p.contains("::") && !p.starts_with(['{', '[', '(', '<']) && !p.starts_with("std::") && !p.starts_with("core::") && !p.starts_with("impl ") && !self.is_app(p) && !p.contains("rustlive") && !matches!(last_seg(&c.path), "deref" | "deref_mut" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "clone" | "to_owned" | "to_string" | "eq" | "ne" | "cmp" | "partial_cmp" | "fmt" | "next" | "into_iter" | "poll" | "into") && c.path.starts_with(p.split('<').next().unwrap().rsplit_once("::").map_or("", |x| x.0)) };
-            let kind = if n.kind == 'w' && !some(&n.id) { if n.soft && !theirs() { '?' } else { 'g' } } else { n.kind };
+            // Only compiled code knows what is behind a `dyn Trait` that was not made right here.
+            let hidden = || c.path.starts_with("<dyn ") && { let tr = c.path[5..].split([' ', '<', '>']).next().unwrap(); let f = |at: At| fns.get(&*self.file(&c.file)).and_then(|l| l.iter().filter(|f| f.0 <= at && at <= f.1).max_by_key(|f| f.0)).map(|f| f.2); let me = f((c.line, c.col)); !self.coerced.iter().any(|x| x.2 == c.file && x.1.contains(&format!("dyn {tr}")) && f(x.3) == me) };
+            let kind = if n.kind == 'w' && !some(&n.id) { if n.soft && !theirs() && !hidden() { '?' } else { 'g' } } else { n.kind };
             // One of ours for types that it was not compiled for: the interpreter has to do that itself.
             let kind = if n.kind == 'f' && n.local.as_ref().map_or(false, |l| !some(l)) { 'F' } else { kind };
             // What the language calls by itself, like `next` in a loop, may be ours as well.

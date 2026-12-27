@@ -50,6 +50,10 @@ impl In {
             match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; v.v.borrow_mut().push(x); return Ok(V::Unit); } _ => {} }
         }
         let mut a = self.args(an)?;
+        if let ("write_all", [b]) = (&**name, &a[..]) {
+            let t = match &r0 { V::D(d) if d.tid > ERROR => self.p.types[d.tid as usize].key.clone(), V::Ext(_) => self.type_name(&r0), _ => String::new() };
+            if self.p.tnames.contains_key(&t) && self.p.method(&t, "write_all").is_none() && self.p.method(&t, "write").is_some() { let b = self.d(b.clone()); let l: Option<Vec<u8>> = match &b { V::A(l) => l.v.borrow().iter().map(|x| if let V::Int(n, _) = self.d(x.clone()) { Some(n as u8) } else { None }).collect(), b => crate::rt::str_arg(b).map(|s| s.as_bytes().to_vec()) }; if let Some(l) = l { if let Some(r) = self.write_bytes(&t, me.clone(), &l) { return r; } } }
+        }
         if let (V::It(i), M::len) = (&r0, m) { return match Self::left(&i.borrow()) { Some(n) => Ok(us(n)), None => un("how many this iterator gives") }; }
         if let (V::It(i), "next_back" | "nth_back") = (&r0, &**name) { let skip = if let Some(V::Int(n, _)) = a.first().map(|x| self.d(x.clone())) { n } else { 0 }; let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut x = self.from_end(&mut c)?; for _ in 0..skip { if x.is_none() { break; } x = self.from_end(&mut c)?; } *i.borrow_mut() = c; return Ok(opt(x)); }
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }

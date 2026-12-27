@@ -524,3 +524,36 @@ pub mod depth {
         #[test] fn fails() { let r = std::panic::catch_unwind(|| each(&[usize::MAX / 2 + 1, 1].map(|x| if x > 5 { panic!("too much") } else { x }))); assert!(r.is_err()); assert!(each(&[1]) < usize::MAX); }
     }
 }
+pub mod grammar {
+    use std::{borrow::Cow, collections::HashMap, io::{self, Write}};
+    macro_rules! rules { ($($n:ident)*) => { #[allow(non_camel_case_types)] #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum Rule { $($n),* } } }
+    rules!(path up local name);
+    #[derive(Debug, Clone, PartialEq)] pub enum Seg { Named(String), Ruled(Rule) }
+    pub fn segs(s: &str) -> Vec<Seg> { s.split('/').map(|x| match x { "" => Seg::Ruled(Rule::path), "." => Seg::Ruled(Rule::local), ".." => Seg::Ruled(Rule::up), x => Seg::Named(x.into()) }).collect() }
+    pub fn level(l: &[Seg]) -> Option<(usize, String)> { l.first().and_then(|s| if s == &Seg::Ruled(Rule::local) { let mut n = 0; while l.get(n + 1)? == &Seg::Ruled(Rule::up) { n += 1; } if let Some(Seg::Named(x)) = l.get(n + 1) { Some((n, x.clone())) } else { None } } else { None }) }
+    pub fn is_up(r: Rule) -> bool { r == Rule::up || r as u8 == Rule::name as u8 }
+    pub trait Helper { fn call(&self, a: &str, o: &mut dyn Write) -> io::Result<()>; fn name(&self) -> String { "none".into() } }
+    struct Twice; impl Helper for Twice { fn call(&self, a: &str, o: &mut dyn Write) -> io::Result<()> { o.write_all(a.as_bytes())?; o.write_all(a.as_bytes()) } }
+    pub struct Reg { h: HashMap<String, Box<dyn Helper>>, t: HashMap<String, Page>, dev: bool }
+    #[derive(Debug, Clone, PartialEq)] pub struct Page { pub text: String }
+    impl Reg {
+        pub fn new() -> Reg { let mut h: HashMap<String, Box<dyn Helper>> = HashMap::new(); h.insert("twice".into(), Box::new(Twice)); Reg { h, t: HashMap::from([("a".to_string(), Page { text: "aa".into() })]), dev: false } }
+        pub fn find(&self, n: &str) -> Option<&dyn Helper> { self.h.get(n).map(|b| b.as_ref()) }
+        pub fn run(&self, n: &str, a: &str, o: &mut dyn Write) -> io::Result<()> { let h = self.find(n).ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no helper"))?; h.call(a, o) }
+        pub fn page(&self, n: &str) -> Option<Cow<'_, Page>> { if self.dev { Some(Cow::Owned(Page { text: n.to_uppercase() })) } else { self.t.get(n).map(Cow::Borrowed) } }
+    }
+    pub struct Sink { buf: Vec<u8> }
+    impl Write for Sink { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.buf.extend_from_slice(&b[..b.len().min(2)]); Ok(b.len().min(2)) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
+    pub fn send(s: &str) -> io::Result<String> { let mut o = Sink { buf: vec![] }; o.write_all(s.as_bytes())?; o.write_all(b"!")?; Ok(String::from_utf8(o.buf).unwrap()) }
+    pub enum Text<'a> { B(&'a str), O(String) }
+    impl std::ops::Deref for Text<'_> { type Target = str; fn deref(&self) -> &str { match self { Text::B(s) => s, Text::O(s) => s } } }
+    pub struct Space<'a> { uri: Text<'a> }
+    impl Space<'_> { pub fn uri(&self) -> &str { self.uri.as_ref() } }
+    #[cfg(test)] mod tests { use super::*;
+        #[test] fn levels() { assert_eq!(level(&segs("./../../a")), Some((2, "a".into()))); assert_eq!(level(&segs("a")), None); assert!(is_up(Rule::up) && is_up(Rule::name) && !is_up(Rule::path)); }
+        #[test] fn helpers() { let r = Reg::new(); let mut o = vec![]; r.run("twice", "ab", &mut o).unwrap(); assert_eq!(o, b"abab"); assert!(r.run("x", "", &mut o).is_err()); }
+        #[test] fn pages() { let mut r = Reg::new(); let p = r.page("a").unwrap(); assert!(matches!(p, Cow::Borrowed(_))); assert_eq!(p.text, "aa"); assert!(r.page("b").is_none()); r.dev = true; assert!(matches!(r.page("b").unwrap(), Cow::Owned(p) if p.text == "B")); }
+        #[test] fn sends() { assert_eq!(send("abcde").unwrap(), "abcde!"); }
+        #[test] fn uris() { assert_eq!(Space { uri: Text::B("a") }.uri(), "a"); assert_eq!(Space { uri: Text::O("b".into()) }.uri(), "b"); }
+    }
+}

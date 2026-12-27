@@ -750,7 +750,7 @@ impl<'p> Lw<'p> {
             if matches!((t.as_str(), last.as_str()), ("Cow", "Borrowed" | "Owned") | ("Box", "new")) { return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: N::Local(0), nslots: 1, shared: false, ncap: 0 }), vec![]); }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
             if self.func_id(&s).is_none() {
-                if last.starts_with(|c: char| c.is_uppercase()) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
+                if last.starts_with(|c: char| c.is_uppercase()) || self.p.provided.contains(&format!("={}::{last}", s[s.len() - 2])) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
                 let n = takes(&t, &last);
                 return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: self.static_call(&t, &last, (0..n).map(N::Local).collect(), None), nslots: n as usize, shared: false, ncap: 0 }), vec![]); }
         }
@@ -847,6 +847,7 @@ impl<'p> Lw<'p> {
         if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))); } }
         // A function in an `Rc<dyn Fn()>` is that function.
         if let ("Rc" | "Arc" | "Box", "new", [N::Closure(..) | N::Const(V::Clo(_) | V::FnP(_) | V::Ctor(..))]) = (t, f, a.as_slice()) { return a.remove(0); }
+        if let ("Cow", "Borrowed" | "Owned", 1) = (t, f, a.len()) { return a.remove(0); }
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
@@ -909,7 +910,7 @@ impl<'p> Lw<'p> {
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
         // `cow.as_ref()` as a `&str`: a text is a text.
-        if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return r; }
+        if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return match self.derefs(crate::sure::start(m), crate::sure::finish(m)) { Some(f) => N::Call(f, vec![r]), None => r }; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
         if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Cell::new((u32::MAX, 0))); } }
         if name == "fmt" && a.len() == 1 {

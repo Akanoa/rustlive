@@ -160,6 +160,7 @@ fn read(b: &Block) -> Code {
     impl<'a> visit::Visit<'a> for R {
         fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) {
             let s = m.method.span().start(); self.node('m', m.method.to_string(), (s.line, s.column + 1), (0, 0), Expr::MethodCall(m.clone()));
+            if matches!(m.method.to_string().as_str(), "as_ref" | "borrow") { self.node('d', "deref".into(), start(m), finish(m), Expr::MethodCall(m.clone())); }
             for a in &m.args { if let Expr::Closure(c) = a { for (i, p) in c.inputs.iter().enumerate() { let (r, u) = plainly(&m.receiver); self.pat(p, From_::Closure((*m.receiver).clone(), m.method.to_string(), i), (format!("{r}.{} {i}", m.method), u)); } } }
             visit::visit_expr_method_call(self, m);
         }

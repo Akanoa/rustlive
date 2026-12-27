@@ -599,7 +599,7 @@ pub fn init(me: &'static Me, s: Setup) {
         }
     }); }
 }
-fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.4).then(|| format!("&mut {}", f.0))))).collect() }
+fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).chain(g.consts.keys().map(|k| format!("={k}"))).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.4).then(|| format!("&mut {}", f.0))))).collect() }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());

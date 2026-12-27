@@ -950,10 +950,14 @@ impl In {
         let me = self.strip(d.clone());
         let t = match &me { V::D(d) if d.tid > ERROR => self.p.types[d.tid as usize].key.clone(), V::Ext(x) if crate::eval::pen(&me).is_none() => { let t = self.type_name(&me); if !self.p.tnames.contains_key(&t) || matches!(x.open(), Some(V::S(_) | V::A(_))) { return None; } t } _ => return None };
         if let Some(f) = self.p.method(&t, "write_str") { return Some(self.call(f, vec![me, V::Str(s.into())])); }
+        self.write_bytes(&t, me, s.as_bytes())
+    }
+    /// The `write_all` of `std`, for a type that only has a `write`.
+    pub fn write_bytes(&mut self, t: &str, me: V, s: &[u8]) -> Option<R> {
         let bytes = |s: &[u8]| arr(s.iter().map(|b| V::Int(*b as i64, T::U8)).collect());
-        if let Some(f) = self.p.method(&t, "write_all") { return Some(self.call(f, vec![me, bytes(s.as_bytes())])); }
-        let f = self.p.method(&t, "write")?;
-        let mut rest = s.as_bytes();
+        if let Some(f) = self.p.method(t, "write_all") { return Some(self.call(f, vec![me, bytes(s)])); }
+        let f = self.p.method(t, "write")?;
+        let mut rest = s;
         while !rest.is_empty() {
             let r = match self.call(f, vec![me.clone(), bytes(rest)]) { Ok(r) => self.d(r), Err(e) => return Some(Err(e)) };
             let V::D(r) = &r else { return Some(un("what `write` gave")) };
