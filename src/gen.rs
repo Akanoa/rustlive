@@ -1169,13 +1169,13 @@ impl Gen {
             // Somebody has to see afterwards what changed in a `&mut`, so that is never for good.
             let changes = matches!(p, Type::Reference(r) if r.mutability.is_some());
             let (s, x) = arg(p, i, "a.next()?", if (leak || keep) && !changes { For::Ever } else if tie { For::Result } else { For::Call })?; pre += &s; e.push(x); fit.push(fits(p, &format!("&a[{i}]"), false)?); }
-        // `&mut self` builders return themselves.
+        // `&mut self` builders return themselves. Others of that type do not: `value["key"]`.
         let chain = matches!((&ret, params.first()), (Type::Reference(r), Some(Type::Reference(q))) if r.mutability.is_some() && q.mutability.is_some() && txt(&r.elem) == txt(&q.elem));
         let run = with_formatter(params.iter(), call(&e));
         let run = match &longer { Some(t) => format!("unsafe {{ rt::longer::<_, {}>({run}) }}", txt(t)), None => run };
         let tie = tie && !chain && it.is_none();
         if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
-        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {pre}"); format!("{{ let _ = {run}; me }}") } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else if nameless { format!("::rustlive::any::gone_over({run})") } else { tied(&ret, &run, tie) };
+        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); let own = rt::owners(a.as_slice()); {pre}"); format!("{{ let r = {run}; if rt::is_there(&me, r as *const _ as *const ()) {{ me }} else {{ let _l = lend_to(own); {} }} }}", to_v(&ret, "r")) } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else if nameless { format!("::rustlive::any::gone_over({run})") } else { tied(&ret, &run, tie) };
         let body = if wait { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
         // One of our own, which is generic as well: this is it, for this `T`.
         if let Some(k) = id.strip_prefix("fn ") { return Some(Line { id: format!("gen {k} {callee}"), code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: \"\", full: \"\", n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), test_of(&fit.join(" && ")), native(&body)), alt: None }); }

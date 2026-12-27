@@ -213,6 +213,8 @@ pub fn note_miss(v: &V, x: &str) {
 fn note_was(s: &str) { MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { *m = format!(": {s}"); } }) }
 pub fn missed() -> String { MISS.with(|m| std::mem::take(&mut *m.borrow_mut())) }
 /// Moved into compiled code. Rust makes sure that nobody looks at that place again.
+/// That is where this value is.
+pub fn is_there(v: &V, p: *const ()) -> bool { matches!(v, V::Ext(x) if x.addr() == p) }
 pub(crate) fn gone(v: &V) -> bool { matches!(v, V::Ext(x) if x.addr().is_null()) }
 pub fn is<X>(v: &V) -> bool { <X as Of>::is_whole(v) }
 /// Compiled code has taken nothing out of it.
