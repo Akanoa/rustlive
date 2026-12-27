@@ -380,6 +380,8 @@ fn dyn_fn(t: &Type) -> Option<(String, Vec<Type>, Type, bool)> {
     let (d, bare) = match t { Type::Paren(p) => return dyn_fn(&p.elem), Type::TraitObject(d) => (d.clone(), true), _ if ty_name(t) == "Box" => (match args(t).into_iter().next()? { Type::TraitObject(d) => d, Type::Paren(p) => match *p.elem { Type::TraitObject(d) => d, _ => return None }, _ => return None }, false), _ => return None };
     d.bounds.iter().find_map(|b| { let syn::TypeParamBound::Trait(b) = b else { return None }; let s = b.path.segments.last()?; let n = s.ident.to_string(); let syn::PathArguments::Parenthesized(p) = &s.arguments else { return None }; if !matches!(n.as_str(), "Fn" | "FnMut" | "FnOnce") { return None; } Some((n, p.inputs.iter().cloned().collect(), if let ReturnType::Type(_, t) = &p.output { (**t).clone() } else { syn::parse_quote!(()) }, bare)) })
 }
+/// `&mut Box<T>` is a `&mut T`: a number in a box can be changed as well.
+fn unboxed(t: &Type, e: String) -> (Type, String) { let (mut t, mut e) = (t.clone(), e); while boxed(&t) { t = args(&t)[0].clone(); e = format!("(&mut **{e})"); } (t, e) }
 fn boxed(t: &Type) -> bool { ty_name(t) == "Box" && !args(t).first().map_or(true, |a| matches!(a, Type::TraitObject(_) | Type::Slice(_)) || txt(a) == "str") }
 
 // Names that other crates have for a `Result`, a list or the like: `nom::IResult`.
@@ -415,7 +417,8 @@ fn to_v(t: &Type, e: &str) -> String {
     match t {
         Type::Paren(p) => return to_v(&p.elem, e), Type::Group(p) => return to_v(&p.elem, e),
         Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_none() => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return list_v(&format!("{e}.iter()"), &see(&s.elem, "x", "true")); }
-        Type::Reference(r) if r.mutability.is_some() && !shape(&r.elem) && !boxed(&r.elem) => return format!("::rustlive::lent!({e}, false)"),
+        Type::Reference(r) if r.mutability.is_some() && boxed(&r.elem) => { let (t, e) = unboxed(&r.elem, format!("(&mut *{e})")); return to_v(&syn::parse_quote!(&'static mut #t), &e); }
+        Type::Reference(r) if r.mutability.is_some() && !shape(&r.elem) => return format!("::rustlive::lent!({e}, false)"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") => return ref_v(&r.elem, e),
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) => return format!("::rustlive::own!({e})"),
         Type::Reference(r) => return format!("{{ let x = {e}; {} }}", see(&r.elem, "(&*x)", if r.mutability.is_some() { "false" } else { "true" })),
@@ -732,6 +735,8 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
     // `Option::as_ref` is not that of the trait: there is only one.
     let one = matches!(name, "as_ref" | "as_mut") && ["std::option::Option::", "std::result::Result::"].iter().any(|s| c.path.starts_with(s));
     if matches!(name, "into" | "try_into" | "as_ref" | "as_mut" | "borrow" | "parse") && !one { return false; }
+    // `iter().sum::<Duration>()`
+    if matches!(name, "sum" | "product") && c.path.contains("Iterator>::") { let t = c.ret.as_str(); let t = t.strip_prefix("std::option::Option<").or(t.strip_prefix("std::result::Result<")).map_or(t, |t| t.split([',', '>']).next().unwrap()); if crate::value::T::parse(t).is_none() && !matches!(t, "f32" | "f64") { return false; } }
     if matches!(name, "from" | "try_from") { let none = HashSet::new(); let (t, f) = last_two_segs(&c.path); return crate::lower::has_static(&t, &f) && self::plain(&c.ret, &none) && c.params.iter().all(|p| self::plain(p, &none)); }
     // An iterator that sits somewhere: the interpreter only has those that it made itself.
     if method && c.params.first().map_or(false, |p| p.starts_with('&') && (c.path.contains("Iterator>::") && !c.path.contains("IntoIterator>") || (M::of(name) != M::Other || name == "as_str") && name != "clone" && ["std::str::", "std::iter::", "std::vec::IntoIter", "std::slice::Iter"].iter().any(|s| behind(p).starts_with(s)))) { return false; }
@@ -1797,9 +1802,10 @@ impl Gen {
                     if matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr") { if mu { return None; } a.push(ref_v(e, &n)); continue; }
                     if let (Type::Slice(s), true) = (e, mu) { a.push(format!("::rustlive::any::Shape::to_v(unsafe {{ rt::Of::recast::<&'static mut [{}]>(&mut *{n}) }})", fixed(&s.elem))); continue; }
                     if let Type::Slice(s) = e { a.push(format!("arr(unsafe {{ rt::Of::recast::<{}>({n}) }}.iter().map(|x| {}).collect())", forever(&t), see(&s.elem, "x", "true"))); continue; }
+                    let (e, n) = if mu && boxed(e) { unboxed(e, format!("(&mut *{n})")) } else { (e.clone(), n) }; let e = &e;
                     // The value outlives this call; only the name of its lifetime is hidden.
                     let p = format!("unsafe {{ &*rt::erase::<_, {}>({} as *const _) }}", fixed(e), if mu { format!("(&mut *{n})") } else { n.clone() });
-                    if mu && !shape(e) && !boxed(e) && !matches!(e, Type::Reference(_)) { format!("::rustlive::lent!({p}, false)") } else { see(e, &format!("({p})"), if mu { "false" } else { "true" }) }
+                    if mu && !shape(e) && !boxed(e) && (!matches!(e, Type::Reference(_)) || matches!(e, Type::Reference(r) if txt(&r.elem) == "str")) { format!("::rustlive::lent!({p}, false)") } else { see(e, &format!("({p})"), if mu { "false" } else { "true" }) }
                 }
                 t if self.borrows(f, t) => to_v(t, &format!("unsafe {{ rt::Of::recast::<{}>({n}) }}", forever(t))),
                 t => to_v(t, &n),

@@ -71,6 +71,7 @@ impl<X> Known for X {
         prim: match <X as IsPlain>::F { Some(p) if !p.text => Some(unsafe { opener(p.by) }), _ => None },
         open: match (<X as IsPlain>::F, <X as IsMine>::F) { (Some(p), _) if p.text => Some(text_open), (_, Some(m)) => Some(unsafe { opener(m.view) }), _ => None },
         store: match (<X as IsPlain>::F, <X as IsMine>::F) { (Some(p), _) if p.text => Some(text_store), (_, Some(m)) => Some(unsafe { storer(m.store) }), _ => None },
+        make: Some(crate::any::make::<X>),
         assign: Some((<X as Of>::replace_field, <X as Known>::HOW)),
         ..<X as Known>::BLANK
     };

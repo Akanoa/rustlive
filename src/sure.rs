@@ -81,6 +81,38 @@ pub fn flat(s: &str) -> String {
 }
 /// A type that comes out, together with what goes in: which wrapper rustc meant.
 pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let out = out.unwrap_or(parse_quote!(_)); parse_quote!(extern #l fn() -> #out) }
+/// Can a wrapper that takes these be the one that rustc means? It says so by the types, unless
+/// one of them has a name that only the function around it knows, or none at all.
+pub fn could(want: &str, have: &str) -> bool {
+    thread_local!(static KNOWN: std::cell::RefCell<HashMap<(String, String), bool>> = std::cell::RefCell::default());
+    if want == have { return true; }
+    let k = (want.to_string(), have.to_string());
+    if let Some(b) = KNOWN.with(|l| l.borrow().get(&k).copied()) { return b; }
+    fn open(t: &Type) -> bool { match t { Type::Infer(_) | Type::ImplTrait(_) | Type::TraitObject(_) | Type::Verbatim(_) | Type::BareFn(_) => true, Type::Path(p) => p.qself.is_some() || p.path.segments.len() == 1 && { let i = p.path.segments[0].ident.to_string(); i.ends_with("__") || i == "Dyn" || i == "Self" || i.starts_with("Impl") || i.len() < 3 && i.starts_with(|c: char| c.is_uppercase()) || i.chars().all(|c| c.is_uppercase() || c == '_') }, _ => false } }
+    fn same(a: &Type, b: &Type) -> bool {
+        if open(a) || open(b) { return true; }
+        match (a, b) {
+            (Type::Paren(a), b) => same(&a.elem, b), (a, Type::Paren(b)) => same(a, &b.elem),
+            (Type::Reference(a), Type::Reference(b)) => a.mutability.is_some() == b.mutability.is_some() && same(&a.elem, &b.elem),
+            (Type::Slice(a), Type::Slice(b)) => same(&a.elem, &b.elem), (Type::Array(a), Type::Array(b)) => same(&a.elem, &b.elem),
+            (Type::Tuple(a), Type::Tuple(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| same(a, b)),
+            (Type::Path(a), Type::Path(b)) => {
+                let (a, b) = (a.path.segments.last().unwrap(), b.path.segments.last().unwrap());
+                let args = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
+                a.ident == b.ident && args(a).iter().zip(&args(b)).all(|(a, b)| same(a, b))
+            }
+            (Type::Ptr(_), Type::Ptr(_)) => true,
+            _ => false,
+        }
+    }
+    let read = |s: &str| parse_str::<TypeTuple>(&format!("({s},)")).ok();
+    // Written without its spaces, `&mut X` would not be one.
+    let read = |s: &str| read(&s.replace("&mut", "&mut ").replace("dyn", "dyn "));
+    let r = match (read(want), read(have)) { (Some(a), Some(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| same(a, b)), _ => true };
+    KNOWN.with(|l| l.borrow_mut().insert(k, r)); r
+}
+/// The types that a wrapper takes, as `flat` writes them.
+pub fn flat_args(s: &'static str) -> Rc<str> { thread_local!(static KNOWN: std::cell::RefCell<HashMap<(usize, usize), Rc<str>>> = std::cell::RefCell::default()); KNOWN.with(|l| l.borrow_mut().entry((s.as_ptr() as usize, s.len())).or_insert_with(|| flat(s).into()).clone()) }
 /// Both parts of it again. `None` for the type if nobody knows.
 pub fn parts(h: Option<&Type>) -> (Option<String>, Option<&Type>) { match h { Some(Type::BareFn(f)) if f.inputs.is_empty() => match (&f.abi, &f.output) { (Some(Abi { name: Some(n), .. }), ReturnType::Type(_, t)) => (Some(n.value()), if let Type::Infer(_) = **t { None } else { Some(t) }), _ => (None, h) }, _ => (None, h) } }
 pub fn out_of(h: Option<&Type>) -> Option<&Type> { match h { Some(Type::BareFn(f)) if f.inputs.is_empty() && f.abi.as_ref().map_or(false, |a| a.name.is_some()) => match &f.output { ReturnType::Type(_, t) if !matches!(**t, Type::Infer(_)) => Some(t), _ => None }, _ => h } }
@@ -148,13 +180,13 @@ pub fn inside(m: &Macro) -> Vec<Expr> {
     m.parse_body::<L>().map_or(vec![], |l| l.0)
 }
 /// A variable of the function: where it comes from.
-struct Decl { name: String, at: At, /** What it is made from. */ text: String, uses: HashSet<String>, from: From_ }
+struct Decl { name: String, at: At, /** Where it ends, if that is not the end of the block. */ to: At, /** What it is made from. */ text: String, uses: HashSet<String>, from: From_ }
 #[derive(Clone)]
 enum From_ { /** `let x = ..` */ Init(Expr), /** `let x: T` */ Type(Type), /** What a method hands to a closure: the receiver, the method, and which parameter. */ Closure(Expr, String, usize), /** One of what is gone over. */ Each(Expr), /** A part of this value. */ Part(Expr, Pat), /** A part of what this is. */ Of(Box<From_>, Pat) }
 #[derive(Default)]
 struct Code { nodes: Vec<Node>, decls: Vec<Decl> }
 fn read(b: &Block) -> Code {
-    struct R(Code);
+    struct R(Code, At);
     impl R {
         fn node(&mut self, kind: char, name: String, at: At, end: At, e: Expr) { let (text, uses) = plainly(&e); self.0.nodes.push(Node { kind, name, at, end, text, uses, expr: Some(e) }); }
         fn pat(&mut self, p: &Pat, from: From_, (b, u): (String, HashSet<String>)) {
@@ -163,7 +195,7 @@ fn read(b: &Block) -> Code {
             let mut n = N(vec![]); visit::Visit::visit_pat(&mut n, p);
             // Its own name is not something it is made from.
             for (x, _) in &n.0 { if !plainly_has(&b, x) { uses.remove(x); } }
-            for (name, at) in n.0 { let from = match (&from, p) { (_, Pat::Type(t)) => From_::Type((*t.ty).clone()), (f @ (From_::Init(_) | From_::Closure(..) | From_::Each(_)), Pat::Ident(_)) => f.clone(), (From_::Init(e), _) => From_::Part(e.clone(), p.clone()), (f, _) => From_::Of(Box::new((*f).clone()), p.clone()) }; self.0.decls.push(Decl { name, at, text: format!("{a}={b}"), uses: uses.clone(), from }); }
+            for (name, at) in n.0 { let from = match (&from, p) { (_, Pat::Type(t)) => From_::Type((*t.ty).clone()), (f @ (From_::Init(_) | From_::Closure(..) | From_::Each(_)), Pat::Ident(_)) => f.clone(), (From_::Init(e), _) => From_::Part(e.clone(), p.clone()), (f, _) => From_::Of(Box::new((*f).clone()), p.clone()) }; self.0.decls.push(Decl { name, at, to: self.1, text: format!("{a}={b}"), uses: uses.clone(), from }); }
         }
     }
     fn plainly_has(s: &str, w: &str) -> bool { s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w) }
@@ -171,12 +203,12 @@ fn read(b: &Block) -> Code {
         fn visit_expr_method_call(&mut self, m: &'a ExprMethodCall) {
             let s = m.method.span().start(); self.node('m', m.method.to_string(), (s.line, s.column + 1), (0, 0), Expr::MethodCall(m.clone()));
             if matches!(m.method.to_string().as_str(), "as_ref" | "borrow") { self.node('d', "deref".into(), start(m), finish(m), Expr::MethodCall(m.clone())); }
-            for a in &m.args { if let Expr::Closure(c) = a { for (i, p) in c.inputs.iter().enumerate() { let (r, u) = plainly(&m.receiver); self.pat(p, From_::Closure((*m.receiver).clone(), m.method.to_string(), i), (format!("{r}.{} {i}", m.method), u)); } } }
+            for a in &m.args { if let Expr::Closure(c) = a { let was = std::mem::replace(&mut self.1, finish(c)); for (i, p) in c.inputs.iter().enumerate() { let (r, u) = plainly(&m.receiver); self.pat(p, From_::Closure((*m.receiver).clone(), m.method.to_string(), i), (format!("{r}.{} {i}", m.method), u)); } self.1 = was; } }
             visit::visit_expr_method_call(self, m);
         }
         fn visit_expr_call(&mut self, c: &'a ExprCall) {
             if let Expr::Path(p) = &*c.func { self.node('p', p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"), start(p), (0, 0), Expr::Call(c.clone())); }
-            for a in &c.args { if let Expr::Closure(k) = a { for (i, p) in k.inputs.iter().enumerate() { self.pat(p, From_::Closure((*c.func).clone(), String::new(), i), plainly(&c.func)); } } }
+            for a in &c.args { if let Expr::Closure(k) = a { let was = std::mem::replace(&mut self.1, finish(k)); for (i, p) in k.inputs.iter().enumerate() { self.pat(p, From_::Closure((*c.func).clone(), String::new(), i), plainly(&c.func)); } self.1 = was; } }
             visit::visit_expr_call(self, c);
         }
         fn visit_expr_binary(&mut self, b: &'a ExprBinary) { if let Some(o) = sign(&b.op) { self.node('o', o.into(), start(b), finish(b), Expr::Binary(b.clone())); } visit::visit_expr_binary(self, b); }
@@ -188,17 +220,17 @@ fn read(b: &Block) -> Code {
         fn visit_expr_field(&mut self, f: &'a ExprField) { self.node('.', f.member.to_token_stream().to_string(), start(f), finish(f), Expr::Field(f.clone())); visit::visit_expr_field(self, f); }
         fn visit_expr_try(&mut self, t: &'a ExprTry) { let s = t.question_token.spans[0].start(); self.node('?', "?".into(), (s.line, s.column + 1), (s.line, s.column + 2), Expr::Try(t.clone())); visit::visit_expr_try(self, t); }
         fn visit_expr_await(&mut self, t: &'a ExprAwait) { self.node('a', "await".into(), start(t), finish(t), Expr::Await(t.clone())); visit::visit_expr_await(self, t); }
-        fn visit_expr_for_loop(&mut self, l: &'a ExprForLoop) { self.node('e', "for".into(), start(&l.expr), finish(&l.expr), (*l.expr).clone()); self.pat(&l.pat, From_::Each((*l.expr).clone()), plainly(&l.expr)); visit::visit_expr_for_loop(self, l); }
+        fn visit_expr_for_loop(&mut self, l: &'a ExprForLoop) { self.node('e', "for".into(), start(&l.expr), finish(&l.expr), (*l.expr).clone()); let was = std::mem::replace(&mut self.1, finish(&l.body)); self.pat(&l.pat, From_::Each((*l.expr).clone()), plainly(&l.expr)); self.1 = was; visit::visit_expr_for_loop(self, l); }
         fn visit_local(&mut self, l: &'a Local) { if let Some(i) = &l.init { self.pat(&l.pat, From_::Init((*i.expr).clone()), plainly(&i.expr)); } else if let Pat::Type(t) = &l.pat { self.pat(&l.pat, From_::Type((*t.ty).clone()), plainly(&t.ty)); } visit::visit_local(self, l); }
         fn visit_expr_let(&mut self, l: &'a ExprLet) { self.pat(&l.pat, From_::Part((*l.expr).clone(), (*l.pat).clone()), plainly(&l.expr)); visit::visit_expr_let(self, l); }
-        fn visit_expr_match(&mut self, m: &'a ExprMatch) { for a in &m.arms { self.pat(&a.pat, From_::Part((*m.expr).clone(), a.pat.clone()), plainly(&m.expr)); } visit::visit_expr_match(self, m); }
+        fn visit_expr_match(&mut self, m: &'a ExprMatch) { for a in &m.arms { let was = std::mem::replace(&mut self.1, finish(&a.body)); self.pat(&a.pat, From_::Part((*m.expr).clone(), a.pat.clone()), plainly(&m.expr)); self.1 = was; } visit::visit_expr_match(self, m); }
         fn visit_macro(&mut self, m: &'a Macro) {
             if let (Some(n), [e]) = (m.path.segments.last().map(|s| s.ident.to_string()).filter(|n| matches!(n.as_str(), "anyhow" | "bail")), &inside(m)[..]) { if !matches!(e, Expr::Lit(_)) { let s = m.path.segments[0].ident.span().start(); self.node('!', n, (s.line, s.column + 1), (0, 0), e.clone()); } }
             for e in &inside(m) { visit::Visit::visit_expr(self, e); } }
         // A function in here has facts of its own.
         fn visit_item(&mut self, _: &'a Item) {}
     }
-    let mut r = R(Code::default()); visit::Visit::visit_block(&mut r, b); r.0
+    let mut r = R(Code::default(), (usize::MAX, 0)); visit::Visit::visit_block(&mut r, b); r.0
 }
 
 // ---- after an edit ----
@@ -227,7 +259,12 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     let mut c = Cx { p, f, same: false, book: &book, facts: &facts, was, now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default() };
     c.run()
 }
-fn is_mut(t: &Type) -> bool { matches!(t, Type::Reference(r) if r.mutability.is_some() && (is_num(&r.elem) || matches!(ty_name(&r.elem).as_str(), "bool" | "char"))) }
+fn is_mut(t: &Type) -> bool {
+    let Type::Reference(r) = t else { return false }; if r.mutability.is_none() { return false; }
+    // A `Box` is what is in it.
+    let mut t = &*r.elem; while ty_name(t) == "Box" { let Some(i) = generic(t, 0) else { break }; t = i; }
+    is_num(t) || matches!(t, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))) || matches!(ty_name(t).as_str(), "bool" | "char")
+}
 fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || i == "f64" || i == "f32")) }
 /// The fields of types that are not ours.
 fn theirs(p: &Prog, f: &FnE, book: &Book, facts: &Facts, now: Code, k: &mut Known) {
@@ -323,18 +360,21 @@ impl Cx<'_> {
     }
     fn fields(&self, k: &mut Known) {
         for n in self.now.nodes.iter().filter(|n| n.kind == '.') {
-            let Some(Expr::Field(ExprField { base, member: Member::Named(m), .. })) = &n.expr else { continue };
+            let Some(Expr::Field(ExprField { base, member, .. })) = &n.expr else { continue };
+            let m = match member { Member::Named(m) => m.to_string(), Member::Unnamed(i) => i.index.to_string() };
             let Some(t) = self.type_of(base) else { continue }; let t = behind(&t);
-            if !self.foreign(t) { continue; }
-            k.calls.insert((n.at, n.end), Rc::new(Site { kind: 'x', path: m.to_string(), params: vec![], ret: t.to_token_stream().to_string(), end: n.end }));
+            // With something of ours in it, like a `Reverse<Point>`, nobody has a wrapper for that.
+            let kind = match self.foreign(t) { Some(true) => 'x', Some(false) => 'g', None => continue };
+            k.calls.insert((n.at, n.end), Rc::new(Site { kind, path: m, params: vec![], ret: t.to_token_stream().to_string(), end: n.end }));
         }
     }
     /// A type of somebody else, with nothing of ours in it that it could lead to.
-    fn foreign(&self, t: &Type) -> bool {
+    fn foreign(&self, t: &Type) -> Option<bool> {
         struct S<'a, 'b>(&'a Cx<'b>, bool); impl<'a> visit::Visit<'a> for S<'_, '_> { fn visit_type(&mut self, t: &'a Type) { if matches!(t, Type::Path(_)) && self.0.p.said(t).is_some() || matches!(t, Type::Infer(_) | Type::ImplTrait(_) | Type::TraitObject(_)) { self.1 = true; } visit::visit_type(self, t); } }
-        let Type::Path(p) = t else { return false };
-        if p.qself.is_some() || p.path.segments.len() < 2 || matches!(p.path.segments.last().unwrap().ident.to_string().as_str(), "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo") || crate::prog::type_params(self.f).iter().any(|g| p.path.segments[0].ident == g.as_str()) { return false; }
-        let mut s = S(self, false); visit::Visit::visit_type(&mut s, t); !s.1
+        let Type::Path(p) = t else { return None };
+        if self.p.said(t).is_some() { return None; }
+        if p.qself.is_some() || p.path.segments.len() < 2 || matches!(p.path.segments.last().unwrap().ident.to_string().as_str(), "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo") || crate::prog::type_params(self.f).iter().any(|g| p.path.segments[0].ident == g.as_str()) { return None; }
+        let mut s = S(self, false); visit::Visit::visit_type(&mut s, t); Some(!s.1)
     }
     fn site_of(&self, n: &Node) -> Option<&Rc<Site>> { self.found.get(&(n.at, n.kind, n.name.clone())) }
     /// The places that are as they were, and what they are.
@@ -480,7 +520,7 @@ impl Cx<'_> {
             Expr::Cast(c) => Some(self.full(&c.ty)),
             Expr::Path(p) => {
                 let i = p.path.get_ident()?; let n = i.to_string(); let at = { let s = i.span().start(); (s.line, s.column + 1) };
-                if let Some((k, d)) = self.now.decls.iter().enumerate().filter(|d| d.1.name == n && d.1.at < at).last() {
+                if let Some((k, d)) = self.now.decls.iter().enumerate().filter(|d| d.1.name == n && d.1.at < at && at <= d.1.to).max_by_key(|d| d.1.at) {
                     if self.same { if let Some(v) = self.facts.vars.iter().find(|v| v.0 == n && v.1 == d.at) { return parse(&v.2); } }
                     if !self.off.contains(&n) { if let Some(o) = self.was.decls.iter().filter(|o| o.name == n && o.text == d.text).last() { if let Some(v) = self.facts.vars.iter().find(|v| v.0 == n && v.1 == o.at) { return parse(&v.2); } } }
                     return self.decl_type(k);

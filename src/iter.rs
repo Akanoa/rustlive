@@ -20,7 +20,7 @@ impl In {
                     keys.into_iter().zip(vals).map(|(k, v)| { let v = if mutp && !v.is_obj() { V::PMap(Rc::new((m.clone(), k.clone()))) } else { v }; tuple(vec![k, v]) }).collect()
                 })
             }
-            V::D(ref d) if d.tid == OPTION || d.tid == RESULT => It::Own(if (d.tid == OPTION) == (d.var.get() == 1) { d.f.borrow().iter().cloned().collect() } else { VecDeque::new() }),
+            V::D(ref d) if d.tid == OPTION || d.tid == RESULT => It::Own(if (d.tid == OPTION) == (d.var.get() == 1) { d.f.borrow().iter().map(|x| if mutp && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), 0) } else { x.clone() }).collect() } else { VecDeque::new() }),
             V::Ext(ref x) if x.opens() && x.vt.key.is_empty() => { let v = self.d(v); return self.to_it(v, mutp); }
             V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.name(), "next").is_some() => It::Dyn(v),
             V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.name(), "into_iter").is_some() => { let f = self.p.method(x.vt.name(), "into_iter").unwrap(); let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); }
@@ -50,7 +50,7 @@ impl In {
             It::FilterMap(i, f) => loop { match self.next(i)? { Some(x) => if let V::D(d) = self.call_v(f, vec![x])? { if d.var.get() == (d.tid == OPTION) as u32 { break Some(d.f.borrow()[0].clone()); } }, None => break None } },
             It::FlatMap(i, f, cur) => loop {
                 if let Some(c) = cur { if let Some(x) = self.next(c)? { break Some(x); } *cur = None; }
-                match self.next(i)? { Some(x) => { let v = match f { Some(f) => self.call_v(f, vec![x])?, None => x }; *cur = Some(bi(self.to_it(v, false)?)); } None => break None }
+                match self.next(i)? { Some(x) => { let (v, all) = match f { Some(V::Bool(m)) => (x, *m), Some(f) => (self.call_v(f, vec![x])?, false), None => (x, false) }; *cur = Some(bi(self.to_it(v, all)?)); } None => break None }
             },
             It::Enumerate(i, n) => match self.next(i)? { Some(x) => { *n += 1; Some(tuple(vec![V::Int(*n - 1, T::Usize), x])) } None => None },
             It::Zip(a, b) => match self.next(a)? { Some(x) => self.next(b)?.map(|y| tuple(vec![x, y])), None => None },
@@ -129,7 +129,7 @@ impl In {
             M::map => it(It::Map(bi(i), f())), M::filter => it(It::Filter(bi(i), f())), M::filter_map => it(It::FilterMap(bi(i), f())),
             M::flat_map => { let g = f(); it(It::FlatMap(bi(i), Some(g), None)) }
             M::eq | M::ne | M::cmp => { let o = f(); let mut o = self.to_it(o, false)?; let (a, b) = (self.drain(&mut i)?, self.drain(&mut o)?); if m == M::cmp { ord(self.cmp_all(&a, &b)?) } else { V::Bool(self.eq_all(&a, &b)? == (m == M::eq)) } }
-            M::flatten => it(It::FlatMap(bi(i), None, None)),
+            M::flatten => it(It::FlatMap(bi(i), None, None)), M::flatten_mut => it(It::FlatMap(bi(i), Some(V::Bool(true)), None)),
             M::enumerate => it(It::Enumerate(bi(i), 0)), M::rev => it(self.rev(i)?),
             M::zip => { let o = f(); let o = self.to_it(o, false)?; it(It::Zip(bi(i), bi(o))) }
             M::chain => { let o = f(); let o = self.to_it(o, false)?; it(It::Chain(bi(i), bi(o), false)) }
@@ -206,11 +206,11 @@ impl In {
             "Box" | "Rc" | "Arc" | "Cow" if h.and_then(|h| generic(h, 0)).map_or(false, |t| ty_name(t) == "str") => { let s: syn::Type = syn::parse_quote!(String); let V::S(s) = self.collect(i, Some(&s))? else { return un("collect") }; let s = sstr(&s.borrow()); s }
             "PathBuf" => { let mut p = std::path::PathBuf::new(); while let Some(x) = self.next(&mut i)? { let x = self.d(x); match str_of(&x) { Some(s) => p.push(&*s), None => match &x { V::Ext(e) if e.is_a(crate::value::id_of::<std::path::PathBuf>()) => p.push(unsafe { &*e.find::<std::path::PathBuf>().unwrap() }), _ => return un("collect into PathBuf") } } } crate::rt::Of::own(p) }
             "()" => { self.drain(&mut i)?; V::Unit }
-            "HashMap" | "BTreeMap" => { let mut m = BTreeMap::new(); while let Some(V::D(d)) = self.next(&mut i)? { let d = d.f.borrow(); m.insert(K(d[0].clone()), d[1].clone()); } map(m, false) }
+            "HashMap" | "BTreeMap" => { let mut m = BTreeMap::new(); while let Some(x) = self.next(&mut i)? { let V::D(d) = self.d(x) else { return un("collect into a map") }; let d = d.f.borrow(); if d.len() != 2 { return un("collect into a map"); } m.insert(K(d[0].clone()), d[1].clone()); } map(m, false) }
             "HashSet" | "BTreeSet" => { let mut m = BTreeMap::new(); while let Some(x) = self.next(&mut i)? { m.insert(K(self.d(x)), V::Unit); } map(m, true) }
             "Result" | "Option" => {
                 let mut v = vec![];
-                while let Some(x) = self.next(&mut i)? { let V::D(d) = &x else { return un("collect") }; if (d.tid == RESULT) == (d.var.get() == 0) { v.push(d.f.borrow()[0].clone()); } else { return Ok(x); } }
+                while let Some(x) = self.next(&mut i)? { let x = self.d(x); let V::D(d) = &x else { return un("collect") }; if (d.tid == RESULT) == (d.var.get() == 0) { v.push(d.f.borrow()[0].clone()); } else { return Ok(x); } }
                 let inner = self.collect(It::Own(v.into()), h.and_then(|h| generic(h, 0)))?;
                 if t == "Result" { ok(inner) } else { some(inner) }
             }

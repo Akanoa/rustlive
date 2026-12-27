@@ -248,19 +248,19 @@ pub trait Of: Sized {
         let new: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
         if new.iter().any(|x| gone(&x.1)) { return Some(false); }
         let gone = vacant(p);
-        let (mut old, mut fresh, mut changed) = (0, vec![], gone);
+        let (mut old, mut fresh, mut changed) = (vec![], vec![], gone);
         for (k, v) in new {
             let k = key(k)?;
             match if gone { None } else { get(p, &k) } {
-                Some(x) => { old += 1; if !set_ { changed |= Of::put(unsafe { &mut *x }, &v, &see, &from)?; } }
+                Some(x) => { if !set_ { changed |= Of::put(unsafe { &mut *x }, &v, &see, &from)?; } old.push(k); }
                 None => fresh.push((k, from(v)?)),
             }
         }
         changed |= !fresh.is_empty();
-        if gone { Of::set(p, Self::default(), true, false); } else if old < len(p) {
+        if gone { Of::set(p, Self::default(), true, false); } else if old.len() < len(p) {
             // Some are gone. Like in a `Vec`, what was taken out may still be in use.
             let mut n = Self::default();
-            for (k, v) in m.m.borrow().iter() { let k = key(k.0.clone())?; if let Some(x) = get(p, &k) { let x = unsafe { std::ptr::read(x) }; add(&mut n, k, x); } let _ = v; }
+            for k in old { if let Some(x) = get(p, &k) { let x = unsafe { std::ptr::read(x) }; add(&mut n, k, x); } }
             std::mem::forget(std::mem::replace(p, n));
             changed = true;
         }

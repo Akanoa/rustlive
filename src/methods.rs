@@ -1,4 +1,6 @@
 /// Taken out of an `Option` that lives in memory: it needs a place of its own.
+/// Only these stay in the list.
+fn sift(v: &Rc<Arr>, stay: Vec<bool>, at: Home) { let l = std::mem::take(&mut *v.v.borrow_mut()); let mut out = vec![]; let mut o = Vec::with_capacity(l.len()); for (x, s) in l.into_iter().zip(stay) { if s { o.push(x); } else { out.push(x); } } *v.v.borrow_mut() = o; for x in out { over(x, at); } }
 /// What is in it, moved out. It has to look unchanged until that is done.
 fn lift(d: &Data, at: Home) -> Vec<V> { let l = d.f.borrow().clone(); l.into_iter().map(|v| leave(v, at)).collect() }
 /// What a list or an `Option` is a part of, if it is in compiled memory.
@@ -154,6 +156,9 @@ impl In {
             M::cmp | M::partial_cmp | M::total_cmp => { let b = self.strip(a.remove(0)); if let (M::partial_cmp, V::Ext(x), V::Ext(y)) = (m, &me, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(opt(o.map(ord))); } } } let o = ord(self.cmp_as(&me, &b, m == M::cmp)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
             _ => {}
         }
+        // What any `Ord` has. The second one if they are equal, for `max`.
+        if let (M::max | M::min, [_], false) = (m, &a[..], matches!(r0, V::It(_) | V::Int(..) | V::F(_) | V::F32(_))) { let b = a.remove(0); let b0 = self.strip(b.clone()); let o = self.cmp_as(&me, &b0, true)?; return Ok(if (m == M::max) == o.is_gt() { r } else { b }); }
+        if let (M::clamp, [_, _], false) = (m, &a[..], matches!(r0, V::It(_) | V::Int(..) | V::F(_) | V::F32(_))) { let (hi, lo) = (a.pop().unwrap(), a.pop().unwrap()); let (h0, l0) = (self.strip(hi.clone()), self.strip(lo.clone())); return Ok(if self.cmp_as(&me, &l0, true)?.is_lt() { lo } else if self.cmp_as(&me, &h0, true)?.is_gt() { hi } else { r }); }
         let res = match &r0 {
             V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
             V::F32(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.small(*x, m, &a)? }
@@ -174,7 +179,7 @@ impl In {
             }
             V::D(d) if d.tid == ORDERING => { let o = self.ordering(&r0)?; Some(match m { M::reverse => ord(o.reverse()), M::then => if o.is_eq() { a.remove(0) } else { r0.clone() }, M::then_with => if o.is_eq() { self.call_v(&a[0], vec![])? } else { r0.clone() }, M::is_eq => V::Bool(o.is_eq()), M::is_lt => V::Bool(o.is_lt()), M::is_gt => V::Bool(o.is_gt()), M::is_le => V::Bool(o.is_le()), M::is_ge => V::Bool(o.is_ge()), _ => { let _ = d; return un(format!("Ordering::{name}")) } }) }
             V::It(i) => match m {
-                _ if &**name == "as_str" => { if let It::Chars(s, k) = &*i.borrow() { Some(sstr(&s[*k..])) } else { None } }
+                _ if &**name == "as_str" => { if let It::Chars(s, k) | It::Indices(s, k) = &*i.borrow() { Some(sstr(&s[*k..])) } else { None } }
                 M::next => { let mut c = It::Dyn(r0.clone()); Some(opt(self.next(&mut c)?)) }
                 M::peek | M::next_if => {
                     let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new()));
@@ -194,11 +199,11 @@ impl In {
         if let Some(v) = res { return Ok(v); }
         if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         // A method of a trait of ours, with a name that some type of `std` uses as well.
-        if !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }
+        if who.to != To::Std && !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }
         // Compiled code got it as `impl AsRef<OsStr>`, and we still have the text.
         if let (V::Str(_) | V::S(_), true) = (&r0, m == M::Other && host.knows(name)) { let s = str_of(&r0).unwrap(); for v in [crate::rt::Of::own(std::ffi::OsString::from(&*s)), crate::rt::Of::own(std::path::PathBuf::from(&*s))] { if let Some(r) = host.method(self, &v, name, &mut a, h) { return r; } } }
         // `impl<T: Text> AsText for T`
-        if let Some(f) = self.p.for_all(name) { let mut a = a; a.insert(0, me); return self.call(f, a); }
+        if let Some(f) = self.p.for_all(name).filter(|_| who.to != To::Std) { let mut a = a; a.insert(0, me); return self.call(f, a); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.
@@ -218,7 +223,7 @@ impl In {
         let chk = |v: Option<i128>| opt(v.filter(|v| t.fits(*v)).map(|v| V::Int(v as i64, t)));
         let sat = |v: i128| V::Int(v.clamp(t.min(), t.max()) as i64, t);
         Ok(Some(match m {
-            M::abs => mk(w.abs()), M::signum => mk(w.signum()), M::min => mk(w.min(y)), M::max => mk(w.max(y)), M::abs_diff => V::Int((w - y).abs() as i64, t),
+            M::abs => mk(w.abs()), M::signum => mk(w.signum()), M::min => mk(w.min(y)), M::max => mk(w.max(y)), M::abs_diff => V::Int((w - y).unsigned_abs() as i64, match t { T::I8 => T::U8, T::I16 => T::U16, T::I32 => T::U32, T::I64 => T::U64, T::Isize => T::Usize, t => t }),
             M::clamp => { let V::Int(z, u) = a[1] else { return un("clamp") }; mk(w.clamp(y, u.wide(z))) }
             M::pow => { let mut r: i128 = 1; for _ in 0..y { r = match r.checked_mul(w) { Some(r) if t.fits(r) => r, _ => return overflow(Op::Mul) }; } mk(r) }
             M::wrapping_add => V::Int(t.wrap(w + y), t), M::wrapping_sub => V::Int(t.wrap(w - y), t), M::wrapping_mul => V::Int(t.wrap(w.wrapping_mul(y)), t), M::wrapping_neg => V::Int(t.wrap(-w), t),
@@ -287,6 +292,7 @@ impl In {
                 M::len => return Ok(Some(us(b.borrow().len()))),
                 M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
                 M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
+                M::drain => { let V::Range(r) = self.d(a[0].clone()) else { return un("drain") }; let n = b.borrow().len(); let (x, y) = self.bounds(&r, n)?; let l: Vec<V> = b.borrow_mut().drain(x..y).map(V::Char).collect(); return Ok(Some(it(It::Own(l.into())))); }
                 M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.borrow_mut().truncate(i as usize); return Ok(Some(V::Unit)); }
                 M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.borrow_mut().push(c), x => b.borrow_mut().push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
                 _ => {}
@@ -296,7 +302,7 @@ impl In {
         let s = str_of(r).unwrap();
         let strs = |v: Vec<&str>| it(It::Own(v.into_iter().map(sstr).collect()));
         Ok(Some(match m {
-            M::len => us(s.len()), M::is_empty => V::Bool(s.is_empty()), M::as_str => V::Str(s), M::into_iter => return Ok(None),
+            M::len => us(s.len()), M::is_empty => V::Bool(s.is_empty()), M::as_str => V::Str(s), M::into_owned => string(&*s), M::into_iter => return Ok(None),
             M::chars => it(It::Chars(s, 0)), M::bytes => it(It::Own(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect())), M::as_bytes => arr(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect()),
             M::char_indices => it(It::Indices(s, 0)),
             M::trim => sstr(s.trim()), M::trim_start => sstr(s.trim_start()), M::trim_end => sstr(s.trim_end()),
@@ -309,6 +315,7 @@ impl In {
             M::split => { let ms = self.matches(&s, &a[0])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
             M::splitn => { let V::Int(n, _) = a[0] else { return un("splitn") }; let ms = self.matches(&s, &a[1])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms.into_iter().take(n as usize - 1) { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
             M::split_whitespace => strs(s.split_whitespace().collect()), M::lines => strs(s.lines().collect()),
+            M::matches => { let ms = self.matches(&s, &a[0])?; strs(ms.into_iter().map(|(x, y)| &s[x..y]).collect()) } M::match_indices => { let ms = self.matches(&s, &a[0])?; it(It::Own(ms.into_iter().map(|(x, y)| tuple(vec![us(x), sstr(&s[x..y])])).collect())) }
             M::contains => V::Bool(!self.matches(&s, &a[0])?.is_empty()),
             M::find => opt(self.matches(&s, &a[0])?.first().map(|x| us(x.0))), M::rfind => opt(self.matches(&s, &a[0])?.last().map(|x| us(x.0))),
             M::starts_with => V::Bool(match str_of(&a[0]) { Some(q) => s.starts_with(&*q), None => match s.chars().next() { Some(c) => self.cpat(&a[0], c)?, None => false } }),
@@ -354,22 +361,25 @@ impl In {
             M::truncate | M::clear => { let n = if m == M::clear { 0 } else { n(&a[0]).min(len) }; let l = v.v.borrow_mut().split_off(n); for x in l { over(x, at); } V::Unit }
             M::extend | M::extend_from_slice => { let mut i = self.to_it(a.remove(0), false)?; let xs = self.drain(&mut i)?; let mut l = vec![]; for x in xs { let x = self.strip(x); l.push(if m == M::extend_from_slice { self.cloned(&x)? } else { x }); } v.v.borrow_mut().extend(l); V::Unit }
             M::append => { let V::A(o) = &a[0] else { return un("append") }; let x = std::mem::take(&mut *o.v.borrow_mut()); let from = first; let mut x = x.into_iter().map(|x| out(x, from)).collect(); v.v.borrow_mut().append(&mut x); V::Unit }
+            M::deque_remove => { let i = n(&a[0]); if i >= len { none() } else { let x = v.v.borrow_mut().remove(i); some(out(x, at)) } }
+            M::front_mut => self.elem(v, 0, true), M::back_mut => self.elem(v, len.wrapping_sub(1), true),
             M::first | M::front => self.elem(v, 0, false), M::last | M::back => self.elem(v, len.wrapping_sub(1), false), M::first_mut => self.elem(v, 0, true), M::last_mut => self.elem(v, len.wrapping_sub(1), true),
             M::get => match &a[0] { V::Range(r) => match self.bounds(r, len) { Ok((x, y)) => some(arr(v.v.borrow()[x..y].to_vec())), Err(_) => none() }, i => self.elem(v, n(i), false) },
             M::get_mut => self.elem(v, n(&a[0]), true),
             M::contains => { let xs = v.v.borrow().clone(); for x in &xs { if self.eq(x, &a[0])? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
             M::starts_with => { let V::A(o) = &a[0] else { return un("starts_with") }; let (x, y) = (v.v.borrow().clone(), o.v.borrow().clone()); if x.len() < y.len() { return Ok(Some(V::Bool(false))); } for (x, y) in x.iter().zip(&y) { if !self.eq(x, y)? { return Ok(Some(V::Bool(false))); } } V::Bool(true) }
             M::sort | M::sort_unstable | M::sort_by | M::sort_unstable_by | M::sort_by_key | M::sort_unstable_by_key => {
-                let mut xs = std::mem::take(&mut *v.v.borrow_mut());
+                // It stays as it is until that is done: whoever compares looks at it, too.
+                let mut xs = v.v.borrow().clone();
                 let mut e = None;
                 if matches!(m, M::sort_by_key | M::sort_unstable_by_key) {
                     let mut ks = vec![]; for x in xs { ks.push((self.call_v(&a[0], vec![x.clone()])?, x)); }
                     ks.sort_by(|x, y| self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); xs = ks.into_iter().map(|k| k.1).collect();
                 } else if a.is_empty() { xs.sort_by(|x, y| self.cmp(x, y).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
                 else { xs.sort_by(|x, y| self.call_v(&a[0], vec![x.clone(), y.clone()]).and_then(|o| self.ordering(&o)).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
-                *v.v.borrow_mut() = xs; if let Some(e) = e { return Err(e); } V::Unit
+                if let Some(e) = e { return Err(e); } *v.v.borrow_mut() = xs; V::Unit
             }
-            M::dedup => { let l = std::mem::take(&mut *v.v.borrow_mut()); let mut o: Vec<V> = vec![]; for x in l { let twice = match o.last() { Some(y) => self.eq(&x, y)?, None => false }; if twice { over(x, at); } else { o.push(x); } } *v.v.borrow_mut() = o; V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
+            M::dedup => { let l = v.v.borrow().clone(); let mut stay: Vec<bool> = vec![]; let mut last: Option<&V> = None; for x in &l { let twice = match last { Some(y) => self.eq(x, y)?, None => false }; if !twice { last = Some(x); } stay.push(!twice); } drop(l); sift(v, stay, at); V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
             M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }
             M::join => {
                 let xs = v.v.borrow().clone(); let sep = self.d(a[0].clone());
@@ -395,7 +405,7 @@ impl In {
             M::binary_search => match v.v.borrow().binary_search_by(|x| cmp_v(x, &a[0])) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) },
             M::splice => { let r = self.d(a[0].clone()); let V::Range(r) = &r else { return un("splice") }; let (x, y) = self.bounds(r, len)?; let mut i = self.to_it(a[1].clone(), false)?; let new = self.drain(&mut i)?; let l = v.v.borrow_mut().splice(x..y, new).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
             M::drain => { let V::Range(r) = &a[0] else { return un("drain") }; let (x, y) = self.bounds(r, len)?; let l = v.v.borrow_mut().drain(x..y).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
-            M::retain => { let xs = std::mem::take(&mut *v.v.borrow_mut()); let mut o = vec![]; for x in xs { if self.test(&a[0], x.clone())? { o.push(x); } else { over(x, at); } } *v.v.borrow_mut() = o; V::Unit }
+            M::retain => { let xs = v.v.borrow().clone(); let mut stay = vec![]; for x in xs { stay.push(self.test(&a[0], x)?); } sift(v, stay, at); V::Unit }
             M::resize => { let k = n(&a[0]); let x = a[1].clone(); let l = v.v.borrow_mut().split_off(k.min(len)); for x in l { over(x, at); } v.v.borrow_mut().resize_with(k, || x.deep()); V::Unit } M::fill => { for i in 0..len { let x = std::mem::replace(&mut v.v.borrow_mut()[i], a[0].deep()); over(x, at); } V::Unit }
             M::fill_with => { for i in 0..len { let x = self.call_v(&a[0], vec![])?; let x = { let mut l = v.v.borrow_mut(); let Some(o) = l.get_mut(i) else { break }; std::mem::replace(o, x) }; over(x, at); } V::Unit }
             M::resize_with => { let k = n(&a[0]); let l = v.v.borrow_mut().split_off(k.min(len)); for x in l { over(x, at); } for _ in len..k { let x = self.call_v(&a[1], vec![])?; v.v.borrow_mut().push(x); } V::Unit }
@@ -411,6 +421,8 @@ impl In {
             M::len => us(v.m.borrow().len()), M::is_empty => V::Bool(v.m.borrow().is_empty()), M::clear => { let l = std::mem::take(&mut *v.m.borrow_mut()); for x in l.into_values() { over(x, at); } V::Unit }
             M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); let k = K(a.remove(0)); /* The new one goes where that was. */ let old = v.m.borrow().get(&k).cloned(); let old = old.map(|x| leave(x, at)); v.m.borrow_mut().insert(k, x); opt(old) },
             M::get | M::get_mut => { let k = a.remove(0); let b = v.m.borrow(); match b.get(&K(k.clone())) { Some(x) => some(if v.set { k } else { ptr(&k, x, m == M::get_mut) }), None => none() } }
+            M::take if v.set => { let k = K(a.remove(0)); let r = v.m.borrow_mut().remove_entry(&k); opt(r.map(|x| out(x.0.0, at))) }
+            M::first | M::last if v.set => { let b = v.m.borrow(); let k = if m == M::first { b.keys().next() } else { b.keys().next_back() }; opt(k.map(|k| k.0.clone())) }
             M::contains_key | M::contains => V::Bool(v.m.borrow().contains_key(&K(a.remove(0)))),
             M::remove => { let r = v.m.borrow_mut().remove(&K(a.remove(0))); if v.set { V::Bool(r.is_some()) } else { opt(r.map(|x| out(x, at))) } }
             M::keys | M::into_keys => it(It::Own(v.m.borrow().keys().map(|k| k.0.clone()).collect())), M::values | M::into_values => it(It::Own(v.m.borrow().values().cloned().collect())),
@@ -450,6 +462,7 @@ impl In {
             M::filter if o => if good && self.test(&a[0], x)? { r.clone() } else { none() },
             M::inspect => { if good { self.call_v(&a[0], vec![x])?; } r.clone() } M::inspect_err => { if !good { self.call_v(&a[0], vec![x])?; } r.clone() }
             M::copied | M::cloned => if good { let x = self.strip(x); wrap(self.cloned(&x)?) } else { r.clone() },
+            M::iter | M::iter_mut => it(self.to_it(r.clone(), m == M::iter_mut)?),
             M::zip if o => match &a[0] { V::D(e) if good && e.var.get() == 1 => some(tuple(vec![x, e.f.borrow()[0].clone()])), _ => none() }, M::flatten => if good { x } else { r.clone() },
             _ => return Ok(None),
         }))

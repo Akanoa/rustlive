@@ -62,6 +62,8 @@ conv!(char, x => V::Char(x), x => V::Char(*x), V::Char(b) => b);
 conv!(f64, x => V::F(x), x => V::F(*x), V::F(b) => b);
 conv!((), _x => V::Unit, _x => V::Unit, V::Unit => ());
 impl Conv for f32 { fn to_v(self) -> V { V::F32(self) } fn ref_v(&self) -> V { V::F32(*self) } fn from_v(v: V) -> Option<f32> { match v { V::F32(x) => Some(x), V::F(x) => Some(x as f32), _ => None } } fn ok(v: &V) -> bool { matches!(v, V::F(_) | V::F32(_)) } }
+/// A `&str` in a lock, say. What goes in there stays for good.
+impl Conv for &'static str { fn to_v(self) -> V { sstr(self) } fn ref_v(&self) -> V { sstr(*self) } fn from_v(v: V) -> Option<&'static str> { match &v { V::Str(_) | V::S(_) => leak(&v), _ => None } } fn ok(v: &V) -> bool { str_ok(v) } }
 impl Conv for String {
     const TEXT: bool = true;
     fn to_v(self) -> V { string(self) }
@@ -264,7 +266,7 @@ pub trait Known: Sized {
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, make: None, assign: None, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.
@@ -378,12 +380,12 @@ fn pick_through<'a>(a: &mut Vec<V>, f: impl Fn(&[V]) -> Option<&'a Shim>) -> Opt
 }
 fn pick<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>) -> Option<&'a Shim> { pick_of(name, l, a, want, |_| true) }
 fn pick_of<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>, this: impl Fn(&Shim) -> bool) -> Option<&'a Shim> {
-    let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && (s.fits)(a);
     // `x.into()` means different things depending on who receives it. Never guess:
     // what we do ourselves then keeps the value as it is, and that fits any of them.
     let (exact, want) = crate::sure::parts(want);
+    let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && exact.as_ref().map_or(true, |x| s.n == ANY || crate::sure::could(x, &crate::sure::flat_args(s.args))) && (s.fits)(a);
     // Rustc said which one, by the types of its arguments.
-    if let Some(x) = exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| crate::sure::flat(s.args) == x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { return Some(s); } }
+    if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { return Some(s); } }
     let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
     let only = |s: &'a Shim| if l.iter().any(|o| (turns || o.args == s.args) && o.full != s.full && ok(&o)) { None } else { Some(s) };
     if let Some(w) = want {
@@ -1026,7 +1028,7 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
-        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; crate::again::calls_ours(&current(), id, a); Some(match at_home(|| (s.call)(a.to_vec())) { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; let loud = crate::again::calls_ours(&current(), id, a); let r = at_home(|| (s.call)(a.to_vec())); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
     fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
@@ -1062,8 +1064,8 @@ impl Auto {
         let l = g.statics.get(path)?;
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
-        { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a); }
-        let r = { let _on = Active::new(i); let a = std::mem::take(a); at_home(|| (s.call)(a)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
+        let r = { let _on = Active::new(i); let a = std::mem::take(a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1073,8 +1075,8 @@ impl Auto {
         if aliased() { settle_aliases(&all); }
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
-        crate::again::calls(name, s.args, &all);
-        let r = { let _on = Active::new(i); at_home(|| (s.call)(all)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let loud = crate::again::calls(name, s.args, &all);
+        let r = { let _on = Active::new(i); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }
@@ -1106,7 +1108,8 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
 /// `ours`: whatever its type parameters stand for here is of a type of ours, whose methods we have.
 /// Our maps are in the order of what is in the keys.
 fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
-    struct Keys<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for Keys<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if matches!(ty_name(t).as_str(), "BTreeMap" | "BTreeSet") { if let Some(k) = crate::prog::generic(t, 0).and_then(|k| self.0.said(k)) { if self.0.way(k, crate::prog::ORD | crate::prog::NO_ORD) && !self.0.way(k, crate::prog::FULL_ORD) { self.1 = Some(self.0.types[k as usize].key.clone()); } } } syn::visit::visit_type(self, t); } }
+    struct Keys<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for Keys<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if matches!(ty_name(t).as_str(), "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") { struct In<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for In<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if let Some(k) = self.0.said(t) { if self.0.way(k, crate::prog::EQ) { self.1 = Some(self.0.types[k as usize].key.clone()); } } syn::visit::visit_type(self, t); } } if let Some(k) = crate::prog::generic(t, 0) { let mut i = In(self.0, None); syn::visit::Visit::visit_type(&mut i, k); if i.1.is_some() { self.1 = i.1; } } }
+        if matches!(ty_name(t).as_str(), "BTreeMap" | "BTreeSet") { if let Some(k) = crate::prog::generic(t, 0).and_then(|k| self.0.said(k)) { if self.0.way(k, crate::prog::ORD | crate::prog::NO_ORD) && !self.0.way(k, crate::prog::FULL_ORD) { self.1 = Some(self.0.types[k as usize].key.clone()); } } } syn::visit::visit_type(self, t); } }
     let mut k = Keys(p, None); syn::visit::Visit::visit_type(&mut k, t);
     k.1.map_or(Ok(()), |k| Err(format!("keeps `{k}`, which has an order of its own, in that order")))
 }

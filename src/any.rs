@@ -47,6 +47,8 @@ pub trait Any { fn known(&self) -> bool; fn me(&self) -> V; fn me_mut(&mut self)
 impl<X: ?Sized> Any for X { default fn known(&self) -> bool { needs("a default method of a trait was edited, and is used by a type without a size"); false } default fn me(&self) -> V { nobody() } default fn me_mut(&mut self) -> V { nobody() } }
 impl<X> Any for X { fn known(&self) -> bool { true } fn me(&self) -> V { Shape::to_v(self) } fn me_mut(&mut self) -> V { Shape::to_v(self) } }
 fn nobody() -> V { panic!("rustlive: a default method of a trait that was edited, for a type without a size, needs a rebuild") }
+/// Where there is nothing any more, or never was.
+pub unsafe fn make<X>(p: *mut (), v: V) -> bool { match <X as Shape>::from_v(v) { Some(x) => { std::ptr::write(p as *mut X, x); true } None => false } }
 /// For the types whose shape we know, whatever is in them.
 trait Look: Sized {
     fn open(x: &Self) -> V;
@@ -97,7 +99,7 @@ pub fn as_it_is<X>(x: X) -> V { Ext::own(x, X::VT) }
 pub fn goes_over<X>(v: V) -> Option<std::vec::IntoIter<X>> { let l = match &v { V::It(i) => crate::rt::drained(i)?, _ => list_of(v.clone())? }; Of::all(l, from).map(|l: Vec<X>| l.into_iter()) }
 pub fn gone_over<X: Iterator>(i: X) -> V { let mut l = vals(); for x in i { l.push(Shape::to_v(x)); } items(l) }
 /// A result that borrows: a copy if there can be one.
-pub fn copy<X>(x: &X) -> V { match Shape::see(x, true) { V::Ext(_) => Of::shared(x), v => v } }
+pub fn copy<X>(x: &X) -> V { match Shape::see(x, true) { V::Ext(e) => e.dup().unwrap_or(V::Ext(e)), v => v } }
 /// Maps are looked at through a copy of their keys.
 fn key<K>(k: &K) -> V { copy(k) }
 pub fn arg<X>(v: V, mutable: bool) -> Option<Arg<X>> { Shape::arg(v, mutable) }

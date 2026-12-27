@@ -515,7 +515,8 @@ impl<'p> Lw<'p> {
             Expr::Infer(_) => Pl::Wild,
             Expr::Tuple(t) => Pl::Tuple(t.elems.iter().map(|e| self.place(e)).collect()),
             Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) => {
-                if let Expr::Path(p) = &**expr { if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { l.byref.set(true); } }
+                let mut on = &**expr; while let Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) | Expr::Paren(ExprParen { expr, .. }) = on { on = expr; }
+                if let Expr::Path(p) = on { if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { l.byref.set(true); } }
                 Pl::Deref(bx(self.raw(expr)))
             }
             e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n => Pl::Temp(bx(n)) },
@@ -556,7 +557,7 @@ impl<'p> Lw<'p> {
                 _ => N::Unsupported("operator".into()),
             },
             Expr::Reference(r) if r.mutability.is_none() && self.derefs(crate::sure::start(r), crate::sure::finish(r)).is_some() => { let x = self.raw(&r.expr); N::Call(self.derefs(crate::sure::start(r), crate::sure::finish(r)).unwrap(), vec![x]) }
-            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } N::RefMut(self.place(&r.expr)) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
+            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
             Expr::If(i) => {
@@ -771,8 +772,8 @@ impl<'p> Lw<'p> {
     /// `x.f` of a type that is not ours.
     fn theirs(&self, e: &Expr) -> Option<&Rc<crate::sure::Site>> { match e { Expr::Paren(p) => self.theirs(&p.expr), Expr::Field(f) => self.known.get(&(crate::sure::start(f), crate::sure::finish(f))).filter(|s| s.kind == 'x'), _ => None } }
     fn no_field(&self, f: &ExprField) -> Option<N> {
-        let s = self.known.get(&(crate::sure::start(f), crate::sure::finish(f))).filter(|s| s.kind == 'x')?;
-        if self.p.provided.contains(&crate::sure::field_name(&s.ret, &s.path)) { return None; }
+        let s = self.known.get(&(crate::sure::start(f), crate::sure::finish(f))).filter(|s| matches!(s.kind, 'x' | 'g') && s.params.is_empty())?;
+        if s.kind == 'x' && self.p.provided.contains(&crate::sure::field_name(&s.ret, &s.path)) { return None; }
         Some(N::Unsupported(format!("`.{}` of a {}, which only compiled code knows", s.path, s.ret.replace(' ', ""))))
     }
     /// An iterator that the interpreter makes, or a variable with one.
@@ -795,7 +796,7 @@ impl<'p> Lw<'p> {
         let place = if let Expr::Path(p) = &*c.func { crate::sure::start(p) } else { (0, 0) };
         if let Some(u) = self.only(quote::ToTokens::to_token_stream(&c.func), (place, (0, 0))) { return u; }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
-        match (self.call_of(c, h), self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if s.kind == 'w' => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())))))), (n, _) => n }
+        match (self.call_of(c, h), self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if matches!(s.kind, 'w' | 'i' | '?') => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())))))), (n, _) => n }
     }
     fn call_of(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
@@ -847,7 +848,7 @@ impl<'p> Lw<'p> {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
-        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
+        let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min"));
         // `Ord::cmp(a, b)` is `a.cmp(b)`.
         if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Who::any()); } }
         // A function in an `Rc<dyn Fn()>` is that function.
@@ -923,7 +924,7 @@ impl<'p> Lw<'p> {
         // `collect::<Counter<_>>()`: rustc knows the rest of it.
         let tf = tf.filter(|t| !(gives.is_some() && matches!(name.as_str(), "collect" | "sum" | "product") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "_")));
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
-        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
+        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if matches!(s.kind, 'w' | 'i' | '?') => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
         // `cow.as_ref()` as a `&str`: a text is a text.
         if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return match self.derefs(crate::sure::start(m), crate::sure::finish(m)) { Some(f) => N::Call(f, vec![r]), None => r }; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
@@ -932,6 +933,14 @@ impl<'p> Lw<'p> {
             let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
             return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Who::any());
         }
+        // The same name does something else for these.
+        let (k, name) = match self.known.get(&(place, (0, 0))) {
+            Some(s) if name == "remove" && s.path.starts_with("std::collections::VecDeque::<") => (crate::eval::M::deque_remove, "deque_remove".to_string()),
+            Some(s) if name == "flatten" && s.params.first().map_or(false, |p| p.contains("IterMut<") || p.contains("ValuesMut<")) => (crate::eval::M::flatten_mut, "flatten_mut".to_string()),
+            _ => (k, name),
+        };
+        // `*a = b.clone()`
+        if name == "clone_from" && a.len() == 1 && self.known.get(&(place, (0, 0))).map_or(false, |s| s.path.contains(" as std::clone::Clone>::")) { let mut a = a; let b = N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()); let at = self.place(&m.receiver); return N::Assign(Pl::Deref(bx(N::RefMut(at))), bx(b)); }
         let to = self.whose(place);
         if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::is(to)); }
         // Two traits have it. Rust takes the one that can be seen from here.

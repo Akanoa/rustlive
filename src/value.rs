@@ -128,6 +128,8 @@ pub struct Vt {
     /// Look inside: fields as they are in memory, not copies.
     pub open: Option<Open>,
     pub store: Option<Store>,
+    /// A new one, from a value of ours, where there is none.
+    pub make: Option<unsafe fn(*mut (), V) -> bool>,
     pub assign: Option<(unsafe fn(*mut (), V, How) -> bool, How)>,
     /// For errors: what caused it.
     pub source: Option<unsafe fn(*const ()) -> V>,
@@ -180,14 +182,14 @@ thread_local! {
     /// There have been values here for which it matters when they are dropped.
     pub static HELD: Cell<bool> = const { Cell::new(false) };
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
-    /// Places in compiled memory whose value has been moved out and not yet replaced.
-    static MOVED: RefCell<std::collections::BTreeSet<usize>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+    /// Places in compiled memory whose value has been moved out and not yet replaced, and how much that was.
+    static MOVED: RefCell<std::collections::BTreeMap<usize, usize>> = const { RefCell::new(std::collections::BTreeMap::new()) };
 }
 /// Was this place, or a part of it, moved out? Asking resets it: the caller writes a new value.
 #[inline(always)]
 pub fn vacant<X>(p: *const X) -> bool { vacant_in(p as usize, std::mem::size_of::<X>()) }
 pub fn vacant_in(a: usize, n: usize) -> bool {
-    MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<usize> = m.range(a..a + n.max(1)).copied().collect(); for x in &l { m.remove(x); } !l.is_empty() })
+    MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<usize> = m.range(a..a + n.max(1)).map(|x| *x.0).collect(); for x in &l { m.remove(x); } !l.is_empty() })
 }
 // ---- `&mut` that a function gave us ----
 thread_local! {
@@ -331,11 +333,11 @@ impl Ext {
         self.ptr.set(std::ptr::null_mut());
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
             // Out of a `Vec` or the like that has let go of it.
-            MOVED.with(|m| m.borrow_mut().insert(p as usize));
+            MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size));
             return Got::Read(p);
         };
         m.own.set(false);
-        if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize)); }
+        if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size)); }
         // Others still point into it: leave the memory where it is.
         if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
@@ -348,7 +350,7 @@ impl Ext {
         if let Some(m) = &self.mem { m.left.set(true); }
         let p = self.ptr.get();
         let q = if self.vt.size == 0 { std::ptr::NonNull::<u64>::dangling().as_ptr() as *mut () } else { unsafe { let l = std::alloc::Layout::from_size_align_unchecked(self.vt.size, self.vt.align); let q = std::alloc::alloc(l) as *mut (); std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, self.vt.size); q } };
-        MOVED.with(|m| m.borrow_mut().insert(p as usize));
+        MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size));
         Some(Self::boxed(self.vt, q, self.owner.clone()))
     }
     /// Pointer to `X`, following `Deref` like the compiler would.
@@ -398,6 +400,8 @@ impl Ext {
         Some(self.within(|| Self::lend(unsafe { f(p) }, next(), false)))
     }
     pub fn prim(&self) -> Option<V> { let f = self.vt.prim?; let p = self.ptr.get(); if p.is_null() { None } else { Some(unsafe { f(p) }) } }
+    /// What was there is gone, and nothing took its place yet.
+    pub fn hole(&self) -> bool { emptied(self.ptr.get() as usize, self.vt.size) }
     /// `*self = v`
     pub fn put(&self, v: V) -> bool {
         if self.shared || self.ptr.get().is_null() { return false; }
@@ -405,6 +409,8 @@ impl Ext {
         if !vacant_at(self.ptr.get() as usize, self.vt.size) { self.sync(); }
         let p = self.ptr.get();
         let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
+        // There is nothing left in there that its parts could be compared with.
+        if let (false, true, Some(make)) = (whole, emptied(p as usize, self.vt.size), self.vt.make) { let ok = self.within(|| unsafe { make(p, v) }); if ok { vacant_in(p as usize, self.vt.size); } self.refresh(); return ok; }
         let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.parts.borrow().iter().all(lone_part) && self.seen.borrow().as_ref().map_or(true, lone) { self.move_out().into_iter().collect() } else { vec![] };
         let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| unsafe { s(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
         self.refresh();
@@ -518,6 +524,8 @@ impl Ext {
         Some(x.cmp(&y).then(Ordering::Less))
     }
 }
+/// All of it went at once, not only what comes first in it.
+fn emptied(a: usize, n: usize) -> bool { n > 0 && MOVED.with(|m| m.borrow().get(&a).map_or(false, |s| *s >= n)) }
 fn vacant_at(a: usize, n: usize) -> bool { MOVED.with(|m| m.borrow().range(a..a + n.max(1)).next().is_some()) }
 /// Puts new contents into objects the interpreter already holds.
 pub fn graft(old: &V, new: V) {

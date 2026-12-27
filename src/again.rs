@@ -51,18 +51,19 @@ fn outside(v: &V) -> bool { match v { V::Ext(x) => x.outside(), V::A(a) => a.v.b
 
 /// Compiled code with this name (`fs::write`, or a method of what comes first) gets these.
 /// `args` are the types that it takes.
-pub fn calls(path: &str, args: &str, a: &[V]) {
-    if DID.with(|d| d.get()) { return; }
+/// Would anybody notice that call?
+pub fn calls(path: &str, args: &str, a: &[V]) -> bool {
+    if DID.with(|d| d.get()) { return false; }
     let quiet = if path.contains("::") { std_path(path) && !noisy(path) } else {
         let t = args.trim_start_matches(['&', ' ']); let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t }; let t = t.trim_start().trim_start_matches("mut ").trim_start();
         let one = t.replace(' ', ""); let one = one.trim_start_matches("::");
         // To look at something, or to copy it.
         matches!(path, "clone" | "eq" | "ne" | "cmp" | "partial_cmp" | "lt" | "le" | "gt" | "ge" | "to_string" | "as_ref" | "deref" | "len" | "is_empty") || (std_path(one) || !one.contains("::") && !one.starts_with("dyn")) && !noisy(&format!("{one}::{path}"))
     };
-    if !quiet || changes(args) && a.iter().any(outside) { did(); }
+    !quiet || changes(args) && a.iter().any(outside)
 }
 fn changes(args: &str) -> bool { args.contains("mut ") || args.contains("RefCell") || args.contains("sync :: ") && !args.contains("Arc") }
-fn std_path(p: &str) -> bool { ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s)) || p.split("::").next().map_or(false, |f| T::parse(f).is_some() || matches!(f, "f32" | "f64" | "bool" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "Box")) }
+fn std_path(p: &str) -> bool { ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s)) || p.split("::").next().map_or(false, |f| T::parse(f).is_some() || matches!(f, "f32" | "f64" | "bool" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "Box" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "BinaryHeap" | "Rc" | "Arc" | "RefCell" | "Cow")) }
 /// Something of `std` that others can notice.
 fn noisy(p: &str) -> bool {
     let last = p.rsplit("::").next().unwrap_or(p); let last = last.split('<').next().unwrap();
@@ -91,8 +92,8 @@ pub fn quiet(p: &Prog, id: u32) -> bool {
     let q = go(p, &p.fns[id as usize], &mut vec![]); SAID.with(|s| s.borrow_mut().insert(k, q)); q
 }
 /// The compiled version of a function of ours gets these.
-pub fn calls_ours(p: &Prog, id: u32, a: &[V]) {
-    if DID.with(|d| d.get()) { return; }
+pub fn calls_ours(p: &Prog, id: u32, a: &[V]) -> bool {
+    if DID.with(|d| d.get()) { return false; }
     let mutable = p.fns[id as usize].sig.inputs.iter().any(|a| match a { syn::FnArg::Receiver(r) => r.mutability.is_some() && r.reference.is_some(), syn::FnArg::Typed(t) => { let t = &t.ty; quote::quote!(#t).to_string().contains("mut ") } });
-    if mutable && a.iter().any(outside) || !quiet(p, id) { did(); }
+    mutable && a.iter().any(outside) || !quiet(p, id)
 }
