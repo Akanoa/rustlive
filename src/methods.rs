@@ -377,6 +377,7 @@ impl In {
             M::map if a.len() == 1 => { let xs = v.v.borrow().clone(); let mut out = Vec::with_capacity(xs.len()); for x in xs { out.push(self.call_v(&a[0], vec![x])?); } arr(out) }
             M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }
             M::binary_search => match v.v.borrow().binary_search_by(|x| cmp_v(x, &a[0])) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) },
+            M::splice => { let r = self.d(a[0].clone()); let V::Range(r) = &r else { return un("splice") }; let (x, y) = self.bounds(r, len)?; let mut i = self.to_it(a[1].clone(), false)?; let new = self.drain(&mut i)?; let l = v.v.borrow_mut().splice(x..y, new).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
             M::drain => { let V::Range(r) = &a[0] else { return un("drain") }; let (x, y) = self.bounds(r, len)?; let l = v.v.borrow_mut().drain(x..y).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
             M::retain => { let xs = std::mem::take(&mut *v.v.borrow_mut()); let mut o = vec![]; for x in xs { if self.test(&a[0], x.clone())? { o.push(x); } else { over(x, at); } } *v.v.borrow_mut() = o; V::Unit }
             M::resize => { let k = n(&a[0]); let x = a[1].clone(); let l = v.v.borrow_mut().split_off(k.min(len)); for x in l { over(x, at); } v.v.borrow_mut().resize_with(k, || x.deep()); V::Unit } M::fill => { for i in 0..len { let x = std::mem::replace(&mut v.v.borrow_mut()[i], a[0].deep()); over(x, at); } V::Unit }

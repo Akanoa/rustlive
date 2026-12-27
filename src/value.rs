@@ -262,7 +262,9 @@ pub fn leave(v: V, home: Option<*const Ext>) -> V { if at_home(&v, home) { if le
 pub fn far(v: V) -> V { if let V::Ext(x) = &v { x.far.set(true); } v }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
-impl Drop for Ext { fn drop(&mut self) { if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } } } }
+impl Drop for Ext { fn drop(&mut self) { if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } }
+    // A `Splice` changes the list that it borrows when it goes.
+    if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared, std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
 impl Ext {
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), left: Cell::new(false), part: Cell::new(false), drop: vt.drop })), Weak::new(), false, owner) }
@@ -322,7 +324,9 @@ impl Ext {
         if borrows(self.vt) { self.keep_owners(); }
         let p = self.ptr.get();
         // All of it is ours, and Rust would move it: a copy would leave one too many behind.
-        if let (Some(c), true) = (self.vt.clone, self.vt.copy || !self.vt.drops || !self.whole()) { return Got::Boxed(unsafe { c(p) }); }
+        // Nothing happens when one of these goes, so what is in it can stay as well. Its `clone` may be the one that we run.
+        if self.vt.copy || !self.vt.drops { return Got::Read(p); }
+        if let (Some(c), true) = (self.vt.clone, !self.whole()) { return Got::Boxed(unsafe { c(p) }); }
         if self.shared { return Got::No; }
         self.ptr.set(std::ptr::null_mut());
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
@@ -464,7 +468,13 @@ impl Ext {
     /// The memory behind it is about to go away.
     pub fn close(&self) { *self.seen.borrow_mut() = None; self.parts.borrow_mut().clear(); }
     /// Compiled code had a `&mut` to it.
-    pub fn touched(&self) { if !self.shared { self.root.upgrade().as_deref().unwrap_or(self).refresh(); } }
+    pub fn touched(&self) {
+        if self.shared { return; }
+        let top = self.root.upgrade(); let x = top.as_deref().unwrap_or(self);
+        x.refresh();
+        // It points into those, and they look at the same memory: `pos.set_byte(1).set_line(2)`.
+        for o in x.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, x) { o.touched(); } } }
+    }
     pub fn dup(&self) -> Option<V> {
         if self.ptr.get().is_null() { return None; }
         let c = self.vt.clone?;
@@ -537,6 +547,8 @@ pub fn graft(old: &V, new: V) {
         (V::Ext(a), V::Ext(b)) if Rc::ptr_eq(a, b) || a.at(b.addr(), b.vt.id) => {}
         // It goes into its memory when somebody looks there.
         (V::Ext(a), V::A(_)) if !a.shared && a.vt.key.is_empty() && matches!(a.open(), Some(V::A(_))) => graft(&a.open().unwrap(), new),
+        // The same, but in memory of others now.
+        (V::D(a), V::Ext(b)) if matches!(b.open(), Some(V::D(b)) if b.tid == a.tid) => graft(old, b.open().unwrap()),
         // An argument that was only to look at.
         (_, V::Unit) => {}
         // It has no place where the change could go. Nobody may believe that it did.

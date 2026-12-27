@@ -908,6 +908,8 @@ impl<'p> Lw<'p> {
         let tf = tf.filter(|t| !(gives.is_some() && matches!(name.as_str(), "collect" | "sum" | "product") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "_")));
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
+        // `cow.as_ref()` as a `&str`: a text is a text.
+        if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return r; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
         if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Cell::new((u32::MAX, 0))); } }
         if name == "fmt" && a.len() == 1 {

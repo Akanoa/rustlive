@@ -325,3 +325,186 @@ pub mod inputs {
         #[test] fn escapes() { let e = Escaper { sub: '$' }; assert_eq!(e.escape("a$b$"), "a$$b$$"); assert!(matches!(e.escape("ab"), Cow::Borrowed("ab"))); }
     }
 }
+pub mod exprs {
+    use std::sync::Arc;
+    use std::mem;
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Expr { Empty, Lit(String), Concat(Vec<Expr>), Look(Box<Expr>, bool), Group(Arc<Expr>), Repeat { child: Box<Expr>, lo: usize, hi: usize } }
+    pub struct Tree { pub expr: Expr, pub groups: usize }
+    pub fn lit(s: &str) -> Expr { Expr::Lit(s.into()) }
+    pub fn trailing(t: &mut Tree) -> bool {
+        if let Expr::Concat(ref mut l) = t.expr {
+            if let Some(Expr::Look(_, true)) = l.last() {
+                let last = l.pop().expect("one");
+                let rest = mem::take(l);
+                if let Expr::Look(inner, true) = last { let g = Expr::Group(Arc::new(Expr::Concat(rest))); let n = Expr::Concat(vec![g, *inner]); t.expr = n; t.groups += 1; return true; } else { unreachable!() }
+            }
+        } else if let Expr::Look(inner, true) = &mut t.expr { let e = mem::replace(&mut **inner, Expr::Empty); t.expr = Expr::Concat(vec![Expr::Group(Arc::new(Expr::Empty)), e]); return true; }
+        false
+    }
+    pub fn windows(l: &mut Vec<Expr>) {
+        let mut i = 0;
+        while i + 1 < l.len() {
+            if same(&l[i], &l[i + 1]) {
+                let (mut a, mut b) = (Expr::Empty, Expr::Empty);
+                mem::swap(&mut a, &mut l[i]); mem::swap(&mut b, &mut l[i + 1]);
+                let n = match join(a, b) { Expr::Concat(l) => l, o => vec![o] }; let k = n.len();
+                l.splice(i..i + 2, n); i += k;
+            } else { i += 1; }
+        }
+    }
+    fn same(a: &Expr, b: &Expr) -> bool { matches!((a, b), (Expr::Repeat { child: x, .. }, Expr::Repeat { child: y, .. }) if x == y) }
+    fn join(a: Expr, b: Expr) -> Expr { match (a, b) { (Expr::Repeat { child, lo, hi }, Expr::Repeat { lo: l, hi: h, .. }) => Expr::Repeat { child, lo: lo + l, hi: hi + h }, (a, b) => Expr::Concat(vec![a, b]) } }
+    pub struct Children<'a> { l: Vec<&'a mut Expr> }
+    impl<'a> Iterator for Children<'a> { type Item = &'a mut Expr; fn next(&mut self) -> Option<&'a mut Expr> { self.l.pop() } }
+    impl Expr {
+        pub fn children(&mut self) -> Children<'_> { Children { l: match self { Expr::Concat(l) => l.iter_mut().rev().collect(), Expr::Look(e, _) => vec![e.as_mut()], Expr::Repeat { child, .. } => vec![child.as_mut()], _ => vec![] } } }
+    }
+    pub fn nested(e: &mut Expr, n: &mut usize) {
+        for c in e.children() { nested(c, n); }
+        *n += 1;
+        let new = if let Expr::Repeat { child, lo, hi } = e { if let Expr::Repeat { child: c, lo: l, hi: h } = child.as_ref() { Some(Expr::Repeat { child: c.clone(), lo: *lo * l, hi: *hi * h }) } else { None } } else { None };
+        if let Some(x) = new { *e = x; }
+    }
+    pub struct Words<'a> { s: &'a str, at: usize }
+    impl<'a> Iterator for Words<'a> { type Item = Result<(usize, &'a str), String>; fn next(&mut self) -> Option<Self::Item> { let r = &self.s[self.at..]; if r.is_empty() { return None; } let n = r.find(' ').unwrap_or(r.len()); let x = (self.at, &r[..n]); self.at += (n + 1).min(r.len()); Some(if x.1 == "!" { Err("bad".into()) } else { Ok(x) }) } }
+    pub fn words(s: &str) -> Words<'_> { Words { s, at: 0 } }
+    pub fn numbered(s: &str, limit: usize) -> Result<String, String> {
+        let mut it = words(s).enumerate().peekable();
+        if it.peek().is_none() { return Ok("none".into()); }
+        let mut o = String::new();
+        for (i, w) in it { let (at, w) = w?; if limit > 0 && i >= limit { break; } o.push_str(&format!("{i}:{at}{w} ")); }
+        Ok(o)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn rep(s: &str, lo: usize, hi: usize) -> Expr { Expr::Repeat { child: Box::new(lit(s)), lo, hi } }
+        #[test] fn trails() {
+            let mut t = Tree { expr: Expr::Concat(vec![lit("a"), Expr::Look(Box::new(lit("b")), true)]), groups: 0 };
+            assert!(trailing(&mut t)); assert_eq!(t.expr, Expr::Concat(vec![Expr::Group(Arc::new(Expr::Concat(vec![lit("a")]))), lit("b")])); assert_eq!(t.groups, 1); assert!(!trailing(&mut t));
+            let mut t = Tree { expr: Expr::Look(Box::new(lit("b")), true), groups: 0 }; assert!(trailing(&mut t)); assert_eq!(t.expr, Expr::Concat(vec![Expr::Group(Arc::new(Expr::Empty)), lit("b")]));
+        }
+        #[test] fn windowed() { let mut l = vec![lit("x"), rep("a", 1, 2), rep("a", 0, 3), rep("b", 1, 1)]; windows(&mut l); assert_eq!(l, [lit("x"), rep("a", 1, 5), rep("b", 1, 1)]); }
+        #[test] fn nesting() { let mut e = Expr::Concat(vec![Expr::Repeat { child: Box::new(rep("a", 2, 3)), lo: 2, hi: 4 }, lit("b")]); let mut n = 0; nested(&mut e, &mut n); assert_eq!(e, Expr::Concat(vec![rep("a", 4, 12), lit("b")])); assert_eq!(n, 5); }
+        #[test] fn numbers() { assert_eq!(numbered("a bb c", 2).unwrap(), "0:0a 1:2bb "); assert_eq!(numbered("", 0).unwrap(), "none"); assert_eq!(numbered("a !", 0), Err("bad".into())); }
+    }
+}
+pub mod swaps {
+    use super::exprs::{lit, Expr}; use std::mem;
+    pub fn s1(l: &mut Vec<Expr>) -> Expr { let mut a = Expr::Empty; mem::swap(&mut a, &mut l[0]); a }
+    pub fn s2(l: &mut Vec<Expr>) { let mut a = Expr::Empty; mem::swap(&mut a, &mut l[0]); }
+    pub fn s3(l: &mut Vec<Expr>) -> usize { let mut a = Expr::Empty; mem::swap(&mut a, &mut l[0]); let n = l.len(); l.splice(0..1, vec![a]); n }
+    pub fn s4(l: &mut Vec<Expr>) { l.splice(0..1, vec![Expr::Empty, Expr::Empty]); }
+    pub fn s5(l: &mut Vec<Expr>) { let a = mem::replace(&mut l[0], Expr::Empty); if let Expr::Repeat { child, .. } = a { l.push(*child); } }
+    pub fn s6(l: &mut Vec<Expr>) { let a = mem::replace(&mut l[0], Expr::Empty); if let Expr::Repeat { child, lo, hi } = a { l[0] = Expr::Repeat { child, lo: lo + 1, hi }; } }
+    pub fn s7(l: &mut Vec<Expr>) { let mut a = Expr::Empty; mem::swap(&mut a, &mut l[0]); let b = match a { Expr::Repeat { child, .. } => Expr::Repeat { child, lo: 5, hi: 5 }, x => x }; l.splice(0..1, vec![b]); }
+    pub fn s8(a: Expr) -> Expr { match a { Expr::Repeat { child, lo, hi } => Expr::Repeat { child, lo: hi, hi: lo }, x => x } }
+    pub fn s9(l: &mut Vec<Expr>) { let mut a = Expr::Empty; mem::swap(&mut a, &mut l[0]); l[0] = s8(a); }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn rep(s: &str, lo: usize, hi: usize) -> Expr { Expr::Repeat { child: Box::new(lit(s)), lo, hi } }
+        fn l() -> Vec<Expr> { vec![rep("a", 1, 2), lit("b")] }
+        #[test] fn t1() { let mut x = l(); assert_eq!(s1(&mut x), rep("a", 1, 2)); assert_eq!(x, [Expr::Empty, lit("b")]); }
+        #[test] fn t2() { let mut x = l(); s2(&mut x); assert_eq!(x, [Expr::Empty, lit("b")]); }
+        #[test] fn t3() { let mut x = l(); s3(&mut x); assert_eq!(x, l()); }
+        #[test] fn t4() { let mut x = l(); s4(&mut x); assert_eq!(x, [Expr::Empty, Expr::Empty, lit("b")]); }
+        #[test] fn t5() { let mut x = l(); s5(&mut x); assert_eq!(x, [Expr::Empty, lit("b"), lit("a")]); }
+        #[test] fn t6() { let mut x = l(); s6(&mut x); assert_eq!(x, [rep("a", 2, 2), lit("b")]); }
+        #[test] fn t7() { let mut x = l(); s7(&mut x); assert_eq!(x, [rep("a", 5, 5), lit("b")]); }
+        #[test] fn t8() { assert_eq!(s8(rep("a", 5, 6)), rep("a", 6, 5)); }
+        #[test] fn t9() { let mut x = l(); s9(&mut x); assert_eq!(x, [rep("a", 2, 1), lit("b")]); }
+    }
+}
+
+pub mod buffers {
+    use std::{collections::HashMap, mem};
+    pub struct Buf { pub l: Vec<String>, pub s: String, pub m: HashMap<u8, String>, pub o: Option<String>, pub n: usize }
+    pub fn b1(b: &mut Buf) -> usize { let mut l = vec!["x".to_string()]; mem::swap(&mut l, &mut b.l); l.push("y".into()); l.len() + b.l.len() * 10 }
+    pub fn b2(b: &mut Buf) -> String { let mut s = "new".to_string(); mem::swap(&mut b.s, &mut s); s.push('!'); s }
+    pub fn b3(b: &mut Buf) -> usize { let mut m = HashMap::new(); mem::swap(&mut m, &mut b.m); m.insert(9, "z".into()); m.len() * 10 + b.m.len() }
+    pub fn b4(b: &mut Buf) -> Option<String> { let mut o = None; mem::swap(&mut b.o, &mut o); let mut n = 5; mem::swap(&mut n, &mut b.n); b.n += n; o }
+    pub fn b5(b: &mut Buf) -> Vec<String> { let mut next = Vec::new(); for _ in 0..3 { mem::swap(&mut next, &mut b.l); next.push(format!("{}", next.len())); } next }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn b() -> Buf { Buf { l: vec!["a".into(), "b".into()], s: "old".into(), m: HashMap::from([(1, "c".into())]), o: Some("d".into()), n: 2 } }
+        #[test] fn t1() { let mut x = b(); assert_eq!(b1(&mut x), 13); assert_eq!(x.l, ["x"]); }
+        #[test] fn t2() { let mut x = b(); assert_eq!(b2(&mut x), "old!"); assert_eq!(x.s, "new"); }
+        #[test] fn t3() { let mut x = b(); assert_eq!(b3(&mut x), 20); assert_eq!(x.m.len(), 0); }
+        #[test] fn t4() { let mut x = b(); assert_eq!(b4(&mut x).as_deref(), Some("d")); assert_eq!((x.o, x.n), (None, 7)); }
+        #[test] fn t5() { let mut x = b(); assert_eq!(b5(&mut x), ["a", "b", "2", "3"]); assert_eq!(x.l, ["0"]); }
+    }
+}
+pub mod texts {
+    use std::borrow::Cow;
+    pub trait Put { fn put(&mut self, to: &mut String) -> usize; }
+    impl Put for Cow<'_, str> { fn put(&mut self, to: &mut String) -> usize { to.push_str(self.as_ref()); let s: &str = self.as_ref(); s.len() } }
+    impl Put for String { fn put(&mut self, to: &mut String) -> usize { to.push_str(self.as_ref()); (self.as_ref() as &[u8]).len() } }
+    pub fn all(c: Cow<str>, s: String) -> (String, usize) { let (mut c, mut s, mut o) = (c, s, String::new()); let n = c.put(&mut o) + s.put(&mut o); (o, n) }
+    #[cfg(test)] mod tests { use super::*; #[test] fn puts() { assert_eq!(all(Cow::Borrowed("ab"), "cde".into()), ("abcde".into(), 5)); assert_eq!(all(Cow::Owned("ab".into()), "é".into()), ("abé".into(), 4)); } }
+}
+pub mod readers {
+    use std::io::{self, BufRead, Write};
+    #[derive(Clone, Debug, Default, PartialEq)] pub struct Pos { byte: u64, line: u64 }
+    impl Pos { pub fn byte(&self) -> u64 { self.byte } pub fn set_byte(&mut self, b: u64) -> &mut Pos { self.byte = b; self } pub fn set_line(&mut self, l: u64) -> &mut Pos { self.line = l; self } }
+    #[derive(Debug)] pub enum Got { Empty, Full, EndsFull, Record, End }
+    pub struct Core { line: u64, table: Table }
+    impl Core { pub fn line(&self) -> u64 { self.line }
+        pub fn read(&mut self, i: &[u8], o: &mut [u8], e: &mut [usize]) -> (Got, usize, usize, usize) {
+            if i.is_empty() { return (Got::End, 0, 0, 0); }
+            let (mut n, mut m, mut k) = (0, 0, 0);
+            while n < i.len() { let b = i[n]; if b == b'\n' || b == b',' { if k >= e.len() { return (Got::EndsFull, n, m, k); } e[k] = m; k += 1; n += 1; if b == b'\n' { self.line += 1; return (Got::Record, n, m, k); } } else { if m >= o.len() { return (Got::Full, n, m, k); } o[m] = self.table.of(b); m += 1; n += 1; } }
+            (Got::Empty, n, m, k)
+        } }
+    pub struct Table { t: [u8; 256], next: usize }
+    impl Table { pub fn new() -> Table { Table { t: [0; 256], next: 1 } } pub fn of(&self, b: u8) -> u8 { b + self.t[b as usize] } }
+    impl Clone for Table { fn clone(&self) -> Table { let mut x = Table::new(); x.t.copy_from_slice(&self.t); x } }
+    #[derive(Clone)] pub struct Rec { f: Vec<u8>, e: Vec<usize>, len: usize, pos: Option<Pos> }
+    impl Rec { pub fn new() -> Rec { Rec { f: vec![], e: vec![], len: 0, pos: None } } pub fn clear(&mut self) { self.len = 0; } pub fn set_pos(&mut self, p: Option<Pos>) { self.pos = p; } pub fn parts(&mut self) -> (&mut Vec<u8>, &mut Vec<usize>) { (&mut self.f, &mut self.e) } pub fn more(&mut self) { let n = (self.f.len() * 2).max(4); self.f.resize(n, 0); } pub fn more_ends(&mut self) { let n = (self.e.len() * 2).max(4); self.e.resize(n, 0); } pub fn set_len(&mut self, n: usize) { self.len = n; } }
+    pub struct State { pos: Pos, eof: bool }
+    pub struct Reader<R> { core: Core, rdr: io::BufReader<R>, state: State }
+    impl<R: io::Read> Reader<R> {
+        pub fn new(r: R) -> Reader<R> { Reader { core: Core { line: 1, table: Table::new().clone() }, rdr: io::BufReader::with_capacity(8, r), state: State { pos: Pos { byte: 0, line: 1 }, eof: false } } }
+        pub fn read(&mut self, rec: &mut Rec) -> io::Result<bool> {
+            use Got::*;
+            rec.clear(); rec.set_pos(Some(self.state.pos.clone()));
+            if self.state.eof { return Ok(false); }
+            let (mut out, mut end) = (0, 0);
+            loop {
+                let (res, nin, nout, nend) = { let r = self.rdr.fill_buf(); if r.is_err() { self.state.eof = true; } let i = r?; let (f, e) = rec.parts(); self.core.read(i, &mut f[out..], &mut e[end..]) };
+                self.rdr.consume(nin);
+                let byte = self.state.pos.byte();
+                self.state.pos.set_byte(byte + nin as u64).set_line(self.core.line());
+                out += nout; end += nend;
+                match res { Empty => continue, Full => { rec.more(); continue; } EndsFull => { rec.more_ends(); continue; } Record => { rec.set_len(end); return Ok(true); } End => { self.state.eof = true; return Ok(false); } }
+            }
+        }
+    }
+    pub trait Show { fn show<O: Out>(&self, o: O) -> io::Result<()>; }
+    pub trait Out { fn num(self, n: i64) -> io::Result<()>; }
+    impl Show for i64 { fn show<O: Out>(&self, o: O) -> io::Result<()> { o.num(*self) } }
+    pub struct Writer<W> { w: W, n: usize }
+    pub struct Line<'w, W: 'w + Write> { w: &'w mut Writer<W> }
+    impl<'a, 'w, W: Write> Out for &'a mut Line<'w, W> { fn num(self, n: i64) -> io::Result<()> { self.w.n += 1; writeln!(self.w.w, "{n}") } }
+    pub fn show<S: Show, W: Write>(w: &mut Writer<W>, s: S) -> io::Result<()> { s.show(&mut Line { w }) }
+    #[cfg(test)] mod tests { use super::*;
+        #[test] fn reads() { let mut r = Reader::new(&b"ab,cdef\ngh\nx"[..]); let mut c = Rec::new(); assert!(r.read(&mut c).unwrap()); assert_eq!((c.len, c.pos.clone()), (2, Some(Pos { byte: 0, line: 1 }))); assert!(r.read(&mut c).unwrap()); assert_eq!(c.pos, Some(Pos { byte: 8, line: 2 })); assert_eq!(r.state.pos, Pos { byte: 11, line: 3 }); assert!(!r.read(&mut c).unwrap()); }
+        #[test] fn shows() { let mut w = Writer { w: vec![], n: 0 }; show(&mut w, 5i64).unwrap(); assert_eq!((w.w.as_slice(), w.n), (&b"5\n"[..], 1)); }
+    }
+}
+pub mod chained {
+    use super::readers::Pos;
+    pub struct St { pub pos: Pos, pub n: usize } pub struct Rd { pub st: St, pub line: u64 }
+    impl Rd { pub fn line(&self) -> u64 { self.line }
+        pub fn a1(&mut self) { self.st.pos.set_byte(5).set_line(self.line); }
+        pub fn a2(&mut self) { let l = self.line(); self.st.pos.set_byte(6).set_line(l); }
+        pub fn a3(&mut self) { self.st.pos.set_byte(7); self.st.pos.set_line(9); }
+        pub fn a4(&mut self) -> Pos { let o = self.st.pos.clone(); self.st.pos.set_byte(8).set_line(self.line + 1); let b = self.st.pos.byte(); self.st.pos.set_byte(b + 1); o }
+        pub fn a5(&mut self) { loop { let (a, b) = { let s = &mut self.st; s.n += 1; (s.n, self.line) }; let b0 = self.st.pos.byte(); self.st.pos.set_byte(b0 + a as u64).set_line(b); if a == 3 { return; } self.line += 1; } } }
+    #[cfg(test)] mod tests { use super::*; fn p(b: u64, l: u64) -> Pos { let mut p = Pos::default(); p.set_byte(b).set_line(l); p } fn r() -> Rd { Rd { st: St { pos: p(0, 1), n: 0 }, line: 3 } }
+        #[test] fn a1() { let mut r = r(); r.a1(); assert_eq!(r.st.pos, p(5, 3)); } #[test] fn a2() { let mut r = r(); r.a2(); assert_eq!(r.st.pos, p(6, 3)); } #[test] fn a3() { let mut r = r(); r.a3(); assert_eq!(r.st.pos, p(7, 9)); }
+        #[test] fn a4() { let mut r = r(); assert_eq!(r.a4(), p(0, 1)); assert_eq!(r.st.pos, p(9, 4)); } #[test] fn a5() { let mut r = r(); r.a5(); assert_eq!(r.st.pos, p(6, 5)); }
+    }
+}

@@ -103,7 +103,7 @@ fn key<K>(k: &K) -> V { copy(k) }
 pub fn arg<X>(v: V, mutable: bool) -> Option<Arg<X>> { Shape::arg(v, mutable) }
 pub fn fits<X>(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) }
 fn whole(v: &V) -> bool {
-    match v { V::Ext(x) => x.whole(), V::A(a) => a.v.borrow().iter().all(whole), V::D(d) => d.f.borrow().iter().all(whole), V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
+    match v { V::Ext(x) => x.whole(), V::A(a) => a.v.borrow().iter().all(whole), V::D(d) => { let p = crate::rt::current(); /* What a reference points to is not taken. */ let refs: Vec<bool> = if d.tid > crate::value::ERROR { p.types.get(d.tid as usize).and_then(|t| t.variants.get(d.var.get() as usize)).map_or(vec![], |v| v.ftypes.iter().map(|t| matches!(t, syn::Type::Reference(_))).collect()) } else { vec![] }; d.f.borrow().iter().enumerate().all(|(i, v)| refs.get(i).copied().unwrap_or(false) || whole(v)) } V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
 }
 /// An argument that has to stay for good.
 pub fn stay<X>(a: Arg<X>) -> *mut X { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }

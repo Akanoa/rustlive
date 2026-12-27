@@ -15,7 +15,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  sqrt powi powf floor ceil round trunc fract sin cos tan atan2 exp ln log10 log2 is_nan to_radians hypot mul_add is_finite
  is_digit to_digit is_ascii_digit is_alphabetic is_ascii_alphabetic is_alphanumeric is_ascii_alphanumeric is_numeric is_whitespace is_ascii_whitespace is_uppercase is_lowercase is_ascii_uppercase is_ascii_lowercase is_ascii_punctuation to_ascii_uppercase to_ascii_lowercase to_uppercase to_lowercase len_utf8
  len is_empty chars bytes as_bytes char_indices trim trim_start trim_end trim_matches trim_start_matches trim_end_matches split split_whitespace lines contains starts_with ends_with find rfind replace parse push push_str pop clear insert remove truncate repeat strip_prefix strip_suffix split_once rsplit_once splitn eq_ignore_ascii_case write_str
- swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain retain resize fill capacity push_back push_front pop_front pop_back front back
+ swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain splice retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
  is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
  filter_map flat_map enumerate rev skip chain take_while skip_while step_by peekable next peek next_if sum product count min_by max_by min_by_key max_by_key fold any all find_map position for_each collect nth partition unzip map_while inspect cycle try_fold try_for_each reduce rposition rfold inspect_err fill_with resize_with next_back nth_back is_none_or is_ok_and is_err_and
@@ -377,6 +377,8 @@ impl In {
             (V::A(a), V::A(b)) => if !Rc::ptr_eq(a, b) { let f = b.v.borrow().clone(); *a.v.borrow_mut() = f; },
             (V::S(a), V::S(b)) => if !Rc::ptr_eq(a, b) { let f = b.borrow().clone(); *a.borrow_mut() = f; },
             (V::M(a), V::M(b)) => if !Rc::ptr_eq(a, b) { let f = std::mem::take(&mut *b.m.borrow_mut()); *a.m.borrow_mut() = f; },
+            // One of ours gets what is in one of theirs, which stays where it is as long as somebody has a part of it.
+            (V::D(_) | V::A(_) | V::S(_) | V::M(_), V::Ext(_)) => { let o = self.d(v.clone()); if let V::Ext(_) = o { return un("assigning through this reference"); } return self.write(t, o); }
             _ => return un("assigning through this reference"),
         }
         Ok(())
@@ -1010,14 +1012,18 @@ impl In {
     fn detach(&self, r: &V) -> V {
         match self.strip(r.clone()) { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().clone()), copy: a.copy })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }
     }
+    /// Something goes where `old` was taken from. If it cannot, that is put back: nobody
+    /// must find a hole in memory of others.
+    fn fill(&mut self, at: &V, v: V, old: &V) -> R<()> { let r = self.write(at, v); if r.is_err() { self.refill(at, old); } r }
+    fn refill(&mut self, at: &V, old: &V) { if let V::Ext(x) = self.strip(at.clone()) { if crate::value::hollow(&V::Ext(x.clone())) { x.put(old.clone()); } } }
     fn builtin(&mut self, b: &str, mut a: Vec<V>) -> R {
         // Values of others: only compiled code can make another one, or put one where another was.
         if matches!(b, "take" | "swap" | "replace") && matches!(self.d(a[0].clone()), V::Ext(_)) { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("mem::{b}\nstd::mem::{b}"), &mut a, None) { return r; } }
         Ok(match b {
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
-            "take" => { let now = self.d(a[0].clone()); let e = match &now { V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.write(&a[0], e)?; old }
-            "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.write(&a[0], v)?; old }
-            "swap" => { let x = self.detach(&a[0]); let y = self.detach(&a[1]); self.write(&a[0], y)?; self.write(&a[1], x)?; V::Unit }
+            "take" => { let now = self.d(a[0].clone()); let e = match &now { V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.fill(&a[0], e, &old)?; old }
+            "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.fill(&a[0], v, &old)?; old }
+            "swap" => { let x = self.detach(&a[0]); let y = self.detach(&a[1]); if let Err(e) = self.fill(&a[0], y.clone(), &x) { self.refill(&a[1], &y); return Err(e); } self.fill(&a[1], x, &y)?; V::Unit }
             "iter_eq" | "iter_ne" | "iter_lt" | "iter_le" | "iter_gt" | "iter_ge" | "iter_cmp" | "iter_partial_cmp" => {
                 let (y, x) = (a.pop().unwrap(), a.pop().unwrap()); let (mut x, mut y) = (self.to_it(x, false)?, self.to_it(y, false)?);
                 if matches!(b, "iter_eq" | "iter_ne") { let same = loop { match (self.next(&mut x)?, self.next(&mut y)?) { (None, None) => break true, (Some(a), Some(b)) => { let (a, b) = (self.strip(a), self.strip(b)); if !self.eq(&a, &b)? { break false; } } _ => break false } }; return Ok(V::Bool(same == (b == "iter_eq"))); }

@@ -923,6 +923,8 @@ impl Gen {
                 }
             }
             if matches!(two_plain(&c.path).as_str(), "Box::new" | "Rc::new" | "Arc::new") && c.params.first().map_or(false, |p| p.starts_with("{closure@") || fn_item(p).is_some()) { note('i', ""); continue; }
+            // For us a `Box<T>` is the `T` in it, so what these point to is there already. A wrapper would make another box.
+            if matches!(fname, "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "deref" | "deref_mut") && c.path.starts_with("<std::boxed::Box<") && c.params.first().map_or(false, |p| { let p = behind(p).trim_start_matches("mut "); p.starts_with("std::boxed::Box<") && !["dyn ", "[", "str>", "(dyn "].iter().any(|s| p[16..].starts_with(s)) }) { note('i', ""); continue; }
             // A raw pointer into what we keep would point to a copy of it. And formats like `{:x}` of
             // a type that is not a number, or `{:p}`, need the type itself.
             let shapes = c.path.starts_with("core::fmt::rt::Argument::") && match fname { "new_pointer" => true, "new_lower_hex" | "new_upper_hex" | "new_binary" | "new_octal" | "new_lower_exp" | "new_upper_exp" => c.params.first().map_or(true, |p| { let mut p = p.as_str(); while let Some(r) = p.strip_prefix('&') { p = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; } p = p.trim_start_matches("mut "); !matches!(p, "f32" | "f64") && crate::value::T::parse(p).is_none() }), _ => false };
