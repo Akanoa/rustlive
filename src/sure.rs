@@ -133,6 +133,8 @@ pub fn only_ours(t: &Type) -> bool {
         _ => false,
     }
 }
+/// `&'a mut ..`
+pub fn lends(t: &str) -> bool { let Some(r) = t.trim().strip_prefix('&') else { return false }; let r = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; r.trim_start().starts_with("mut ") }
 /// The name of a type behind its `&`, if it has one: `Vec` for `&'a mut std::vec::Vec<u8>`.
 pub fn head(t: &str) -> Option<&str> {
     let mut t = t.trim(); while let Some(r) = t.strip_prefix('&') { let r = if r.starts_with('\'') { r.split_once(' ')?.1 } else { r }; t = r.trim_start(); t = t.strip_prefix("mut ").unwrap_or(t); }

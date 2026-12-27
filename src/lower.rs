@@ -942,7 +942,7 @@ impl<'p> Lw<'p> {
         // `*a = b.clone()`
         if name == "clone_from" && a.len() == 1 && self.known.get(&(place, (0, 0))).map_or(false, |s| s.path.contains(" as std::clone::Clone>::")) { let mut a = a; let b = N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()); let at = self.place(&m.receiver); return N::Assign(Pl::Deref(bx(N::RefMut(at))), bx(b)); }
         let to = self.whose(place);
-        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| crate::sure::head(s.params.first()?)).map(Rc::from), ..Who::is(to) }); }
+        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| { let p = s.params.first()?; /* What changes in there, the guard has to know. */ if crate::sure::lends(p) { return None; } crate::sure::head(p) }).map(Rc::from), ..Who::is(to) }); }
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::any())

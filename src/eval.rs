@@ -414,7 +414,7 @@ impl In {
         if !self.p.guards && !matches!(n, N::Index(..)) { return self.ev(n); }
         match n {
             N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if v.is_obj() || v.is_ptr() { v } else { V::PField(d, i) }) } Err(b) => self.field_of(b, f) } }
-            N::Index(b, i) => { let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.evd(i)?; self.index_mut(me, b, i) }
+            N::Index(b, i) => { let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.evd(i)?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.borrow().len())?; let c = l.v.borrow()[n].clone(); return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
             // `**x`, where `x` is a reference: the inner one only follows that.
             N::Deref(x) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
             _ => self.ev(n),
@@ -430,6 +430,8 @@ impl In {
     fn list_mut(&mut self, b: V) -> R {
         let o = self.d(b.clone());
         if let V::D(d) = &o { if let Some(g) = self.deref_mut_fn(d.tid) { if self.p.method(&self.p.types[d.tid as usize].key, "index_mut").is_none() { let me = self.strip(b); let t = self.call(g, vec![me])?; self.temps.push(t.clone()); return Ok(self.d(t)); } } }
+        // `lock.lock().unwrap()[0] = x`
+        if let V::Ext(x) = &o { if !x.opens() { if let Some(l @ (V::A(_) | V::M(_))) = self.look(x) { return Ok(l); } } }
         Ok(o)
     }
     fn ref_mut(&mut self, p: &Pl) -> R {

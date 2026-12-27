@@ -1,76 +1,76 @@
 #![allow(warnings)]
 use crate::kinds::*;
-pub fn float_f32_a_trunc_9703(a: f32, b: f32) -> f32 { a.trunc() }
-pub fn float_f32_a_recip_9711(a: f32, b: f32) -> f32 { a.recip() }
-pub fn float_f32_a_min_b_9719(a: f32, b: f32) -> f32 { a.min(b) }
-pub fn float_f32_a_rem_euclid_b_9727(a: f32, b: f32) -> f32 { a.rem_euclid(b) }
-pub fn float_f32_a_is_sign_negative_9735(a: f32, b: f32) -> bool { a.is_sign_negative() }
-pub fn float_f32_a_to_string_9743(a: f32, b: f32) -> String { a.to_string() }
-pub fn float_f32_a_as_i64_as_n_9751(a: f32, b: f32) -> f32 { a as i64 as f32 }
-pub fn float_f32_a_b_9759(a: f32, b: f32) -> bool { a == b }
-pub fn float_f32_n_epsilon_9767(a: f32, b: f32) -> f32 { f32::EPSILON }
-pub fn float_f32_a_100_0_round_100_0_9775(a: f32, b: f32) -> f32 { (a * 100.0).round() / 100.0 }
-pub fn float_f32_a_b_1_0_iter_sum_n_3_0_9783(a: f32, b: f32) -> f32 { [a, b, 1.0].iter().sum::<f32>() / 3.0 }
-pub fn float_f32_let_mut_v_vec_a_b_1_0_v_sort_9791(a: f32, b: f32) -> Vec<f32> { { let mut v = vec![a, b, 1.0]; v.sort_by(|x, y| y.total_cmp(x)); v } }
-pub fn float_f32_0_3_map_i_i_as_n_a_collect_v_9799(a: f32, b: f32) -> Vec<f32> { (0..3).map(|i| i as f32 * a).collect::<Vec<f32>>() }
-pub fn dur_a_subsec_millis_9807(a: Duration) -> u32 { a.subsec_millis() }
-pub fn dur_a_a_iter_sum_duration_9815(a: Duration) -> Duration { [a, a].iter().sum::<Duration>() }
-pub fn pathb_a_file_name_map_n_n_to_strin_9823(a: &PathBuf) -> Option<String> { a.file_name().map(|n| n.to_string_lossy().into_owned()) }
-pub fn pathb_a_extension_and_then_e_e_to__9831<'a>(a: &'a PathBuf) -> Option<&'a str> { a.extension().and_then(|e| e.to_str()) }
-pub fn pathb_a_display_to_string_9839(a: &PathBuf) -> String { a.display().to_string() }
-pub fn pathb_a_ends_with_c_rs_9847(a: &PathBuf) -> bool { a.ends_with("c.rs") }
-pub fn pathb_a_exists_9855(a: &PathBuf) -> bool { a.exists() }
-pub fn pathb_a_iter_count_9863(a: &PathBuf) -> usize { a.iter().count() }
-pub fn pathm_a_a_join_q_9872(a: &mut PathBuf) { *a = a.join("q"); }
-pub fn own_s_s_as_str_9880<'a>(s: &'a Own) -> &'a str { s.s.as_str() }
-pub fn own_s_own_new_4_9888(s: &Own) -> bool { s < &Own::new(4, "") }
-pub fn own_s_clone_iter_map_own_twice_s_9896(s: &Own) -> i64 { [s.clone()].iter().map(Own::twice).sum::<i64>() }
-pub fn own_let_own_n_s_s_n_s_len_as_i64_9904(s: &mut Own) { { let Own { n, s } = s; *n = s.len() as i64; s.push('!'); } }
-pub fn own_let_t_mut_s_t_n_5_t_s_push_s_9912(s: &mut Own) -> usize { { let t = &mut *s; t.n = 5; t.s.push_str("t"); t.len() } }
-pub fn own_rc_new_s_9920(s: Own) -> Rc<Own> { Rc::new(s) }
-pub fn own_if_let_kind_two_n_k_some_n_e_9928(k: &Kind) -> Option<i32> { if let Kind::Two(n) = k { Some(*n) } else { None } }
-pub fn own_use_kind_match_k_one_1_two_2_9936(k: &Kind) -> i32 { { use Kind::*; match k { One => 1, Two(..) => 2, Named { .. } => 3 } } }
-pub fn own_match_std_mem_take_mut_k_kin_9944(k: &mut Kind) -> i32 { match std::mem::take(&mut *k) { Kind::Two(n) => { *k = Kind::Two(n + 1); n } _ => 0 } }
-pub fn hold_h_x_s_len_9952(h: &Holder<Own>) -> usize { h.x.s.len() }
-pub fn holdm_h_x_s_push_str_h_name_9961(h: &mut Holder<Own>) { h.x.s.push_str(&h.name); }
-pub fn fun_l_iter_map_f_collect_9969(l: &[Own], f: impl Fn(&Own) -> i64) -> Vec<i64> { l.iter().map(f).collect() }
-pub fn fun_s_into_len_9977(s: impl Into<String>) -> usize { s.into().len() }
-pub fn fun_box_new_0_n_filter_x_x_2_0_9985(n: i32) -> Box<dyn Iterator<Item = i32>> { Box::new((0..n).filter(|x| x % 2 == 0)) }
+pub fn optref_string_if_let_some_holder_x_some_x__here_12124(_n: i32) -> (i64, Option<Holder<Option<String>>>) { let mut v: Option<Holder<Option<String>>> = Some(Holder { id: 1, x: Some("cc".to_string()), name: "n".to_string() }); let r = { let a = &v; if let Some(Holder { x: Some(x), id, .. }) = a { x.len() as i64 + *id as i64 } else { 0 } }; (r, v) }
+pub fn optref_pair_a_as_ref_map_h_h_id_unwrap_o_12134(a: &Option<Holder<Option<Pair>>>) -> u32 { a.as_ref().map(|h| h.id).unwrap_or(0) }
+pub fn optref_i32_if_let_some_h_a_as_mut_h_x_t_12144(a: &mut Option<Holder<Option<i32>>>) { if let Some(h) = a.as_mut() { h.x.take(); h.id += 1; } }
+pub fn optref_kind_if_let_some_holder_x_some_x__in_12154(h: &mut Holder<Option<Holder<Option<Kind>>>>) { if let Some(Holder { x: Some(x), .. }) = (&mut h.x) { *x = Kind::One; } }
+pub fn optref_opt_a_as_mut_and_then_h_h_x_take_in_12164(h: &mut Holder<Option<Holder<Option<Option<String>>>>>) -> Option<Option<String>> { h.x.as_mut().and_then(|h| h.x.take()) }
+pub fn optref_text_a_take_map_h_h_name_12174(a: &mut Option<Holder<Option<&'static str>>>) -> Option<String> { a.take().map(|h| h.name) }
+pub fn boxhold_tup_a_id_here_12184(_n: i32) -> (u32, Box<Holder<(i32, String)>>) { #[allow(unused_mut)] let mut a: Box<Holder<(i32, String)>> = Box::new(Holder { id: 1, x: (3, "c".to_string()), name: "n".to_string() }); let r = { a.id }; (r, a) }
+pub fn boxhold_own_a_x_12194<'a>(a: &'a Box<Holder<Own>>) -> &'a Own { &a.x }
+pub fn boxhold_pair_let_h_a_h_id_in_12204(h: &Holder<Box<Holder<Pair>>>) -> u32 { { let h = &**(&h.x); h.id } }
+pub fn boxhold_own_a_id_1_12216(a: &mut Box<Holder<Own>>) { a.id += 1; }
+pub fn boxhold_pair_a_name_push_12226(a: &mut Box<Holder<Pair>>) { a.name.push('!'); }
+pub fn boxhold_i32_let_h_mut_a_h_x_2_h_id_0_in_12236(h: &mut Holder<Box<Holder<i32>>>) { { let h = &mut **(&mut h.x); h.x = 2; h.id = 0; } }
+pub fn boxhold_kind_std_mem_replace_mut_a_x_1_in_12246(h: &mut Holder<Box<Holder<Kind>>>) -> Kind { std::mem::replace(&mut h.x.x, Kind::One) }
+pub fn boxhold_boxed_a_x_12256(a: Box<Holder<Box<Own>>>) -> Box<Own> { a.x }
+pub fn boxhold_pair_a_name_12266(a: Box<Holder<Pair>>) -> String { (*a).name }
+pub fn rchold_i32_a_x_iter_map_x_k_sum_i64_here_12276(_n: i32) -> (i64, Rc<Holder<Vec<i32>>>) { #[allow(unused_mut)] let mut a: Rc<Holder<Vec<i32>>> = Rc::new(Holder { id: 1, x: vec![3, 1], name: "n".to_string() }); let r = { a.x.iter().map(|x| *x as i64).sum::<i64>() }; (r, a) }
+pub fn rchold_f64_a_name_as_str_in_12286<'a>(h: &'a Holder<Rc<Holder<Vec<f64>>>>) -> &'a str { h.x.name.as_str() }
+pub fn rchold_i32_a_x_first_in_12296<'a>(h: &'a Holder<Rc<Holder<Vec<i32>>>>) -> Option<&'a i32> { h.x.x.first() }
+pub fn cellmap_f64_a_borrow_len_12306(a: &RefCell<HashMap<String, f64>>) -> usize { a.borrow().len() }
+pub fn cellmap_boxed_a_borrow_contains_key_a_in_12316(h: &Holder<RefCell<HashMap<String, Box<Own>>>>) -> bool { h.x.borrow().contains_key("a") }
+pub fn cellmap_text_a_borrow_get_a_map_x_k_in_12326(h: &Holder<RefCell<HashMap<String, &'static str>>>) -> Option<i64> { h.x.borrow().get("a").map(|x| x.len() as i64) }
+pub fn cellmap_u64_a_borrow_a_clone_12336(a: &RefCell<HashMap<String, u64>>) -> u64 { a.borrow()["a"].clone() }
+pub fn cellmap_pair_a_borrow_mut_insert_b_to_str_here_12346(_n: i32) -> (Option<Pair>, RefCell<HashMap<String, Pair>>) { #[allow(unused_mut)] let mut a: RefCell<HashMap<String, Pair>> = RefCell::new(HashMap::from([("a".to_string(), Pair(3, 1))])); let r = { a.borrow_mut().insert("b".to_string(), Pair(1, 2)) }; (r, a) }
+pub fn cellmap_i32_a_borrow_mut_entry_c_into_or_here_12356(_n: i32) -> ((), RefCell<HashMap<String, i32>>) { #[allow(unused_mut)] let mut a: RefCell<HashMap<String, i32>> = RefCell::new(HashMap::from([("a".to_string(), 3)])); let r = { a.borrow_mut().entry("c".into()).or_insert(1); }; (r, a) }
+pub fn cellmap_f64_let_mut_m_a_borrow_mut_if_m__here_12367(_n: i32) -> (usize, RefCell<HashMap<String, f64>>) { #[allow(unused_mut)] let mut a: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::from([("a".to_string(), 3.5)])); let r = { { let mut m = a.borrow_mut(); if !m.contains_key("z") { m.insert("z".into(), 2.25); } m.len() } }; (r, a) }
+pub fn cellmap_boxed_a_borrow_mut_clear_here_12377(_n: i32) -> ((), RefCell<HashMap<String, Box<Own>>>) { #[allow(unused_mut)] let mut a: RefCell<HashMap<String, Box<Own>>> = RefCell::new(HashMap::from([("a".to_string(), Box::new(Own::new(3, "c")))])); let r = { a.borrow_mut().clear(); }; (r, a) }
+pub fn cellmap_kind_a_borrow_mut_values_mut_for__12387(a: &RefCell<HashMap<String, Kind>>) { a.borrow_mut().values_mut().for_each(|x| *x = Kind::One); }
+pub fn cellopt_opt_a_borrow_as_ref_map_x_k_12397(a: &RefCell<Option<Option<String>>>) -> Option<i64> { a.borrow().as_ref().map(|x| x.iter().count() as i64) }
+pub fn cellopt_char_a_borrow_clone_in_12407(h: &Holder<RefCell<Option<char>>>) -> Option<char> { h.x.borrow().clone() }
+pub fn cellopt_kind_a_borrow_mut_some_1_12417(a: &RefCell<Option<Kind>>) { *a.borrow_mut() = Some(Kind::One); }
+pub fn cellopt_opt_a_replace_none_in_12427(h: &Holder<RefCell<Option<Option<String>>>>) -> Option<Option<String>> { h.x.replace(None) }
+pub fn cellopt_own_a_borrow_mut_replace_1_in_12437(h: &Holder<RefCell<Option<Own>>>) -> Option<Own> { h.x.borrow_mut().replace(Own::new(1, "a")) }
+pub fn cellopt_tup_if_let_some_x_mut_a_borrow_m_12447(a: &RefCell<Option<(i32, String)>>) { if let Some(x) = &mut *a.borrow_mut() { *x = (1, "a".to_string()); } }
+pub fn cellopt_string_if_let_some_x_a_borrow_as_re_here_12457(_n: i32) -> (i64, RefCell<Option<String>>) { #[allow(unused_mut)] let mut a: RefCell<Option<String>> = RefCell::new(Some("cc".to_string())); let r = { if let Some(x) = a.borrow().as_ref() { x.len() as i64 } else { 0 } }; (r, a) }
+pub fn cellopt_f64_a_borrow_mut_get_or_insert_1_here_12467(_n: i32) -> ((), RefCell<Option<f64>>) { #[allow(unused_mut)] let mut a: RefCell<Option<f64>> = RefCell::new(Some(3.5)); let r = { a.borrow_mut().get_or_insert(1.0); }; (r, a) }
+pub fn cellopt_i32_a_take_12477(a: &RefCell<Option<i32>>) -> Option<i32> { a.take() }
 pub fn run(t: &mut Told) {
-    t.one("c3::float_f32_a_trunc_9703", || { let r = format!("{:?}", { float_f32_a_trunc_9703(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_recip_9711", || { let r = format!("{:?}", { float_f32_a_recip_9711(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_min_b_9719", || { let r = format!("{:?}", { float_f32_a_min_b_9719(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_rem_euclid_b_9727", || { let r = format!("{:?}", { float_f32_a_rem_euclid_b_9727(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_is_sign_negative_9735", || { let r = format!("{:?}", { float_f32_a_is_sign_negative_9735(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_to_string_9743", || { let r = format!("{:?}", { float_f32_a_to_string_9743(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_as_i64_as_n_9751", || { let r = format!("{:?}", { float_f32_a_as_i64_as_n_9751(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_b_9759", || { let r = format!("{:?}", { float_f32_a_b_9759(2.75, 0.5) }); r });
-    t.one("c3::float_f32_n_epsilon_9767", || { let r = format!("{:?}", { float_f32_n_epsilon_9767(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_100_0_round_100_0_9775", || { let r = format!("{:?}", { float_f32_a_100_0_round_100_0_9775(2.75, 0.5) }); r });
-    t.one("c3::float_f32_a_b_1_0_iter_sum_n_3_0_9783", || { let r = format!("{:?}", { float_f32_a_b_1_0_iter_sum_n_3_0_9783(2.75, 0.5) }); r });
-    t.one("c3::float_f32_let_mut_v_vec_a_b_1_0_v_sort_9791", || { let r = format!("{:?}", { float_f32_let_mut_v_vec_a_b_1_0_v_sort_9791(2.75, 0.5) }); r });
-    t.one("c3::float_f32_0_3_map_i_i_as_n_a_collect_v_9799", || { let r = format!("{:?}", { float_f32_0_3_map_i_i_as_n_a_collect_v_9799(2.75, 0.5) }); r });
-    t.one("c3::dur_a_subsec_millis_9807", || { let r = format!("{:?}", { dur_a_subsec_millis_9807(Duration::from_millis(1500)) }); r });
-    t.one("c3::dur_a_a_iter_sum_duration_9815", || { let r = format!("{:?}", { dur_a_a_iter_sum_duration_9815(Duration::from_millis(1500)) }); r });
-    t.one("c3::pathb_a_file_name_map_n_n_to_strin_9823", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_file_name_map_n_n_to_strin_9823(&p0) }); r });
-    t.one("c3::pathb_a_extension_and_then_e_e_to__9831", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_extension_and_then_e_e_to__9831(&p0) }); r });
-    t.one("c3::pathb_a_display_to_string_9839", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_display_to_string_9839(&p0) }); r });
-    t.one("c3::pathb_a_ends_with_c_rs_9847", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_ends_with_c_rs_9847(&p0) }); r });
-    t.one("c3::pathb_a_exists_9855", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_exists_9855(&p0) }); r });
-    t.one("c3::pathb_a_iter_count_9863", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathb_a_iter_count_9863(&p0) }); r });
-    t.one("c3::pathm_a_a_join_q_9872", || { let mut p0: PathBuf = PathBuf::from("/a/b/c.rs"); let r = format!("{:?}", { pathm_a_a_join_q_9872(&mut p0) }); r + &format!(" | {:?}", p0) });
-    t.one("c3::own_s_s_as_str_9880", || { let mut p0: Own = Own::new(3, "abc"); let r = format!("{:?}", { own_s_s_as_str_9880(&p0) }); r });
-    t.one("c3::own_s_own_new_4_9888", || { let mut p0: Own = Own::new(3, "abc"); let r = format!("{:?}", { own_s_own_new_4_9888(&p0) }); r });
-    t.one("c3::own_s_clone_iter_map_own_twice_s_9896", || { let mut p0: Own = Own::new(3, "abc"); let r = format!("{:?}", { own_s_clone_iter_map_own_twice_s_9896(&p0) }); r });
-    t.one("c3::own_let_own_n_s_s_n_s_len_as_i64_9904", || { let mut p0: Own = Own::new(3, "abc"); let r = format!("{:?}", { own_let_own_n_s_s_n_s_len_as_i64_9904(&mut p0) }); r + &format!(" | {:?}", p0) });
-    t.one("c3::own_let_t_mut_s_t_n_5_t_s_push_s_9912", || { let mut p0: Own = Own::new(3, "abc"); let r = format!("{:?}", { own_let_t_mut_s_t_n_5_t_s_push_s_9912(&mut p0) }); r + &format!(" | {:?}", p0) });
-    t.one("c3::own_rc_new_s_9920", || { let r = format!("{:?}", { own_rc_new_s_9920(Own::new(3, "abc")) }); r });
-    t.one("c3::own_if_let_kind_two_n_k_some_n_e_9928", || { let mut p0: Kind = Kind::Named { a: 2, b: "bb".to_string() }; let r = format!("{:?}", { own_if_let_kind_two_n_k_some_n_e_9928(&p0) }); r });
-    t.one("c3::own_use_kind_match_k_one_1_two_2_9936", || { let mut p0: Kind = Kind::Named { a: 2, b: "bb".to_string() }; let r = format!("{:?}", { own_use_kind_match_k_one_1_two_2_9936(&p0) }); r });
-    t.one("c3::own_match_std_mem_take_mut_k_kin_9944", || { let mut p0: Kind = Kind::Two(4); let r = format!("{:?}", { own_match_std_mem_take_mut_k_kin_9944(&mut p0) }); r + &format!(" | {:?}", p0) });
-    t.one("c3::hold_h_x_s_len_9952", || { let mut p0: Holder<Own> = Holder { id: 1, x: Own::new(3, "abc"), name: "nm".to_string() }; let r = format!("{:?}", { hold_h_x_s_len_9952(&p0) }); r });
-    t.one("c3::holdm_h_x_s_push_str_h_name_9961", || { let mut p0: Holder<Own> = Holder { id: 1, x: Own::new(3, "abc"), name: "nm".to_string() }; let r = format!("{:?}", { holdm_h_x_s_push_str_h_name_9961(&mut p0) }); r + &format!(" | {:?}", p0) });
-    t.one("c3::fun_l_iter_map_f_collect_9969", || { let r = format!("{:?}", { fun_l_iter_map_f_collect_9969(&[Own::new(1, "a"), Own::new(2, "b")], |x| x.n * 2) }); r });
-    t.one("c3::fun_s_into_len_9977", || { let r = format!("{:?}", { fun_s_into_len_9977("abc") }); r });
-    t.one("c3::fun_box_new_0_n_filter_x_x_2_0_9985", || { let r = format!("{:?}", { fun_box_new_0_n_filter_x_x_2_0_9985(5).collect::<Vec<_>>() }); r });
+    t.one("c3::optref_string_if_let_some_holder_x_some_x__here_12124", || { let r = format!("{:?}", { optref_string_if_let_some_holder_x_some_x__here_12124(1) }); r });
+    t.one("c3::optref_pair_a_as_ref_map_h_h_id_unwrap_o_12134", || { let mut p0: Option<Holder<Option<Pair>>> = Some(Holder { id: 1, x: Some(Pair(3, 1)), name: "n".to_string() }); let r = format!("{:?}", { optref_pair_a_as_ref_map_h_h_id_unwrap_o_12134(&p0) }); r });
+    t.one("c3::optref_i32_if_let_some_h_a_as_mut_h_x_t_12144", || { let mut p0: Option<Holder<Option<i32>>> = Some(Holder { id: 1, x: Some(3), name: "n".to_string() }); let r = format!("{:?}", { optref_i32_if_let_some_h_a_as_mut_h_x_t_12144(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::optref_kind_if_let_some_holder_x_some_x__in_12154", || { let mut p0: Holder<Option<Holder<Option<Kind>>>> = Holder { id: 7, x: Some(Holder { id: 1, x: Some(Kind::Two(3)), name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { optref_kind_if_let_some_holder_x_some_x__in_12154(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::optref_opt_a_as_mut_and_then_h_h_x_take_in_12164", || { let mut p0: Holder<Option<Holder<Option<Option<String>>>>> = Holder { id: 7, x: Some(Holder { id: 1, x: Some(Some("c".to_string())), name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { optref_opt_a_as_mut_and_then_h_h_x_take_in_12164(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::optref_text_a_take_map_h_h_name_12174", || { let mut p0: Option<Holder<Option<&'static str>>> = Some(Holder { id: 1, x: Some("cc"), name: "n".to_string() }); let r = format!("{:?}", { optref_text_a_take_map_h_h_name_12174(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::boxhold_tup_a_id_here_12184", || { let r = format!("{:?}", { boxhold_tup_a_id_here_12184(1) }); r });
+    t.one("c3::boxhold_own_a_x_12194", || { let mut p0: Box<Holder<Own>> = Box::new(Holder { id: 1, x: Own::new(3, "c"), name: "n".to_string() }); let r = format!("{:?}", { boxhold_own_a_x_12194(&p0) }); r });
+    t.one("c3::boxhold_pair_let_h_a_h_id_in_12204", || { let mut p0: Holder<Box<Holder<Pair>>> = Holder { id: 7, x: Box::new(Holder { id: 1, x: Pair(3, 1), name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { boxhold_pair_let_h_a_h_id_in_12204(&p0) }); r });
+    t.one("c3::boxhold_own_a_id_1_12216", || { let mut p0: Box<Holder<Own>> = Box::new(Holder { id: 1, x: Own::new(3, "c"), name: "n".to_string() }); let r = format!("{:?}", { boxhold_own_a_id_1_12216(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::boxhold_pair_a_name_push_12226", || { let mut p0: Box<Holder<Pair>> = Box::new(Holder { id: 1, x: Pair(3, 1), name: "n".to_string() }); let r = format!("{:?}", { boxhold_pair_a_name_push_12226(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::boxhold_i32_let_h_mut_a_h_x_2_h_id_0_in_12236", || { let mut p0: Holder<Box<Holder<i32>>> = Holder { id: 7, x: Box::new(Holder { id: 1, x: 3, name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { boxhold_i32_let_h_mut_a_h_x_2_h_id_0_in_12236(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::boxhold_kind_std_mem_replace_mut_a_x_1_in_12246", || { let mut p0: Holder<Box<Holder<Kind>>> = Holder { id: 7, x: Box::new(Holder { id: 1, x: Kind::Two(3), name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { boxhold_kind_std_mem_replace_mut_a_x_1_in_12246(&mut p0) }); r + &format!(" | {:?}", p0) });
+    t.one("c3::boxhold_boxed_a_x_12256", || { let r = format!("{:?}", { boxhold_boxed_a_x_12256(Box::new(Holder { id: 1, x: Box::new(Own::new(3, "c")), name: "n".to_string() })) }); r });
+    t.one("c3::boxhold_pair_a_name_12266", || { let r = format!("{:?}", { boxhold_pair_a_name_12266(Box::new(Holder { id: 1, x: Pair(3, 1), name: "n".to_string() })) }); r });
+    t.one("c3::rchold_i32_a_x_iter_map_x_k_sum_i64_here_12276", || { let r = format!("{:?}", { rchold_i32_a_x_iter_map_x_k_sum_i64_here_12276(1) }); r });
+    t.one("c3::rchold_f64_a_name_as_str_in_12286", || { let mut p0: Holder<Rc<Holder<Vec<f64>>>> = Holder { id: 7, x: Rc::new(Holder { id: 1, x: vec![3.5, 1.0], name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { rchold_f64_a_name_as_str_in_12286(&p0) }); r });
+    t.one("c3::rchold_i32_a_x_first_in_12296", || { let mut p0: Holder<Rc<Holder<Vec<i32>>>> = Holder { id: 7, x: Rc::new(Holder { id: 1, x: vec![3, 1], name: "n".to_string() }), name: "h".to_string() }; let r = format!("{:?}", { rchold_i32_a_x_first_in_12296(&p0) }); r });
+    t.one("c3::cellmap_f64_a_borrow_len_12306", || { let mut p0: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::from([("a".to_string(), 3.5)])); let r = format!("{:?}", { cellmap_f64_a_borrow_len_12306(&p0) }); r });
+    t.one("c3::cellmap_boxed_a_borrow_contains_key_a_in_12316", || { let mut p0: Holder<RefCell<HashMap<String, Box<Own>>>> = Holder { id: 7, x: RefCell::new(HashMap::from([("a".to_string(), Box::new(Own::new(3, "c")))])), name: "h".to_string() }; let r = format!("{:?}", { cellmap_boxed_a_borrow_contains_key_a_in_12316(&p0) }); r });
+    t.one("c3::cellmap_text_a_borrow_get_a_map_x_k_in_12326", || { let mut p0: Holder<RefCell<HashMap<String, &'static str>>> = Holder { id: 7, x: RefCell::new(HashMap::from([("a".to_string(), "cc")])), name: "h".to_string() }; let r = format!("{:?}", { cellmap_text_a_borrow_get_a_map_x_k_in_12326(&p0) }); r });
+    t.one("c3::cellmap_u64_a_borrow_a_clone_12336", || { let mut p0: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::from([("a".to_string(), 3)])); let r = format!("{:?}", { cellmap_u64_a_borrow_a_clone_12336(&p0) }); r });
+    t.one("c3::cellmap_pair_a_borrow_mut_insert_b_to_str_here_12346", || { let r = format!("{:?}", { cellmap_pair_a_borrow_mut_insert_b_to_str_here_12346(1) }); r });
+    t.one("c3::cellmap_i32_a_borrow_mut_entry_c_into_or_here_12356", || { let r = format!("{:?}", { cellmap_i32_a_borrow_mut_entry_c_into_or_here_12356(1) }); r });
+    t.one("c3::cellmap_f64_let_mut_m_a_borrow_mut_if_m__here_12367", || { let r = format!("{:?}", { cellmap_f64_let_mut_m_a_borrow_mut_if_m__here_12367(1) }); r });
+    t.one("c3::cellmap_boxed_a_borrow_mut_clear_here_12377", || { let r = format!("{:?}", { cellmap_boxed_a_borrow_mut_clear_here_12377(1) }); r });
+    t.one("c3::cellmap_kind_a_borrow_mut_values_mut_for__12387", || { let mut p0: RefCell<HashMap<String, Kind>> = RefCell::new(HashMap::from([("a".to_string(), Kind::Two(3))])); let r = format!("{:?}", { cellmap_kind_a_borrow_mut_values_mut_for__12387(&p0) }); r });
+    t.one("c3::cellopt_opt_a_borrow_as_ref_map_x_k_12397", || { let mut p0: RefCell<Option<Option<String>>> = RefCell::new(Some(Some("c".to_string()))); let r = format!("{:?}", { cellopt_opt_a_borrow_as_ref_map_x_k_12397(&p0) }); r });
+    t.one("c3::cellopt_char_a_borrow_clone_in_12407", || { let mut p0: Holder<RefCell<Option<char>>> = Holder { id: 7, x: RefCell::new(Some('c')), name: "h".to_string() }; let r = format!("{:?}", { cellopt_char_a_borrow_clone_in_12407(&p0) }); r });
+    t.one("c3::cellopt_kind_a_borrow_mut_some_1_12417", || { let mut p0: RefCell<Option<Kind>> = RefCell::new(Some(Kind::Two(3))); let r = format!("{:?}", { cellopt_kind_a_borrow_mut_some_1_12417(&p0) }); r });
+    t.one("c3::cellopt_opt_a_replace_none_in_12427", || { let mut p0: Holder<RefCell<Option<Option<String>>>> = Holder { id: 7, x: RefCell::new(Some(Some("c".to_string()))), name: "h".to_string() }; let r = format!("{:?}", { cellopt_opt_a_replace_none_in_12427(&p0) }); r });
+    t.one("c3::cellopt_own_a_borrow_mut_replace_1_in_12437", || { let mut p0: Holder<RefCell<Option<Own>>> = Holder { id: 7, x: RefCell::new(Some(Own::new(3, "c"))), name: "h".to_string() }; let r = format!("{:?}", { cellopt_own_a_borrow_mut_replace_1_in_12437(&p0) }); r });
+    t.one("c3::cellopt_tup_if_let_some_x_mut_a_borrow_m_12447", || { let mut p0: RefCell<Option<(i32, String)>> = RefCell::new(Some((3, "c".to_string()))); let r = format!("{:?}", { cellopt_tup_if_let_some_x_mut_a_borrow_m_12447(&p0) }); r });
+    t.one("c3::cellopt_string_if_let_some_x_a_borrow_as_re_here_12457", || { let r = format!("{:?}", { cellopt_string_if_let_some_x_a_borrow_as_re_here_12457(1) }); r });
+    t.one("c3::cellopt_f64_a_borrow_mut_get_or_insert_1_here_12467", || { let r = format!("{:?}", { cellopt_f64_a_borrow_mut_get_or_insert_1_here_12467(1) }); r });
+    t.one("c3::cellopt_i32_a_take_12477", || { let mut p0: RefCell<Option<i32>> = RefCell::new(Some(3)); let r = format!("{:?}", { cellopt_i32_a_take_12477(&p0) }); r });
 }

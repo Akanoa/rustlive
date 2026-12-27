@@ -194,7 +194,7 @@ impl In {
                 opt(best.map(|b| b.1))
             }
             M::partition => { let g = f(); let (mut x, mut y) = (vec![], vec![]); while let Some(v) = self.next(&mut i)? { if self.test(&g, v.clone())? { x.push(v) } else { y.push(v) } } tuple(vec![arr(x), arr(y)]) }
-            M::unzip => { let (mut x, mut y) = (vec![], vec![]); while let Some(V::D(d)) = self.next(&mut i)? { let d = d.f.borrow(); x.push(d[0].clone()); y.push(d[1].clone()); } tuple(vec![arr(x), arr(y)]) }
+            M::unzip => { let (mut x, mut y) = (vec![], vec![]); while let Some(p) = self.next(&mut i)? { let V::D(d) = self.d(p) else { return un("unzip") }; let d = d.f.borrow(); if d.len() != 2 { return un("unzip"); } x.push(d[0].clone()); y.push(d[1].clone()); } tuple(vec![arr(x), arr(y)]) }
             M::collect => self.collect(i, h)?,
             _ => return Ok(None),
         }))
