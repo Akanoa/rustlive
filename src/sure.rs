@@ -20,7 +20,9 @@ pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ p
 pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>> }
 
 /// The last name of a path as rustc prints it.
-pub fn last(path: &str) -> &str {
+/// The name at the end of a path. `add#2` is the second `add`, and `fmt@Debug` that of a trait.
+pub fn last(path: &str) -> &str { let l = last_in(path); l.split(['#', '@']).next().unwrap() }
+fn last_in(path: &str) -> &str {
     let mut e = path.len(); let mut deep = 0;
     // The arrow in `impl Fn(&str) -> bool` closes nothing.
     if path.ends_with('>') { for (i, c) in path.char_indices().rev() { match c { '>' if path[..i].ends_with(['-', '=']) => {} '>' => deep += 1, '<' => { deep -= 1; if deep == 0 { e = i; break; } } _ => {} } } }
@@ -308,6 +310,11 @@ pub fn fields(p: &Prog, f: &FnE, book: &Book) -> Vec<(String, String)> {
 }
 /// How the wrapper of a field is called.
 pub fn field_name(of: &str, name: &str) -> String { format!("field {} {name}", bare(of)) }
+/// The types of ours in this one.
+fn mentions(p: &Prog, t: &Type) -> Vec<u32> {
+    struct M<'a>(&'a Prog, Vec<u32>); impl<'a> visit::Visit<'a> for M<'_> { fn visit_type(&mut self, t: &'a Type) { if let Type::Path(_) = t { if let Some(i) = self.0.said(t).filter(|i| *i > crate::value::ERROR) { self.1.push(i); } } visit::visit_type(self, t); } }
+    let mut m = M(p, vec![]); visit::Visit::visit_type(&mut m, t); m.1
+}
 impl Facts {
     pub fn sites(&self) -> impl Iterator<Item = &Rc<Site>> { self.calls.values().flatten() }
     /// The types of its variables. Without a name: what it gives.
@@ -340,6 +347,12 @@ impl Facts {
     pub fn on_made(&self, p: &Prog) -> Vec<(u32, String)> {
         self.calls.values().flatten().filter(|s| s.kind == 'w' && s.path.starts_with('<')).filter_map(|s| { let t = behind(&parse(s.params.first()?)?).clone(); if generic(&t, 0).is_none() { return None; } Some((p.said(&t)?, last(&s.path).to_string())) }).collect()
     }
+    /// Functions of ours that get one of these types there, whichever argument it is.
+    pub fn given(&self, p: &Prog, of: &[u32]) -> Vec<&str> {
+        let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.iter().any(|t| parse(t).map_or(false, |t| mentions(p, &t).iter().any(|i| of.contains(i))))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l
+    }
+    /// The types with a `T` that functions give back which run interpreted.
+    pub fn vague(&self, p: &Prog) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F').filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
     pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').filter_map(|s| s.params.first()).filter(|p| p.contains("collections::BTree")).filter_map(|p| parse(p)).collect() }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.

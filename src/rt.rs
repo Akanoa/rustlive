@@ -877,11 +877,22 @@ impl Entry {
     fn over(&mut self, why: &str) -> Option<V> {
         let (a, run) = (self.a.take()?, self.run.as_ref()?);
         if self.had || self.lazy || !run.clean() || !a.iter().all(intact) { return None; }
-        let n = compiled(self.key, why)?;
-        say_once(&format!("{}: not supported: {why}. It runs from the start, compiled", full(self.key)), "");
-        if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = f.write_all(format!("again: {}: {}\n", full(self.key), why.replace('\n', " ")).as_bytes()); } }
+        let Some(n) = compiled(self.key, why) else {
+            // One with type parameters is not compiled alone. It is as before the edit until the app is built again.
+            let p = current(); let f = &p.fns[*p.fnames.get(self.key)? as usize]; let own = local()?; let s = own.gens.get(self.key)?.iter().find(|s| s.n == a.len() && (s.fits)(&a))?;
+            f.live.set(false); let same = f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body);
+            self.again(why, if same { "compiled" } else { "as it was before the edit" });
+            if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
+            self.had = true;
+            return at_home(|| (s.call)(a));
+        };
+        self.again(why, "compiled");
         self.had = true;
         at_home(|| n(a))
+    }
+    fn again(&self, why: &str, how: &str) {
+        say_once(&format!("{}: not supported: {why}. It runs from the start, {how}", full(self.key)), "");
+        if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = f.write_all(format!("again: {}: {}\n", full(self.key), why.replace('\n', " ")).as_bytes()); } }
     }
     fn run(&mut self, a: Vec<V>) -> V { if room() { return self.run_in(a); } let a = Cell::new(Some(a)); roomy(|| self.run_in(a.take().unwrap())).unwrap_or_else(|| panic!("stack overflow")) }
     fn run_in(&mut self, a: Vec<V>) -> V {
@@ -895,6 +906,8 @@ impl Entry {
         self.a = if !self.had && !self.lazy && a.iter().all(crate::again::keeps) { Some(a.iter().map(crate::again::kept).collect()) } else { None };
         self.run = Some(crate::again::Try::new());
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
+        // Something was compared or copied that has its own way to do it, and nobody has looked since.
+        let r = r.and_then(|v| match crate::value::odd() { Some(w) => un(w), None => Ok(v) });
         if let Err(e) = &r { if let Ctl::Unsupported(why) = &**e { if self.a.is_some() && self.run.as_ref().unwrap().clean() {
             // What it has changed so far is only known here.
             { let _f = crate::again::Forget::new(); drop(i); for v in &lent { if let V::Ext(x) = v { x.close(); } } drop(_outer); }
@@ -1043,6 +1056,8 @@ impl Host for Auto {
         if let Some(l) = local() { if let Some(r) = self.call_in(&l, i, path, a, h) { return Some(r); } }
         self.call_in(&reg(), i, path, a, h)
     }
+    fn bound(&self, name: &str) -> bool { local().map_or(false, |r| r.methods.contains_key(name)) }
+    fn method_bound(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> { local().and_then(|l| self.method_in(&l, i, r, name, a, h)) }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
@@ -1194,6 +1209,11 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     // Whoever goes over it has us run its `next`.
     for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
     if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
+    // What we have made ourselves does not say what its `T` is, so whoever gets it runs interpreted as well.
+    if let (None, Some(b)) = (&bad, &p.book) {
+        let f = b.facts(&p.fns[id].key); let mut l = f.vague(p); l.extend(makes.iter().filter(|t| p.open(**t)));
+        if !l.is_empty() { for k in f.given(p, &l) { let Some(&i) = p.fnames.get(k) else { continue }; let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {k}, which {e}")); break; } } } }
+    }
     // `self.names.iter()` as a `btree_set::Iter`: only `std` can make one, and what we go over is our own.
     if let (None, Some(b)) = (&bad, &p.book) {
         let f = b.facts(&p.fns[id].key); let name = |t: &syn::Type| ty_name(t);

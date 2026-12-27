@@ -1014,6 +1014,13 @@ impl Gen {
             let Some(t) = self.boxed_at(f, from) else { continue };
             for l in boxed_calls(&t, &self.shares()) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } }
         }
+        let with: Vec<&FnE> = self.p.fns.iter().filter(|f| self.locals.borrow().contains_key(&f.key)).collect();
+        if !with.is_empty() {
+            let mut vars: HashMap<PathBuf, Vec<&Var>> = HashMap::new();
+            let mut files: HashMap<&str, PathBuf> = HashMap::new();
+            for v in &self.vars { let p = files.entry(&v.file).or_insert_with(|| self.file(&v.file)).clone(); vars.entry(p).or_default().push(v); }
+            for f in with { if let Some(l) = vars.get(&*f.file).and_then(|v| self.itself(f, v)) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().get_mut(&f.key).unwrap().push(l); } } }
+        }
         // `bail!("text")` makes the real thing as well: with a chain, and with its own way to be printed.
         let mut errs = self.errs.clone();
         for k in ["anyhow", "eyre"] { if self.src.values().any(|t| t.contains(&format!("{k}::")) && ["anyhow!(", "eyre!(", "bail!(", "ensure!("].iter().any(|m| t.contains(m))) { errs.insert((k.into(), "std::string::String".into())); } }
@@ -1082,11 +1089,18 @@ impl Gen {
     fn own_key(&self, path: &str) -> Option<String> {
         let mut p = path.to_string();
         while let Some(i) = generics_at(&p) { let e = close(&p, i + 2)?; p.replace_range(i..e, ""); }
+        // `Exact::<Real>::add`, which is not the `add` of an `Exact<Complex>`.
+        let twice = |k: &String| self.p.multi.contains_key(k);
+        if let Some(k) = ["", "lib::", "main::"].iter().map(|r| format!("{r}{p}")).find(|k| self.p.fnames.contains_key(k)).filter(twice) {
+            let (of, name) = k.rsplit_once("::")?;
+            let mut at = path.to_string(); let cut = last_seg(path); let _ = name; if let Some(i) = at.rfind(&format!("::{cut}")) { at.truncate(i); }
+            if let Some(t) = syn::parse_str::<Type>(&at.replace("::<", "<")).ok().filter(|t| self.p.said(t).is_some()) { if self.p.every(of, name).iter().any(|i| self.p.fns[*i as usize].imp.as_ref().map_or(false, |x| x.1.is_none())) { return self.p.inherent(of, &t, name).map(|f| self.p.fns[f as usize].key.clone()); } }
+        }
         ["", "lib::", "main::"].iter().map(|r| format!("{r}{p}")).find(|k| self.p.fnames.contains_key(k)).or_else(|| self.inner().get(&p).filter(|k| !k.is_empty()).cloned()).or_else(|| {
             // An `impl` in another module than its type.
             let at = path.find("::<impl ").and_then(|i| Some((&path[i + 8..close(path, i + 2)? - 1], path[close(path, i + 2)?..].strip_prefix("::")?)));
             let (t, r, m) = match at {
-                Some((i, m)) => match i.split_once(" for ") { Some((r, t)) => (t, r, m), None => { let i = self.p.said(&syn::parse_str::<Type>(i).ok()?)?; return self.p.method(&self.p.types[i as usize].key, last_seg(m)).map(|f| self.p.fns[f as usize].key.clone()); } },
+                Some((i, m)) => match i.split_once(" for ") { Some((r, t)) => (t, r, m), None => { let t = syn::parse_str::<Type>(i).ok()?; let i = self.p.said(&t)?; return self.p.inherent(&self.p.types[i as usize].key, &t, last_seg(m.find("::<").map_or(m, |e| &m[..e]))).map(|f| self.p.fns[f as usize].key.clone()); } },
                 None => as_trait(path)?,
             };
             let t = syn::parse_str::<Type>(t).ok()?;
@@ -1607,7 +1621,7 @@ impl Gen {
             return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&format!("let mut a = a.into_iter(); let x = ::rustlive::arg!({me}; a.next()?, false)?; let f = a.next()?; Some(rt::tell(::std::fmt::{how}::fmt(&*x, rt::pen(&f)?)))"))), alt: None });
         }
         let (mut pre, mut e) = (String::new(), vec![]);
-        let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
+        let ret = self.unalias(&f.scope, &Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig))));
         let tie = ret_borrows(&ret) || self.borrows(f, &ret);
         let ps = self.params(f)?;
         // `impl IntoResponse` is some type. Nobody can say here what it borrows, or how to use an iterator.
@@ -1741,6 +1755,39 @@ impl Gen {
     }
     /// The check at a function's entry: edited since the build? Then interpret it.
     fn has_locals(&self, f: &FnE, bad: &HashSet<String>) -> bool { !bad.contains(&format!("locals {}", f.key)) && self.locals.borrow().get(&f.key).map_or(false, |l| l.iter().any(|l| !bad.contains(&format!("local {} {}", f.key, l.id)))) }
+    /// The function itself, for the `T` at hand: if the interpreter gets stuck, it can run from the start as it was built.
+    fn itself(&self, f: &FnE, vars: &[&Var]) -> Option<Line> {
+        if f.sig.asyncness.is_some() || f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
+        let (from, to) = extent(f); let at = |s: proc_macro2::LineColumn| (s.line, s.column + 1);
+        let var = |name: &str, a: At, b: At| vars.iter().filter(|v| v.name == name && a <= (v.line, v.col) && (v.line, v.col) <= b).min_by_key(|v| (v.line, v.col)).map(|v| v.ty.clone());
+        let mut params = vec![]; let mut me = None;
+        for a in &f.sig.inputs { params.push(match a {
+            FnArg::Receiver(r) if r.colon_token.is_none() => { let t = var("self", from, to)?; me = Some(if r.reference.is_some() { let t = t.strip_prefix('&')?; let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t }; t.strip_prefix("mut ").unwrap_or(t).to_string() } else { t.clone() }); t }
+            FnArg::Typed(t) => { let syn::Pat::Ident(i) = &*t.pat else { return None }; var(&i.ident.to_string(), at(syn::spanned::Spanned::span(&*t.pat).start()), at(syn::spanned::Spanned::span(&*t.ty).start()))? }
+            _ => return None,
+        }); }
+        let ret = match &f.sig.output { ReturnType::Default => "()".to_string(), ReturnType::Type(_, t) => { let s = syn::spanned::Spanned::span(&**t); var("", at(s.start()), at(s.end()))? } };
+        let name = f.sig.ident.to_string();
+        let path = match (&f.imp, &f.self_ty) {
+            (Some(i), Some(t)) => match &i.1 {
+                None => format!("{}::{name}", strip(t)),
+                Some(r) => {
+                    let l: Vec<String> = r.segments.iter().map(|s| s.ident.to_string()).collect();
+                    let n = match &r.segments.last()?.arguments { syn::PathArguments::AngleBracketed(a) => a.args.iter().filter(|a| matches!(a, syn::GenericArgument::Type(_))).count(), _ => 0 };
+                    let full = self.p.spelled(&f.scope, &l);
+                    format!("<{} as {}{}>::{name}", me?, strip(full.trim_start_matches("crate::")), if n == 0 { String::new() } else { format!("<{}>", vec!["_"; n].join(", ")) })
+                }
+            },
+            _ => strip(&f.key),
+        };
+        let c = Call { file: vars.first()?.file.clone(), line: from.0, col: from.1, end: (0, 0), params, ret, path, wild: false };
+        let generics = self.generics(&c.file, (c.line, c.col));
+        let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
+        let n = Names { top: self.top.clone(), generics, alias: &self.alias };
+        let l = self.shim(&c, &n, &format!("fn {}", f.key), false);
+        if std::env::var_os("LIVE_ITSELF").is_some() { eprintln!("ITSELF {} {} | {} | {} -> {}", f.key, l.is_some(), c.path, c.params.join(" ; "), c.ret); }
+        l
+    }
     /// The wrappers of `local` for one function: a function with the same type parameters.
     fn local_fn(&self, f: &FnE, bad: &HashSet<String>, reg: &mut String) -> String {
         if !self.has_locals(f, bad) { return String::new(); }
@@ -1815,7 +1862,7 @@ impl Gen {
                 t => to_v(t, &n),
             });
         }
-        let ret = Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig)));
+        let ret = self.unalias(&f.scope, &Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig))));
         // Only the parts that it does not know are left to the compiled code.
         fn part(t: &Type, v: &str, loose: &HashSet<String>) -> Option<String> {
             if !mentions(t, loose) && !txt(t).contains("impl ") { return from_v(t, v); }
@@ -2027,7 +2074,7 @@ impl Gen {
             // `.collect()` into a type of ours is a call of its `from_iter`.
             if c.path.contains(" as std::iter::Iterator>::collect::<") { if let Some(k) = self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)) { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); } }
             // A generic one is interpreted even if there is a wrapper for the types at hand.
-            let own = if matches!(kind, '?' | 'i' | 'w') && c.path.starts_with('<') { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
+            let own = if matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             // In a generic function, its own wrapper is what counts.
@@ -2037,6 +2084,8 @@ impl Gen {
             // `impl From<A> for B` may be in a macro, and then only rustc has it.
             let kind = if kind == '?' && matches!(last_seg(&c.path), "into") && c.path.contains(" as std::convert::Into<") { let t = c.ret.split('<').next().unwrap(); if self.types.contains(t) && !self.p.froms.contains_key(t) && self.p.tnames.get(t).map_or(true, |i| !self.p.froms.contains_key(&self.p.types[*i as usize].name)) { 'g' } else { kind } } else { kind };
             let kind = if matches!(kind, '?' | 'i') && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && self.nowhere(c) { 'g' } else { kind };
+            // One of ours that is not found by its name: a guess might be the one of another type.
+            let kind = if kind == '?' && self.is_app(&c.path) && self.own_key(&c.path).is_none() { 'g' } else { kind };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {

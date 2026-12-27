@@ -45,6 +45,9 @@ pub trait Host {
     fn may(&self, _p: &Prog, _id: usize) -> bool { false }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
+    /// The same, but only for the type parameters at hand.
+    fn bound(&self, _name: &str) -> bool { false }
+    fn method_bound(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
     /// There is no wrapper for this. Try to get one; `true` means look again.
     fn missing(&self, _what: &str) -> bool { false }
     /// The conversion `?` does, from the error at hand to type `t`.
@@ -327,7 +330,7 @@ impl In {
             (V::A(a), V::Int(..)) => { let a = a.v.borrow(); let i = self.idx(&i, a.len())?; Ok(a[i].clone()) }
             (V::A(a), V::Range(r)) => { let v = a.v.borrow(); let (s, e) = self.bounds(r, v.len())?; Ok(arr(v[s..e].to_vec())) }
             (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
-            (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => pn("key not found in map") },
+            (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
             _ => match self.compiled(&b, "index", vec![i.clone()]) { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => un("indexing this value") } },
         }
@@ -911,6 +914,8 @@ impl In {
     /// What is behind an `Rc` or a lock, if `b` is no such thing: `*rc == b`.
     fn guarded(&self, a: &V, b: &V) -> V {
         let mut a = a.clone();
+        // `*cow == *"text"`
+        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && x.vt.prim.is_none() { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(Rc::from(&*s)); } } }
         while let V::Ext(x) = &a { if x.opens() || x.vt.prim.is_some() || matches!(b, V::Ext(y) if y.vt.id == x.vt.id || !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
         a
     }

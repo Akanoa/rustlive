@@ -163,7 +163,8 @@ other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::f
 other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v);
     fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) });
 other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a)));
-    fn fits(v: &V, _: bool) -> bool { <std::path::PathBuf as Of>::fits(v, true) || <Self as Of>::is_whole(v) });
+    fn fits(v: &V, _: bool) -> bool { <std::path::PathBuf as Of>::fits(v, true) || <Self as Of>::is_whole(v) }
+    fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::No)) });
 // Of numbers and the like: the interpreter has its own.
 fn ranges(v: &V, inc: bool, first: bool, last: bool) -> bool { matches!(v, V::Range(r) if r.2 == inc && first != matches!(r.0, V::Unit) && last != matches!(r.1, V::Unit)) }
 fn ends<X>(v: V, inc: bool) -> Option<(X, X)> { let V::Range(r) = v else { return None }; if r.2 != inc { return None; } Some((from(r.0.clone())?, from(r.1.clone())?)) }
@@ -191,7 +192,9 @@ other!(['a, X] &'a X, |x| Shape::see(x, true), |x, s| { let _ = s; Shape::see(*x
     // The interpreter has what it points to.
     fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
     fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::No)) });
-other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() { Shape::see(x, false) } else { Of::lent(x, false) }, |x, s| crate::value::far(Shape::see(&**x, s)), |v| at(v, true).map(|p| unsafe { &mut *p });
+other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { Shape::see(x, false) } else { Of::lent(x, false) },
+    // Of a text or a number, a copy would say nothing about where it is.
+    |x, s| crate::value::far(if X::PLAIN.is_some() { Of::lent(&**x, s) } else { Shape::see(&**x, s) }), |v| at(v, true).map(|p| unsafe { &mut *p });
     fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
     fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::Seen)) });
 impl<'a, X> Shape for &'a [X] {

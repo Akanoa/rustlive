@@ -44,7 +44,15 @@ impl In {
                 return self.enter(f, nb);
             }
         }
-        if let (V::D(d), To::Any) = (&r0, who.to) {
+        // `x.name()` with an `x: T`. A `&Own` is an `Own` here, and has a `name` of its own for rustc:
+        // only what was compiled for this `T` knows.
+        if who.to == To::Bound && self.host.bound(name) {
+            let mut a = self.args(an)?; let host = self.host.clone();
+            if let Some(r) = host.method_bound(self, &r, name, &mut a, said) { return r; }
+            let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
+            return match self.p.method(&t, name) { Some(f) => { a.insert(0, me); self.call(f, a) } None => un(format!("`{name}` of a type parameter")) };
+        }
+        if let (V::D(d), To::Any | To::Bound) = (&r0, who.to) {
             let (k, f) = who.hit.get();
             let f = if k == d.tid { f } else { let f = self.p.method(&self.p.types[d.tid as usize].key, name).unwrap_or(u32::MAX); who.hit.set((d.tid, f)); f };
             if f != u32::MAX {
@@ -74,7 +82,7 @@ impl In {
         if let (V::It(i), M::len) = (&r0, m) { return match Self::left(&i.borrow()) { Some(n) => Ok(us(n)), None => un("how many this iterator gives") }; }
         if let (V::It(i), "next_back" | "nth_back") = (&r0, &**name) { let skip = if let Some(V::Int(n, _)) = a.first().map(|x| self.d(x.clone())) { n } else { 0 }; let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut x = self.from_end(&mut c)?; for _ in 0..skip { if x.is_none() { break; } x = self.from_end(&mut c)?; } *i.borrow_mut() = c; return Ok(opt(x)); }
         if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
-        if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other && who.to == To::Any {
+        if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other && matches!(who.to, To::Any | To::Bound) {
             let t = self.type_name(&r0);
             // Our methods on a type that is not ours, or that a macro made.
             let foreign = if let V::Ext(_) | V::Range(_) = &me { self.p.tsimple.get(&t).and_then(|l| l.iter().filter(|i| self.p.types[**i as usize].src.is_none()).find_map(|i| self.p.method(&self.p.types[*i as usize].key, name))) } else { None };
@@ -175,6 +183,8 @@ impl In {
             V::D(d) if d.tid == ENTRY => {
                 let (V::M(mp), key) = (d.f.borrow()[0].clone(), d.f.borrow()[1].clone()) else { return un("entry") };
                 let has = mp.m.borrow().contains_key(&K(key.clone()));
+                // Not even the same as itself.
+                let _ = K(key.clone()).cmp(&K(key.clone())); if let Some(w) = odd() { return un(w); }
                 if m == M::and_modify { if has { let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone(); let p = if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) }; self.call_v(&a[0], vec![p])?; } return Ok(r0.clone()); }
                 if !has { let v = match m { M::or_insert => a.remove(0), M::or_insert_with => self.call_v(&a[0], vec![])?, _ => return un(format!("entry().{name}()")) }; mp.m.borrow_mut().insert(K(key.clone()), v); }
                 let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone();

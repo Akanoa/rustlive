@@ -882,6 +882,8 @@ impl Prog {
         let k = p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"); let k = k.trim_start_matches("crate::");
         self.ty_id(k).or_else(|| self.ty_id(&format!("lib::{k}"))).or_else(|| self.ty_id(&format!("main::{k}")))
     }
+    /// Has it type parameters?
+    pub fn open(&self, id: u32) -> bool { match self.types.get(id as usize).and_then(|t| t.src.as_ref()) { Some(Item::Struct(s)) => s.generics.type_params().next().is_some(), Some(Item::Enum(s)) => s.generics.type_params().next().is_some(), _ => false } }
     pub fn has_field(&self, name: &str) -> bool { self.types.iter().any(|t| t.variants.iter().any(|v| v.fields.iter().any(|f| **f == *name))) }
     /// What an alias stands for: `ValueResult` is a `Result<Value, String>`.
     pub fn unfold(&self, module: &str, t: &Type) -> Type {
@@ -1102,14 +1104,27 @@ impl Prog {
         let mut l = self.trait_fns[name].iter().filter(|k| self.trait_key(module, k.rsplit("::").next().unwrap()).as_ref() == Some(*k));
         match (l.next(), l.next()) { (Some(k), None) => Some(k.clone()), _ => None }
     }
+    /// All the functions with this name: the second is `add#2`.
+    pub fn every(&self, ty: &str, name: &str) -> Vec<u32> {
+        let base = format!("{ty}::{name}");
+        (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect()
+    }
+    /// The method without a trait that belongs to exactly this type: `Exact<Real>` has an `add`
+    /// next to that of `Exact<Complex>`.
+    pub fn inherent(&self, ty: &str, whole: &Type, name: &str) -> Option<u32> {
+        let l: Vec<u32> = self.every(ty, name).into_iter().filter(|i| self.fns[*i as usize].imp.as_ref().map_or(true, |x| x.1.is_none())).collect();
+        if l.len() == 1 { return l.first().copied(); }
+        let fits = |i: &&u32| { let f = &self.fns[**i as usize]; f.imp.as_ref().map_or(false, |imp| { let open: Vec<String> = imp.2.type_params().map(|p| p.ident.to_string()).collect(); alike(&self.unfold(&f.module, &imp.0), whole, &open) }) };
+        let mut l = l.iter().filter(fits);
+        match (l.next(), l.next()) { (Some(i), None) => Some(*i), _ => None }
+    }
     /// The method of this trait, unless the type has one of its own, without any trait.
     /// Exactly the one of this trait: `<T as Named>::name`, even if `T` has a `name` itself.
     pub fn method_by(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> { let t = PathSegment::from(Ident::new_raw(trait_, proc_macro2::Span::call_site())); self.method_for(ty, None, &t, name) }
     /// The same with what rustc knows about it: the whole type, and `Add<f64>`, which a type
     /// may have next to its `Add<Point>`.
     pub fn method_for(&self, ty: &str, whole: Option<&Type>, trait_: &PathSegment, name: &str) -> Option<u32> {
-        let base = format!("{ty}::{name}");
-        let l: Vec<u32> = (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect();
+        let l = self.every(ty, name);
         let same = |a: &Ident, b: &Ident| a.to_string().trim_start_matches("r#") == b.to_string().trim_start_matches("r#");
         let of: Vec<u32> = l.into_iter().filter(|i| self.fns[*i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| same(&s.ident, &trait_.ident))).collect();
         if of.is_empty() { return self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()); }
