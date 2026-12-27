@@ -16,3 +16,8 @@ const B: usize = 16; type Sp = fn(&[bool]) -> [bool; B]; type Pd = fn(isize, isi
 fn turn(l: &[bool]) -> [bool; B] { let mut o = [false; B]; for (i, x) in l.iter().enumerate() { o[(i + 1) % B] = !x; } o } fn pad(a: isize, b: isize) -> Vec<bool> { vec![true; ((a - b % a) % a) as usize] }
 fn sponge(f: Sp, pad: Pd, r: usize, n: &[bool], d: usize) -> Vec<bool> { let mut p = Vec::from(n); p.append(&mut pad(r as isize, n.len() as isize)); let mut s = [false; B]; for c in p.chunks(r) { for (a, b) in s.iter_mut().zip(c) { *a ^= b; } s = f(&s); } let mut z = Vec::<bool>::new(); while z.len() < d { z.extend(&s); s = f(&s); } z.truncate(d); z }
 #[test] fn rounds() { assert_eq!(sponge(turn, pad, 8, &[true, false, true], 20).iter().filter(|x| **x).count(), 10); }
+// Two ways to make one generic type out of the same thing.
+pub type Sc = f64; #[derive(Debug, Clone, PartialEq)] pub struct Rg<T> { pub r: T, pub a: Sc } #[derive(Debug, Clone, PartialEq)] pub struct Co { h: Sc, a: Sc } #[derive(Debug, PartialEq)] pub struct Xy { x: Sc }
+impl From<&Co> for Rg<f64> { fn from(c: &Co) -> Self { let k = c.h * 2.0; Rg { r: k, a: c.a } } } impl From<&Co> for Rg<u8> { fn from(c: &Co) -> Self { let k = Rg::<f64>::from(c); Rg { r: k.r as u8, a: k.a } } } impl From<&Co> for Xy { fn from(c: &Co) -> Self { let r = Rg::from(c); let f = |c: f64| c + 1.0; Xy { x: f(r.r) } } }
+impl Co { pub fn fl(&self) -> Rg<Sc> { Rg::<f64>::from(self) } pub fn by(&self) -> Rg<u8> { Rg::<u8>::from(self) } pub fn st(&self) -> String { let r = Rg::<u8>::from(self); format!("{}/{}", r.r, r.a) } }
+#[test] fn co() { let c = Co { h: 4.6, a: 1.0 }; assert_eq!(c.fl(), Rg { r: 9.2, a: 1.0 }); assert_eq!(c.by(), Rg { r: 9, a: 1.0 }); assert_eq!(c.st(), "9/1"); assert_eq!(Xy::from(&c), Xy { x: 10.2 }); }

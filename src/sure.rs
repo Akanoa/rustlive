@@ -22,7 +22,8 @@ pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceC
 /// The last name of a path as rustc prints it.
 pub fn last(path: &str) -> &str {
     let mut e = path.len(); let mut deep = 0;
-    if path.ends_with('>') { for (i, c) in path.char_indices().rev() { match c { '>' => deep += 1, '<' => { deep -= 1; if deep == 0 { e = i; break; } } _ => {} } } }
+    // The arrow in `impl Fn(&str) -> bool` closes nothing.
+    if path.ends_with('>') { for (i, c) in path.char_indices().rev() { match c { '>' if path[..i].ends_with(['-', '=']) => {} '>' => deep += 1, '<' => { deep -= 1; if deep == 0 { e = i; break; } } _ => {} } } }
     let p = path[..e].trim_end_matches("::"); p.rsplit("::").next().unwrap_or(p)
 }
 fn site(l: &str) -> Option<(At, Site)> {

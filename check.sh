@@ -30,7 +30,7 @@ alone() { # DIR AT_LEAST
 }
 alone tricky 480
 # The same with types and macros of other crates.
-rm -f others/target/rustlive/crates/*/rejected.txt; alone others 10
+rm -f others/target/rustlive/crates/*/rejected.txt; alone others 20
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
 # What it prints, alone: tests that run at the same time write into the middle of each other's lines.
 for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done

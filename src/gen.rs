@@ -65,7 +65,7 @@ fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
     let (file, line, col) = span(s.split_once(" at ")?.1).filter(|s| s.0.starts_with("src/"))?;
     if !r.ends_with(')') || !r.starts_with(|c: char| c.is_ascii_lowercase()) || r.starts_with("std::option::Option::") || r.starts_with("std::result::Result::") || r.starts_with("std::borrow::Cow::") { return None; }
     let (mut deep, mut at) = (0, None);
-    for (i, c) in r.char_indices() { match c { '<' => deep += 1, '>' => deep -= 1, '(' if deep == 0 => { at = Some(i); break; } ' ' if deep == 0 => return None, _ => {} } }
+    for (i, c) in r.char_indices() { match c { '<' => deep += 1, '>' if r[..i].ends_with(['-', '=']) => {} '>' => deep -= 1, '(' if deep == 0 => { at = Some(i); break; } ' ' if deep == 0 => return None, _ => {} } }
     let path = &r[..at?];
     if !path.contains("::") || !last_seg(path).starts_with(|c: char| c.is_uppercase()) { return None; }
     let params = split(&r[at? + 1..r.len() - 1], ',').into_iter().map(|a| {
@@ -147,7 +147,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(ReifyFnPointer") { if let Some((v, to)) = l.split_once(" = ").and_then(|x| x.1.split_once(" as ")) { at_it(v.into(), to); } }
                 if let Some((_, c)) = t.split_once(" = ") { let c = c.trim_start_matches("move ").trim_start_matches("copy "); if c.starts_with('_') || c.starts_with("(") { let v = c.trim_start_matches('('); let n = v.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(v.len()); if v[n..].trim_start_matches(')').starts_with('(') { if let Some(l) = locals.get(&v[..n]).filter(|l| l.contains("fn(") && !l.contains(" {")) { at_it(l.to_string(), "()"); } } } }
                 // `_16 = <Box<dyn Fn(i32) -> bool> as std::ops::Fn<(i32,)>>::call(move _17, move _18)`
-                if let Some((x, r)) = t.split_once(" = <").and_then(|x| x.1.split_once(" as std::ops::Fn")) { if r.contains(">>::call") && x.contains("dyn ") { at_it(x.trim_start_matches("&mut ").trim_start_matches('&').to_string(), "()"); } }
+                if let Some((x, r)) = t.split_once(" = <").and_then(|x| x.1.split_once(" as std::ops::Fn")) { if r.contains(">>::call") && (x.contains("dyn ") || x.contains("impl ")) { at_it(x.trim_start_matches("&mut ").trim_start_matches('&').to_string(), "()"); } }
                 if let Some(c) = made(t, &locals) { calls.push(c); }
                 // A unit struct used as a value: `_3 = rand::distributions::Alphanumeric;`
                 if let Some((d, r)) = t.split_once(" = ") { if let Some((v, c)) = r.split_once(';') { if v.contains("::") && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
@@ -382,6 +382,8 @@ fn dyn_fn(t: &Type) -> Option<(String, Vec<Type>, Type, bool)> {
 }
 fn boxed(t: &Type) -> bool { ty_name(t) == "Box" && !args(t).first().map_or(true, |a| matches!(a, Type::TraitObject(_) | Type::Slice(_)) || txt(a) == "str") }
 
+// Names that other crates have for a `Result`, a list or the like: `nom::IResult`.
+thread_local!(static MASKS: std::cell::RefCell<HashSet<String>> = Default::default());
 thread_local!(static OPEN: std::cell::RefCell<HashSet<String>> = Default::default());
 /// Type parameters that have a name where the code will stand, while this is alive.
 struct Open;
@@ -391,7 +393,7 @@ impl Drop for Open { fn drop(&mut self) { OPEN.with(|o| o.borrow_mut().clear());
 fn open(t: &impl ToTokens) -> bool { OPEN.with(|o| mentions(t, &o.borrow())) }
 /// A map with a hasher of its own. Its shape is that of all maps, and rustc knows the rest.
 /// Or a pointer to a list or a text of its own.
-fn hashed(t: &Type) -> bool { let a = args(t); matches!((ty_name(t).as_str(), a.as_slice()), ("Box" | "Rc" | "Arc", [Type::Slice(_)])) || matches!((ty_name(t).as_str(), a.as_slice()), ("Box" | "Rc" | "Arc", [x]) if txt(x) == "str") || matches!((ty_name(t).as_str(), args(t).len()), ("HashMap", 3) | ("HashSet", 2)) }
+fn hashed(t: &Type) -> bool { if MASKS.with(|m| !m.borrow().is_empty() && m.borrow().contains(&ty_name(t))) { return true; } let a = args(t); matches!((ty_name(t).as_str(), a.as_slice()), ("Box" | "Rc" | "Arc", [Type::Slice(_)])) || matches!((ty_name(t).as_str(), a.as_slice()), ("Box" | "Rc" | "Arc", [x]) if txt(x) == "str") || matches!((ty_name(t).as_str(), args(t).len()), ("HashMap", 3) | ("HashSet", 2)) }
 fn any_open() -> bool { OPEN.with(|o| !o.borrow().is_empty()) }
 /// What `T` is called there. A `V` of theirs is not our `V`.
 fn ours(i: &str) -> String { format!("{i}__") }
@@ -852,6 +854,7 @@ impl Gen {
     /// Wrappers for every distinct call into other crates.
     fn shims(&self, out: &mut Vec<Line>) -> (usize, usize) {
         let mut seen = BTreeSet::new();
+        MASKS.with(|m| *m.borrow_mut() = self.masks());
         self.places.borrow_mut().clear(); self.locals.borrow_mut().clear(); *self.notes.borrow_mut() = vec![Note { kind: '?', id: String::new(), soft: false, local: None }; self.calls.len()];
         let lines: HashMap<String, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((format!("src/{}", f.strip_prefix(&self.root).ok()?.to_str()?).replace('\\', "/"), t.lines().collect()))).collect();
         let (mut nc, mut nk) = (0, 0);
@@ -1762,6 +1765,24 @@ impl Gen {
         let x = txt(t);
         x.contains(['\'', '&']) || x.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| self.p.resolve_ty(&f.module, w).map_or(false, |i| match &self.p.types[i as usize].src { Some(Item::Struct(s)) => !s.generics.params.is_empty(), Some(Item::Enum(e)) => !e.generics.params.is_empty(), _ => false }))
     }
+    /// What a function says that it takes or gives, where rustc says that it is something we know well.
+    fn masks(&self) -> HashSet<String> {
+        let mut out = HashSet::new(); let mut at: HashMap<PathBuf, Vec<&Var>> = HashMap::new();
+        for v in &self.vars { at.entry(self.file(&v.file)).or_default().push(v); }
+        let known = |t: &str| { let t = behind(t); t.starts_with('(') && t.len() > 2 || t.starts_with("std::") && matches!(last_seg(t), "Result" | "Option" | "Vec" | "VecDeque" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") };
+        for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) {
+            let Some(l) = at.get(&*f.file) else { continue }; let (a, b) = extent(f);
+            let mut look = |t: &Type, name: &str| {
+                let mut t = &self.unalias(&f.scope, t); while let Type::Reference(r) = t { t = &r.elem; }
+                let Type::Path(p) = t else { return }; let n = p.path.segments.last().unwrap().ident.to_string();
+                if p.qself.is_some() || known(&format!("std::{n}")) || matches!(n.as_str(), "Self" | "Box") || prim(t) || self.p.type_of(&f.scope, t).is_some() || crate::prog::type_params(f).contains(&n) { return; }
+                if l.iter().any(|v| v.name == name && a <= (v.line, v.col) && (v.line, v.col) <= b && known(&v.ty)) { out.insert(n); }
+            };
+            look(&Self::ret(&f.sig), "");
+            for i in &f.sig.inputs { if let FnArg::Typed(i) = i { if let syn::Pat::Ident(n) = &*i.pat { look(&i.ty, &n.ident.to_string()); } } }
+        }
+        out
+    }
     /// Which of these a function is kept in somewhere.
     fn shares(&self) -> Vec<&'static str> { ["Rc", "Arc"].into_iter().filter(|n| self.src.values().any(|t| t.contains(&format!("{n}<dyn ")))).collect() }
     /// A boxed function that has to do with a `T` of this function, as its wrappers call it.
@@ -1877,6 +1898,7 @@ impl Gen {
         if to == "()" {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| match dyn_fn(&t) { Some(_) => self.ways.borrow().contains(&format!("call {}", fixed(&t))), None => !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))) });
+            if from.contains("impl ") { return Some(format!("a call of whatever `{from}` is")); }
             let named = || { let _open = Open::new(crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).map(|g| ours(&g)).collect()); from.contains("dyn ") && self.has_locals(f, bad) && self.boxed_at(f, from).map_or(false, |t| { let id = format!("call {}", fixed(&t)); self.locals.borrow()[&f.key].iter().any(|l| l.id == id) && !bad.contains(&format!("local {} {id}", f.key)) }) };
             return (if vague() { !named() } else { !known() }).then(|| format!("a call of whatever a `{from}` is"));
         }

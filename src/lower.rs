@@ -781,7 +781,7 @@ impl<'p> Lw<'p> {
         let place = if let Expr::Path(p) = &*c.func { crate::sure::start(p) } else { (0, 0) };
         if let Some(u) = self.only(quote::ToTokens::to_token_stream(&c.func), (place, (0, 0))) { return u; }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
-        match (self.call_of(c, h), self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if s.kind == 'w' => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, h.map(|t| (*t).clone()))))), (n, _) => n }
+        match (self.call_of(c, h), self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if s.kind == 'w' => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())))))), (n, _) => n }
     }
     fn call_of(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
@@ -892,7 +892,7 @@ impl<'p> Lw<'p> {
         // `collect::<Counter<_>>()`: rustc knows the rest of it.
         let tf = tf.filter(|t| !(gives.is_some() && matches!(name.as_str(), "collect" | "sum" | "product") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "_")));
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
-        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, hint.map(|t| (*t).clone())))), _ => hint };
+        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
         if name == "fmt" && a.len() == 1 {
             let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
             return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Cell::new((u32::MAX, 0)));

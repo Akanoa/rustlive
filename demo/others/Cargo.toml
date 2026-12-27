@@ -9,5 +9,6 @@ aho-corasick = "1"
 anyhow = "1"
 dashmap = "6"
 log = "0.4"
+nom = "7"
 
 [workspace]
