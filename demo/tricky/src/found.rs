@@ -143,6 +143,34 @@ fn shared(a: &Rc<BTreeMap<u8, u8>>, b: &Rc<BTreeMap<u8, u8>>, c: &Arc<Group>, d:
 fn has(l: &[Group], g: &Group) -> (bool, Option<usize>, usize) { (l.contains(g), l.iter().position(|x| x == g), l.iter().filter(|x| **x != *g).count()) }
 fn alike(a: &Vec<Group>, b: &BTreeMap<u8, Group>) -> (bool, bool, bool) { let c: Vec<Group> = b.values().cloned().collect(); let mut d = a.clone(); d.extend(c.clone()); d.dedup(); (*a == c, Some(&c) == Some(a), d.len() == a.len()) }
 
+// Something new goes into a list, and while somebody looks at it there, the list is written back.
+#[derive(Debug, Clone, PartialEq)] struct Tag { name: String, of: Rc<u8>, n: usize }
+fn tag(name: &str, n: usize) -> Tag { Tag { name: name.into(), of: Rc::new(7), n } }
+impl Tag { fn size(&self) -> usize { self.name.len() + self.n } fn both(&self, o: &Tag) -> String { format!("{}{}{}", self.name, o.name, *o.of) } fn grow(&mut self) -> usize { self.n += 1; self.name.push('+'); self.n } }
+struct Tags { l: Vec<Tag>, by: BTreeMap<u8, Tag>, one: Option<Tag>, main: Tag }
+impl Tags {
+    fn look(&mut self, x: Tag) -> (String, String, usize) { self.l.push(x); let a = self.l.last().unwrap(); let b = &self.l[0]; let s = b.both(a); (s, a.both(b), a.size() + b.size() + self.main.size()) }
+    fn text(&mut self, x: Tag) -> (usize, String, usize) { self.l.push(x); let name = &self.l.last().unwrap().name; let of = &self.l[self.l.len() - 1].of; let n = self.main.size(); (n, name.clone() + "!", Rc::strong_count(of) + **of as usize) }
+    fn change(&mut self, x: Tag) -> usize { self.l.push(x); let a = self.l.last_mut().unwrap(); let n = self.main.grow(); a.n += n; a.name.push_str("?"); a.grow() + self.main.grow() }
+    fn made(&mut self, name: &str) -> usize { self.l.push(tag(name, 1)); self.l.push(Tag { name: name.to_uppercase(), of: self.main.of.clone(), n: 5 }); let a = self.l.last_mut().unwrap(); let n = self.main.grow(); a.n += n; a.name.push('.'); let k = self.main.size(); a.n += k; a.size() }
+    fn map(&mut self, x: Tag) -> (usize, usize) { self.by.insert(1, x); let a = self.by.get_mut(&1).unwrap(); let n = self.main.grow(); a.n += n; let m = self.main.size(); a.n += m; (a.grow(), self.by[&1].size()) }
+    fn maybe(&mut self, x: Tag) -> usize { self.one = Some(x); let a = self.one.as_mut().unwrap(); let n = self.main.grow(); a.n += n; let m = self.main.size(); a.n += m; let k = a.size(); if let Some(o) = &self.one { return o.size() * 100 + k; } 0 }
+    fn best(&mut self, x: Tag, y: Tag) -> Vec<String> { self.l.push(x); self.l.push(y); let mut v: Vec<&Tag> = self.l.iter().filter(|t| t.size() > 1).collect(); v.sort_by(|a, b| b.size().cmp(&a.size())); v.iter().map(|t| t.both(v[0])).collect() }
+}
+
+// What was put in just now is given back, to be changed by whoever asked.
+#[derive(Debug, Default)] struct Rooms { by: HashMap<String, Tag2>, l: Vec<Tag2>, names: Vec<String>, last: Option<Tag2> }
+#[derive(Debug, Clone, PartialEq, Default)] struct Tag2 { doc: String, more: Option<Vec<String>> }
+impl Tag2 { fn empty() -> Tag2 { Tag2 { doc: String::new(), more: None } } fn with(&mut self, s: impl Into<String>) -> &mut Self { self.doc = s.into(); self } }
+impl Rooms {
+    fn room(&mut self, name: impl Into<String>) -> &mut Tag2 { self.by.entry(name.into()).or_insert_with(Tag2::empty) }
+    fn add(&mut self, t: Tag2) -> &mut Tag2 { self.l.push(t); self.l.last_mut().unwrap() }
+    fn made(&mut self, s: &str) -> Option<&mut Tag2> { self.l.push(Tag2 { doc: s.to_string(), more: Some(vec![]) }); self.l.last_mut() }
+    fn name(&mut self, s: &str) -> &mut String { self.names.push(s.to_uppercase()); let n = self.names.len(); &mut self.names[n - 1] }
+    fn two(&mut self, t: Tag2) -> (&Tag2, &mut Vec<String>) { self.last = Some(t); self.names.push("z".into()); (self.last.as_ref().unwrap(), &mut self.names) }
+    fn all(&mut self, t: Tag2) -> Vec<&mut Tag2> { self.l.insert(0, t); self.l.iter_mut().collect() }
+}
+
 // With `proc_macro` around, rustc could not tell what is parsed here. So we must not bring it.
 fn letter(c: char) -> bool { c == "a".parse().unwrap() }
 
@@ -185,5 +213,22 @@ mod tests {
     #[test] fn t_alike() {
         let l = vec![Group::of(&[1]), Group::of(&[2]), Group::of(&[2, 3])]; assert_eq!((has(&l, &Group::of(&[2])), has(&l, &Group::of(&[4]))), ((true, Some(1), 2), (false, None, 3)));
         let m = |n| BTreeMap::from([(1, Group::of(&[n]))]); assert_eq!((alike(&vec![Group::of(&[5])], &m(5)), alike(&vec![Group::of(&[5])], &m(6))), ((true, true, true), (false, false, false)));
+    }
+    #[test] fn t_tags() {
+        let new = || Tags { l: vec![tag("a", 1)], by: BTreeMap::new(), one: None, main: tag("main", 0) };
+        let x = tag("xy", 3); let left = |t: Tags| { drop(t); Rc::strong_count(&x.of) };
+        let mut t = new(); assert_eq!(t.look(x.clone()), ("axy7".into(), "xya7".into(), 11)); assert_eq!((left(t), new().text(tag("k", 1))), (1, (4, "k!".into(), 8)));
+        let mut t = new(); assert_eq!(t.change(x.clone()), 7); assert_eq!(format!("{} {} {} {}", t.l[1].name, t.l[1].n, t.main.name, t.main.n), "xy?+ 5 main++ 2"); assert_eq!(left(t), 1);
+        let mut t = new(); assert_eq!(t.made("q"), 14); assert_eq!(format!("{} {} {}", t.l[2].name, t.l[2].n, Rc::strong_count(&t.main.of)), "Q. 12 2");
+        let mut t = new(); assert_eq!(t.map(x.clone()), (11, 14)); assert_eq!((t.by[&1].n, left(t)), (11, 1));
+        let mut t = new(); assert_eq!(t.maybe(x.clone()), 1212); assert_eq!((t.one.as_ref().unwrap().n, left(t)), (10, 1));
+        let mut t = new(); assert_eq!(t.best(x.clone(), tag("longer", 9)), ["longerlonger7", "xylonger7", "alonger7"]); assert_eq!(left(t), 1);
+    }
+    #[test] fn t_rooms() {
+        let mut r = Rooms::default(); let t = |s: &str| Tag2 { doc: s.into(), more: None };
+        r.room("a").with("one"); r.room("a").doc.push('!'); r.room(String::from("b")).more.get_or_insert_with(Vec::new).push("x".into()); assert_eq!((r.by["a"].doc.as_str(), r.by["b"].more.as_ref().unwrap().len()), ("one!", 1));
+        r.add(t("p")).with("q").doc.push('r'); r.made("s").unwrap().with("t").more.as_mut().unwrap().push("u".into()); assert_eq!(format!("{:?}", r.l), "[Tag2 { doc: \"qr\", more: None }, Tag2 { doc: \"t\", more: Some([\"u\"]) }]");
+        r.name("k").push('+'); let (l, n) = r.two(t("w")); n.push(l.doc.clone()); assert_eq!(r.names, ["K+", "z", "w"]);
+        for (i, x) in r.all(t("v")).into_iter().enumerate() { x.doc.push_str(&i.to_string()); } assert_eq!(r.l.iter().map(|t| t.doc.as_str()).collect::<Vec<_>>(), ["v0", "qr1", "t2"]);
     }
 }

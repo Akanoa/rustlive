@@ -390,7 +390,7 @@ impl In {
                     ks.sort_by(|x, y| self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); xs = ks.into_iter().map(|k| k.1).collect();
                 } else if a.is_empty() { xs.sort_by(|x, y| self.cmp(x, y).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
                 else { xs.sort_by(|x, y| self.call_v(&a[0], vec![x.clone(), y.clone()]).and_then(|o| self.ordering(&o)).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
-                if let Some(e) = e { return Err(e); } *v.v.borrow_mut() = xs; V::Unit
+                if let Some(e) = e { return Err(e); } *v.v.borrow_mut() = xs.into_iter().map(here).collect(); V::Unit
             }
             M::dedup => { let l = v.v.borrow().clone(); let mut stay: Vec<bool> = vec![]; let mut last: Option<&V> = None; for x in &l { let twice = match last { Some(y) => self.eq(x, y)?, None => false }; if !twice { last = Some(x); } stay.push(!twice); } drop(l); sift(v, stay, at); V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
             M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }

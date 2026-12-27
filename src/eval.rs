@@ -250,6 +250,7 @@ impl In {
         Ok(())
     }
     pub fn strip(&self, v: V) -> V {
+        let v = here(v);
         match &v {
             V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_) => { let n = self.step(&v); self.strip(n) }
             V::Ext(x) if x.vt.prim.is_some() => x.prim().unwrap_or(v),
@@ -266,7 +267,7 @@ impl In {
         }
     }
     pub fn d(&self, mut v: V) -> V {
-        loop { v = match &v {
+        loop { v = here(v); v = match &v {
             V::PStack(i) => self.stack[*i as usize].clone(),
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
             V::PIdx(a, i) => a.v.borrow()[*i as usize].clone(),
@@ -370,6 +371,7 @@ impl In {
     }
     /// `*target = v`
     fn write(&mut self, t: &V, v: V) -> R<()> {
+        let now = if crate::value::went_any() { crate::value::now_at(t, false) } else { None }; let t = now.as_ref().unwrap_or(t);
         match (t, &v) {
             (V::Ext(x), _) if !x.hole() && !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); return self.write(&i, v); }
             (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.rust())); } }
@@ -439,7 +441,7 @@ impl In {
     }
     fn ref_mut(&mut self, p: &Pl) -> R {
         Ok(match p {
-            Pl::Local(s) => { let i = self.base + *s as usize; let c = &self.stack[i]; if c.is_obj() || c.is_ptr() { c.clone() } else { V::PStack(i as u32) } }
+            Pl::Local(s) => { let i = self.base + *s as usize; let c = &self.stack[i]; if c.is_obj() || c.is_ptr() { here(c.clone()) } else { V::PStack(i as u32) } }
             Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { return if v.is_obj() || v.is_ptr() { Ok(v) } else { un(format!("`&mut` to `{}`", f.name)) }; } } let (d, i) = self.field_mut(b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
             Pl::Index(b, i) => {
                 let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
@@ -519,7 +521,7 @@ impl In {
     /// Read a local or a constant in place, without recursing or cloning.
     #[inline(always)]
     fn leaf<'a>(&'a self, n: &'a N) -> Option<&'a V> {
-        match n { N::Local(s) => Some(&self.stack[self.base + *s as usize]), N::Const(v) => Some(v), N::Copy(b) => match &**b { N::Local(s) => Some(&self.stack[self.base + *s as usize]), _ => None }, _ => None }
+        match n { N::Local(_) | N::Copy(_) if crate::value::went_any() => None, N::Local(s) => Some(&self.stack[self.base + *s as usize]), N::Const(v) => Some(v), N::Copy(b) => match &**b { N::Local(s) => Some(&self.stack[self.base + *s as usize]), _ => None }, _ => None }
     }
     #[inline(always)]
     fn leaf_bin(&self, op: Op, a: &N, b: &N) -> Option<V> { if let (Some(V::Int(x, tx)), Some(V::Int(y, ty))) = (self.leaf(a), self.leaf(b)) { fast(op, *x, *tx, *y, *ty) } else { None } }
@@ -531,7 +533,7 @@ impl In {
     /// Hot path only: a small stack frame matters more than anything else here.
     pub fn ev(&mut self, n: &N) -> R {
         match n {
-            N::Local(s) => Ok(self.stack[self.base + *s as usize].clone()),
+            N::Local(s) => Ok(here(self.stack[self.base + *s as usize].clone())),
             N::Const(v) => Ok(v.clone()),
             N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => Ok(v), v => Ok(self.copy(v)) },
             N::Bin(op, a, b) => {
@@ -618,7 +620,7 @@ impl In {
     #[inline(never)]
     fn ev_cold(&mut self, n: &N) -> R {
         Ok(match n {
-            N::Local(s) => self.stack[self.base + *s as usize].clone(),
+            N::Local(s) => here(self.stack[self.base + *s as usize].clone()),
             N::Const(v) => v.clone(),
             N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => v, v => self.copy(v) },
             N::Bin(op, a, b) => {
@@ -868,7 +870,7 @@ impl In {
         match now { V::D(d) => { let t = self.p.types[d.tid as usize].key.clone(); let f = self.p.method_arg(&t, &m, &self.type_name(b)).or_else(|| self.p.method(&t, &m))?; Some(self.call(f, vec![to.clone(), b.clone()])) } V::Ext(_) => self.compiled(to, &m, vec![b.clone()]), _ => None }
     }
     fn eq(&mut self, a: &V, b: &V) -> R<bool> {
-        let (a, b) = (&self.guarded(a, b), &self.guarded(b, a));
+        let (a, b) = (&here(a.clone()), &here(b.clone())); let (a, b) = (&self.guarded(a, b), &self.guarded(b, a));
         match (a, b) { (V::F(x), V::F(y)) => return Ok(x == y), (V::F32(x), V::F32(y)) => return Ok(x == y), (V::F32(x), V::F(y)) | (V::F(y), V::F32(x)) => return Ok(*x == *y as f32), _ => {} }
         if let (V::Ext(x), V::S(_) | V::Str(_)) = (a, b) { if let Some(p) = x.find::<std::ffi::OsString>() { return Ok(unsafe { &*p }.as_os_str() == std::ffi::OsStr::new(&*str_of(b).unwrap())); } }
         if let Err(e) = self.comparable(a, b) { return match self.compiled(a, "eq", vec![b.clone()]) { Some(r) => Ok(matches!(r?, V::Bool(true))), None => Err(e) }; }
@@ -932,7 +934,7 @@ impl In {
     /// `full`: what `cmp` says, for a type that has none that we can see. Its `partial_cmp` may
     /// well ask for that.
     pub fn cmp_as(&mut self, a: &V, b: &V, full: bool) -> R<Ordering> {
-        let (a, b) = (&self.guarded(a, b), &self.guarded(b, a));
+        let (a, b) = (&here(a.clone()), &here(b.clone())); let (a, b) = (&self.guarded(a, b), &self.guarded(b, a));
         self.comparable(a, b)?;
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some()) { (a, b) } else { (&oa, &ob) };

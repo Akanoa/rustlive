@@ -550,7 +550,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         Type::Reference(r) if matches!(&*r.elem, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(&r.elem) => {
             let m = r.mutability.is_some();
             let a = if shape(&r.elem) { format!("<{} as rt::Of>::arg_as({v}, {m}, |v| {}, |_| V::Unit)", fixed(&r.elem), from_v(&r.elem, "v")?) } else { format!("::rustlive::arg!({}; {v}, {m})", fixed(&r.elem)) };
-            return Some(format!("{a}.map(|a| &{}*rt::Of::stay(a))", if m { "mut " } else { "" }));
+            return Some(if m { format!("{a}.and_then(|a| rt::Of::stay_there(a))") } else { format!("{a}.map(|a| &*rt::Of::stay(a))") });
         }
         Type::BareFn(_) => return Some(format!("<{} as rt::Of>::fn_from({v}, {:?})", txt(t), fn_norm(t))),
         Type::Array(s) => return Some(format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).and_then(|l| ::std::convert::TryInto::try_into(l).ok()))", from_v(&s.elem, "v")?)),

@@ -776,9 +776,9 @@ pub struct Kept(V, Rc<Prog>);
 impl Kept { pub fn new(v: V) -> Kept { Kept(v, current()) } }
 fn callback_in<X>(i: *mut In, f: &Kept, a: impl FnOnce() -> Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
     let a = a(); let lent: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect();
-    let r = called(i, &f.0, a);
+    let mut r = called(i, &f.0, a);
     // What it changed is in memory before compiled code looks at it again.
-    settle("closure", &lent, false);
+    settle("closure", &lent, Some(&mut r));
     match back(r) { Some(x) => x, None => panic!("rustlive: a closure returned a value of the wrong type") }
 }
 /// All that is left in it, which may run closures.
@@ -831,7 +831,15 @@ fn finish_as(key: &str, r: R, had: bool) -> V {
     }
 }
 /// Memory gets the changes made through `&mut` arguments.
-fn settle(key: &str, lent: &[V], failed: bool) { if aliased() && !failed { settle_aliases(&[]); } for v in lent { if let V::Ext(x) = v { let r = x.flush(); x.close(); if r.is_none() && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } } }
+/// What it returns may be in there: `self.l.push(x); self.l.last_mut()`.
+fn settle(key: &str, lent: &[V], r: Option<&mut V>) {
+    let failed = r.is_none();
+    if aliased() && !failed { settle_aliases(&[]); }
+    let done: Vec<bool> = lent.iter().map(|v| if let V::Ext(x) = v { x.flush().is_some() } else { true }).collect();
+    if let Some(r) = r { if went_any() { *r = here_in(std::mem::replace(r, V::Unit)); } }
+    for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.close(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
+    went_by();
+}
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { wrong_as(key, false) }
 fn wrong_as(key: &str, had: bool) -> ! { finish_as(key, un(format!("the value it returned has an unexpected type{}", missed())), had); unreachable!() }
@@ -910,7 +918,7 @@ impl Entry {
         self.run = Some(crate::again::Try::new());
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
         // Something was compared or copied that has its own way to do it, and nobody has looked since.
-        let r = match (r, crate::value::odd()) { (Ok(_), Some(w)) => un(w), (r, _) => r };
+        let mut r = match (r, crate::value::odd()) { (Ok(_), Some(w)) => un(w), (r, _) => r };
         if let Err(e) = &r { if let Ctl::Unsupported(why) = &**e { if self.a.is_some() && self.run.as_ref().unwrap().clean() {
             // What it has changed so far is only known here.
             { let _f = crate::again::Forget::new(); drop(i); for v in &lent { if let V::Ext(x) = v { x.close(); } } drop(_outer); }
@@ -919,7 +927,7 @@ impl Entry {
         } } }
         drop(i);
         if self.lazy && aliased() && r.is_ok() { settle_aliases(&[]); }
-        if self.lazy { for v in &lent { if let V::Ext(x) = v { x.flush(); } } } else { settle(key, &lent, r.is_err()); }
+        if self.lazy { for v in &lent { if let V::Ext(x) = v { x.flush(); } } } else { settle(key, &lent, r.as_mut().ok()); }
         finish_as(key, r, self.had)
     }
 }
@@ -983,7 +991,7 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
             let mut r = i.call(id, a);
             // The new version, compiled: a future like any other.
             if i.p.fns[id as usize].over.get() { if let Ok(V::Ext(x)) = &r { if x.is::<Fut>() { let f = x.take().unwrap(); r = i.host.clone().wait(f); } } }
-            settle(key, &lent, r.is_err());
+            settle(key, &lent, r.as_mut().ok());
             r
         });
         let mut input = None;
@@ -1044,7 +1052,7 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
-        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; let loud = crate::again::calls_ours(&current(), id, a); let r = at_home(|| (s.call)(a.to_vec())); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; let loud = crate::again::calls_ours(&current(), id, a); written_back(a); let r = at_home(|| (s.call)(a.to_vec())); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
     fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
@@ -1077,24 +1085,24 @@ impl Auto {
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { let f = l.iter().find(|x| x.0 == p)?.1; return Some(Ok(at_home(|| f()))); } } }
         if aliased() { settle_aliases(a); }
         let whole = a.clone();
-        let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(v.clone(), &mut back); }
+        let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(here(v.clone()), &mut back); }
         if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
         let l = g.statics.get(path)?;
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
         let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
-        let r = { let _on = Active::new(i); let a = std::mem::take(a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); let a = std::mem::take(a); written_back(&a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let l = g.methods.get(name)?;
-        let mut all = vec![r.clone()];
-        let mut back = vec![]; for v in a.iter() { all.push(i.lend(v.clone(), &mut back)); }
+        let mut all = vec![here(r.clone())];
+        let mut back = vec![]; for v in a.iter() { all.push(i.lend(here(v.clone()), &mut back)); }
         if aliased() { settle_aliases(&all); }
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         let loud = crate::again::calls(name, s.args, &all);
-        let r = { let _on = Active::new(i); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); written_back(&all); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }
@@ -1114,12 +1122,14 @@ fn has(path: &str, g: &Reg) -> bool {
 const NEW: &str = ", which no compiled code calls yet";
 fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> {
     if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); }
-    if lends_plain(&p.fns[id].sig.output) { return Err("gives a `&mut` to a plain value, which the interpreter has no address for".into()); }
+    if lends_plain(&p.fns[id].sig) { return Err("gives a `&mut` to a plain value, which the interpreter has no address for".into()); }
     check_in(p, id, g, &mut vec![]) }
-fn lends_plain(t: &syn::ReturnType) -> bool {
-    struct L(bool);
-    impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (T::parse(&n).is_some() || matches!(n.as_str(), "bool" | "char" | "f64" | "f32")); syn::visit::visit_type_reference(self, r); } }
-    let mut l = L(false); syn::visit::Visit::visit_return_type(&mut l, t); l.0
+fn lends_plain(s: &syn::Signature) -> bool {
+    struct L(bool, bool);
+    impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (T::parse(&n).is_some() || matches!(n.as_str(), "bool" | "char" | "f64" | "f32") || n == "String" && !self.1); syn::visit::visit_type_reference(self, r); } }
+    // A text inside of something is a copy here. One that came as a `&mut` itself is where it was.
+    let mut given = s.inputs.iter().map(|a| match a { syn::FnArg::Receiver(_) => false, syn::FnArg::Typed(t) => matches!(&*t.ty, syn::Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "String") || !matches!(&*t.ty, syn::Type::Reference(r) if r.mutability.is_some()) });
+    let mut l = L(false, given.all(|g| g) && !s.inputs.is_empty()); syn::visit::Visit::visit_return_type(&mut l, &s.output); l.0
 }
 /// Everything of ours that `x.name()` may mean.
 fn all_named(p: &Prog, name: &str) -> Vec<usize> {

@@ -2,7 +2,7 @@
 //! nothing to wrap. This does the same job at run time: it asks Postgres which
 //! columns the query returns and which of them can be NULL.
 //! Copied into apps that use these macros with Postgres.
-use ::rustlive::{rt::{self, Reg, Shim, ANY}, value::*};
+use ::rustlive::{rt::{self, Reg, Shim, ANY}, value::{*, names::*}};
 use ::sqlx::{postgres::{PgArguments, PgRow}, Arguments, Column, Executor, PgConnection, PgPool, Postgres, Row, Transaction, TypeInfo};
 use ::std::{cell::RefCell, collections::{BTreeMap, HashMap}, rc::Rc};
 

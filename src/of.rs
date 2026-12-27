@@ -116,6 +116,8 @@ pub trait Of: Sized {
     }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } &mut **Box::leak(Box::new(a)) }
+    /// `&mut T`: what is written there has to be seen by whoever has it, so a copy would not do.
+    fn stay_there(a: Arg<Self>) -> Option<&'static mut Self> where Self: 'static { if let Arg::Ptr(..) = &a { Some(Of::stay(a)) } else { None } }
     unsafe fn unbox(p: *mut ()) { drop(Box::from_raw(p as *mut Self)) }
     /// Out of a value: the thing itself, or made from it.
     fn taken(v: V, how: How) -> Option<Self> {
