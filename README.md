@@ -51,7 +51,8 @@ version of Rust, which takes about 40 s, and is not added to your dependencies.
 Interpreted code works on your values where they are in memory, not on copies. It
 can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
-Locks and other values end when they would in Rust.
+Locks and other values end when they would in Rust: what you overwrite or remove from a
+list is dropped at that moment, and what a reference points to is not.
 
 A generic function is compiled for some types, and only rustc knows for which. So next
 to it there is a second function with the same type parameters. It makes the wrappers
@@ -225,11 +226,12 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
   it, or if it has neither `src/lib.rs` nor `src/main.rs`. Changing it, or a
   `Cargo.toml`, builds the app again.
 - When a type changes, no edit is taken in until the new version of the app is ready.
-- Maps whose keys compare in their own way are refused, and so is making a value of a
-  type with a `Drop`.
-- Traits that a macro of your own implements are not seen. For comparing, printing and
-  cloning it then refuses. An unseen `Drop`, or an unseen `Ord` of keys in a `BTreeMap`,
-  can give wrong results.
+- Maps whose keys are equal in their own way are refused. So is a `BTreeMap` whose keys
+  have their own order, and making a value of a type with a `Drop`.
+- Traits that a macro of your own implements are not seen. Compiled code is asked instead,
+  or it refuses. An unseen `Drop` can give wrong results.
+- Swapping two `&mut` (`mem::swap(&mut self.a, &mut self.b)` where both are references) is
+  refused: it would swap what they point to.
 - Two functions with the same name in different crates are told apart by what `use`
   says. After `use some::prelude::*` that can fail, and then it refuses if there are
   several.
