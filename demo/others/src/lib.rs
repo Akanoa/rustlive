@@ -73,7 +73,7 @@ mod tests {
     #[cfg(unix)] #[test] fn our_iterators() { assert_eq!(said(&"a".into(), &["b".into(), "c".into()]), "a b c c! b!"); }
     #[test] fn lengths() { assert_eq!((each(&"a".into(), &None), each(&"ab".into(), &Some(vec!["abc".into(), "".into()]))), (1, 230)); }
     #[test] fn names() { assert_eq!((&*name(Path::new("a/b"), true), &*name(Path::new("a/b"), false), &*name(Path::new("/"), false)), (OsStr::new("a/b"), OsStr::new("b"), OsStr::new("/"))); }
-    #[test] fn errors() { assert_eq!(["7", "", "x", "301", "300"].iter().map(|s| shown(s)).collect::<Vec<_>>(), ["7", "quiet 3", "not a number: x: invalid digit found in string", "too much", "300 is over 255: out of range integral type conversion attempted"]); }
+    #[test] fn errors() { assert_eq!(["7", "", "x", "301", "300"].iter().map(|s| shown(s)).collect::<Vec<_>>(), ["7", "quiet 3", "not a number: x: invalid digit found in string", "too much", /* Rust 1.101 says it in other words. */ &format!("300 is over 255: {}", u8::try_from(300).unwrap_err())]); }
     #[test] fn ways_to_print() { assert_eq!(printed(std::time::Duration::from_millis(1500), Path::new("a/b"), &Quiet { code: 1 }, [1, 2, 3, 4].into()), "[    1.5s] [1.5s  ] [  a/b] [*1.2.3.4*] [\"a/b\"] [Some(\n    1.5s,\n)] [code 1] [7   ]"); }
     #[test] fn logged() { log::set_logger(&Keep).unwrap(); log::set_max_level(log::LevelFilter::Info); assert_eq!(inside::work(3), 4); assert_eq!(*LINES.lock().unwrap(), ["WARN others::inside: 3 is a lot", "INFO mine: n = 3"]); }
 }

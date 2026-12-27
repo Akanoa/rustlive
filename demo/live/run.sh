@@ -38,8 +38,9 @@ for i in 1 2 3; do
   printf '%s\n' "${O/'format!("start {}", secret(&Known { a: n }))'/"std::thread::spawn(move || format!(\"first $i {n}\")).join().unwrap()"}" > $F; sleep .1
   edit "two edits in a row, $i"                    "format!(\"second $i {:?}\", std::time::Duration::from_millis($i).checked_div($i))"   "^second $i Some(1ms)"
 done
-# A call that fails halfway is a call that somebody waits for.
-[ "$(grep -c "^failed" target/out.txt)" = 0 ] || { echo "some calls failed"; grep "not supported" target/err.txt | sort -u | cut -c1-200; bad=1; }
+# A call that fails halfway is a call that somebody waits for. Where nothing can be compiled for the
+# running program, an edit that is not certain is tried, and one that changed something cannot start over.
+! patches || [ "$(grep -c "^failed" target/out.txt)" = 0 ] || { echo "some calls failed"; grep "not supported" target/err.txt | sort -u | cut -c1-200; bad=1; }
 ! patches || [ "$(grep -c "building the new version" target/err.txt)" = 0 ] || { echo "it was rebuilt, which none of these need"; grep "needs a rebuild\|not possible" target/err.txt | cut -c1-200; bad=1; }
 printf '%s\n' "${O/'pub a: u32 }'/'pub a: u32, pub b: u8 }'}" | sed 's/start {}", secret(&Known { a: n })/size {}", std::mem::size_of::<Known>()/' > $F; printf '%-44s' "a type that compiled code knows"; sees "^size 8" || bad=1
 exit $bad

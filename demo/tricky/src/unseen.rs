@@ -520,7 +520,8 @@ pub mod depth {
     pub fn called(f: &dyn Fn(usize) -> usize, n: usize) -> usize { if n == 0 { f(0) } else { called(&|x| f(x + 1), n - 1) } }
     pub fn deep(n: usize) -> usize { called(&|x| x + used(), n) }
     #[cfg(test)] mod tests { use super::*;
-        #[test] fn near() { start(); assert!(via(20) < 2 << 20); assert!(each(&[1, 50, 3]) < 2 << 20); assert!(deep(30) < 2 << 20); }
+        // On Windows, compiled code stays on the stack of the interpreter: see `stacks.rs`.
+        #[cfg(not(windows))] #[test] fn near() { start(); assert!(via(20) < 2 << 20); assert!(each(&[1, 50, 3]) < 2 << 20); assert!(deep(30) < 2 << 20); }
         #[test] fn fails() { let r = std::panic::catch_unwind(|| each(&[usize::MAX / 2 + 1, 1].map(|x| if x > 5 { panic!("too much") } else { x }))); assert!(r.is_err()); assert!(each(&[1]) < usize::MAX); }
     }
 }

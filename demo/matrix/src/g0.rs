@@ -79,7 +79,7 @@ pub fn istr_format_x_into_141_impl(m: i32, x: impl Into<String>) -> String { for
 pub fn ii64_x_into_147_own<X: Into<i64>>(x: X) -> i64 { x.into() }
 impl<X: Into<i64>> Has<X> { pub fn ii64_x_into_1_150_in(self) -> i64 { self.x.into() + 1 } }
 pub fn ii64_format_x_into_156_impl(m: i32, x: impl Into<i64>) -> String { format!("{}", x.into()) }
-pub fn ii64_x_into_pow_2_162_own<X: Into<i64>>(x: X) -> i64 { x.into().pow(2) }
+pub fn ii64_x_into_checked_pow_2_162_own<X: Into<i64>>(x: X) -> Option<i64> { x.into().checked_pow(2) }
 impl<X: Into<f64>> Has<X> { pub fn if64_x_into_165_in(self) -> f64 { self.x.into() } }
 pub fn if64_format_x_into_171_impl(m: i32, x: impl Into<f64>) -> String { format!("{:?}", x.into()) }
 pub fn ival_some_x_into_177_own<X: Into<Val>>(x: X) -> Option<Val> { Some(x.into()) }
@@ -276,11 +276,11 @@ pub fn run(t: &mut Told) {
     t.one("g0::ii64_format_x_into_156_impl [i64]", || {  let r = format!("{:?}", ii64_format_x_into_156_impl(1, 5i64)); r });
     t.one("g0::ii64_format_x_into_156_impl [u32]", || {  let r = format!("{:?}", ii64_format_x_into_156_impl(1, 4_000_000_000u32)); r });
     t.one("g0::ii64_format_x_into_156_impl [bool]", || {  let r = format!("{:?}", ii64_format_x_into_156_impl(1, true)); r });
-    t.one("g0::ii64_x_into_pow_2_162_own [i32]", || {  let r = format!("{:?}", ii64_x_into_pow_2_162_own(-3i32)); r });
-    t.one("g0::ii64_x_into_pow_2_162_own [u8]", || {  let r = format!("{:?}", ii64_x_into_pow_2_162_own(200u8)); r });
-    t.one("g0::ii64_x_into_pow_2_162_own [i64]", || {  let r = format!("{:?}", ii64_x_into_pow_2_162_own(5i64)); r });
-    t.one("g0::ii64_x_into_pow_2_162_own [u32]", || {  let r = format!("{:?}", ii64_x_into_pow_2_162_own(4_000_000_000u32)); r });
-    t.one("g0::ii64_x_into_pow_2_162_own [bool]", || {  let r = format!("{:?}", ii64_x_into_pow_2_162_own(true)); r });
+    t.one("g0::ii64_x_into_checked_pow_2_162_own [i32]", || {  let r = format!("{:?}", ii64_x_into_checked_pow_2_162_own(-3i32)); r });
+    t.one("g0::ii64_x_into_checked_pow_2_162_own [u8]", || {  let r = format!("{:?}", ii64_x_into_checked_pow_2_162_own(200u8)); r });
+    t.one("g0::ii64_x_into_checked_pow_2_162_own [i64]", || {  let r = format!("{:?}", ii64_x_into_checked_pow_2_162_own(5i64)); r });
+    t.one("g0::ii64_x_into_checked_pow_2_162_own [u32]", || {  let r = format!("{:?}", ii64_x_into_checked_pow_2_162_own(4_000_000_000u32)); r });
+    t.one("g0::ii64_x_into_checked_pow_2_162_own [bool]", || {  let r = format!("{:?}", ii64_x_into_checked_pow_2_162_own(true)); r });
     t.one("g0::Has::if64_x_into_165_in [f32]", || { let v = Has { x: 0.1f32, n: 1 }; let r = format!("{:?}", v.if64_x_into_165_in()); r });
     t.one("g0::Has::if64_x_into_165_in [i32]", || { let v = Has { x: 3, n: 1 }; let r = format!("{:?}", v.if64_x_into_165_in()); r });
     t.one("g0::Has::if64_x_into_165_in [f64]", || { let v = Has { x: 0.1, n: 1 }; let r = format!("{:?}", v.if64_x_into_165_in()); r });

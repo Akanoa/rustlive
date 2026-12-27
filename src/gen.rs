@@ -82,13 +82,21 @@ type Closures = HashMap<String, (Vec<String>, String)>;
 type Dump = (Vec<Call>, Vec<Konst>, Vec<Named>, Closures, Vec<Var>, BTreeSet<Turn>, BTreeSet<(String, String)>);
 /// A pointer that became one to a `dyn Trait`: from which type to which, and where.
 type Turn = (String, String, String, At);
+/// `#[derive(Serialize)]` makes a second name for the crate, and rustc may say `ser::_::_serde::Serializer`.
+fn by_crate(text: String) -> String {
+    const NAME: &str = "::_::_serde::";
+    if !text.contains(NAME) { return text; }
+    let mut out = String::with_capacity(text.len()); let mut l = text.split(NAME).peekable();
+    while let Some(p) = l.next() { if l.peek().is_none() { out.push_str(p); break; } out.push_str(p.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')); out.push_str("serde::"); }
+    out
+}
 fn read_dump(dir: &Path) -> Res<Dump> {
     let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new();
     let (mut calls, mut consts, mut futs, mut clos) = (vec![], vec![], vec![], HashMap::new());
     let mut l: Vec<PathBuf> = io(std::fs::read_dir(dir), dir)?.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".mir")).collect();
     l.sort();
     for f in l {
-        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let text = by_crate(std::fs::read_to_string(&f).unwrap_or_default());
         let (mut locals, mut last, mut at): (HashMap<&str, &str>, &str, Option<(String, usize, usize)>) = (HashMap::new(), "", None);
         let (mut named, mut head, mut end): (Vec<(&str, &str, &str)>, bool, (usize, usize)) = (vec![], false, (0, 0));
         let mut body: Option<(String, usize, usize)> = None;
@@ -2086,7 +2094,8 @@ impl Gen {
             // `.collect()` into a type of ours is a call of its `from_iter`.
             if c.path.contains(" as std::iter::Iterator>::collect::<") { if let Some(k) = self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)) { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); } }
             // `.collect::<Value>()`, with a `FromIterator<T>` and one for pairs: rustc does not say here which one it took.
-            let kind = if c.path.contains(" as std::iter::Iterator>::collect::<") && syn::parse_str::<Type>(&c.ret).ok().and_then(|t| self.p.said(&t)).map_or(false, |t| self.p.every(&self.p.types[t as usize].key, "from_iter").len() > 1) && self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)).is_none() { 'g' } else { kind };
+            let several = c.path.contains(" as std::iter::Iterator>::collect::<") && syn::parse_str::<Type>(&c.ret).ok().and_then(|t| self.p.said(&t)).map_or(false, |t| self.p.every(&self.p.types[t as usize].key, "from_iter").len() > 1) && self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)).is_none();
+            if several { put(&c.file, (c.line, c.col), format!("d\ta `{}` out of an iterator, which has several ways to do that", one(&c.ret))); }
             // A generic one is interpreted even if there is a wrapper for the types at hand.
             let own = if matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
@@ -2095,6 +2104,8 @@ impl Gen {
             let kind = match &n.local { Some(l) if l.starts_with("next of ") && bad.contains(l) => 'g', Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
             // `let x: T = 0.into()`, with a `T` that only the caller knows.
             let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
+            // `value.into()` with a `T: Into<Value>`: the `From` for it may be in a macro. Only its own wrapper knows.
+            let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && { let of = self.generics(&c.file, (c.line, c.col)); c.params.first().map_or(false, |p| of.contains(p) || p.starts_with("impl ")) } && syn::parse_str::<Type>(&c.ret).ok().and_then(|t| self.p.said(&t)).map_or(false, |t| self.p.types[t as usize].src.is_some()) { 'g' } else { kind };
             // `impl From<A> for B` may be in a macro, and then only rustc has it.
             let kind = if kind == '?' && matches!(last_seg(&c.path), "into") && c.path.contains(" as std::convert::Into<") { let t = c.ret.split('<').next().unwrap(); if self.types.contains(t) && !self.p.froms.contains_key(t) && self.p.tnames.get(t).map_or(true, |i| !self.p.froms.contains_key(&self.p.types[*i as usize].name)) { 'g' } else { kind } } else { kind };
             let kind = if matches!(kind, '?' | 'i') && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && self.nowhere(c) { 'g' } else { kind };

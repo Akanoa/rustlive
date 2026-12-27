@@ -878,13 +878,14 @@ impl Entry {
         let (a, run) = (self.a.take()?, self.run.as_ref()?);
         if self.had || self.lazy || !run.clean() || !a.iter().all(intact) { return None; }
         let Some(n) = compiled(self.key, why) else {
-            // One with type parameters is not compiled alone. It is as before the edit until the app is built again.
-            let p = current(); let f = &p.fns[*p.fnames.get(self.key)? as usize]; let own = local()?; let s = own.gens.get(self.key)?.iter().find(|s| s.n == a.len() && (s.fits)(&a))?;
+            // Without a new version there is still the one from before the edit, until the app is built again.
+            let p = current(); let f = &p.fns[*p.fnames.get(self.key)? as usize];
+            let old = match local().and_then(|l| l.gens.get(self.key)?.iter().find(|s| s.n == a.len() && (s.fits)(&a)).map(|s| s.call)) { Some(c) => c, None if f.built.as_ref().map_or(false, |b| b.0 == f.sig) => reg().fns.iter().find(|x| x.0 == self.key)?.1, None => return None };
             f.live.set(false); let same = f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body);
             self.again(why, if same { "compiled" } else { "as it was before the edit" });
             if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
             self.had = true;
-            return at_home(|| (s.call)(a));
+            return at_home(|| old(a));
         };
         self.again(why, "compiled");
         self.had = true;
@@ -907,7 +908,7 @@ impl Entry {
         self.run = Some(crate::again::Try::new());
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
         // Something was compared or copied that has its own way to do it, and nobody has looked since.
-        let r = r.and_then(|v| match crate::value::odd() { Some(w) => un(w), None => Ok(v) });
+        let r = match (r, crate::value::odd()) { (Ok(_), Some(w)) => un(w), (r, _) => r };
         if let Err(e) = &r { if let Ctl::Unsupported(why) = &**e { if self.a.is_some() && self.run.as_ref().unwrap().clean() {
             // What it has changed so far is only known here.
             { let _f = crate::again::Forget::new(); drop(i); for v in &lent { if let V::Ext(x) = v { x.close(); } } drop(_outer); }
@@ -1208,6 +1209,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             N::Struct(t, ..) | N::Data(t, ..) if !makes.contains(t) && { makes.push(*t); false } => {}
             N::Struct(t, ..) | N::Data(t, ..) if p.types[*t as usize].variants.iter().any(|v| v.ftypes.iter().any(|t| matches!(t, syn::Type::Ptr(_)))) => bad = Some(format!("makes a `{}`, which holds a raw pointer", p.types[*t as usize].key)),
             N::Assign(crate::lower::Pl::Field(_, f), _) if p.types.iter().any(|t| t.variants.iter().any(|v| v.fields.iter().zip(&v.ftypes).any(|(n, t)| **n == *f.name && matches!(t, syn::Type::Ptr(_))))) => bad = Some(format!("sets `.{}`, which is a raw pointer", f.name)),
+            // `self.escape = plain;`: compiled code wants an address there, and an interpreted function has none.
+            N::Assign(crate::lower::Pl::Field(_, f), e) if matches!(&**e, N::Closure(..) | N::Const(V::FnP(_) | V::Ctor(..))) && p.types.iter().any(|t| t.variants.iter().any(|v| v.fields.iter().zip(&v.ftypes).any(|(n, x)| **n == *f.name && matches!(p.unfold(t.key.rsplit_once("::").map_or("", |k| k.0), x), syn::Type::BareFn(_))))) => bad = Some(format!("sets `.{}`, which is a function", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if closed(t) => bad = Some(format!("makes a `{}`, which cannot be looked into", p.types[*t as usize].key)),
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && own_has(name) => {}
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),

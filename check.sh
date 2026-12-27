@@ -44,7 +44,7 @@ $B > $T/mx.n; S=$(LIVE_LIST=1 $B 2>/dev/null | grep "kinds::" | paste -sd,),all,
 n=$(grep -c . $T/mx.n); again=$(grep -c "^again: " $T/mx.e); diff $T/mx.n $T/mx.r > $T/mx.d && [ $n -gt 1000 ] && [ $((again*50)) -lt $n ] && echo "$n functions of std: same" || { wrong "$n functions of std ($again started over)"; head -20 $T/mx.d; }
 # Without a change, nothing is compiled again.
 $R hybrid tricky build > /dev/null 2>&1; touch $T/then; sleep 1; $R hybrid tricky build > /dev/null 2>&1
-[ -z "$(find tricky/target/rustlive/target/debug/deps -name '*tricky*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"
+[ -n "$(find tricky/target/rustlive/target/debug -type f -name 'tricky-*')" ] && [ -z "$(find tricky/target/rustlive/target/debug -type f -name 'tricky-*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"
 # What the interpreter only finds out on the way that it cannot do. Nobody noticed that it tried, so
 # these run again from the start, compiled: never a wrong result, and never half of one.
 LIVE_ERRORS=$T/over.e all $R hybrid tricky test -- --ignored > $T/over.r 2>&1; result "started over" $T/over.r

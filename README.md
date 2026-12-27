@@ -34,6 +34,12 @@ answer, for its exact place in the source. New code runs at once if its types fo
 from there. If they do not, or if it needs something the interpreter does not have, the
 old version runs until the edit is compiled, about a second later (on x86-64 Linux).
 
+So before an edit runs, each call in it is matched with what rustc decided: this
+function, for these types. What matches nothing is compiled. If the interpreter still
+gets stuck on the way, the function starts over from the beginning, compiled, as long as
+nobody can have noticed the first try: while it runs, rustlive writes down whether it
+changed something outside, printed or sent anything. If it did, that one call panics.
+
 When you save, most edits run interpreted right away. In the background, rustc
 checks it, shows its errors, and compiles the edited functions in their new version,
 with the types and helpers you added next to them. They take over as soon as they are
@@ -199,9 +205,12 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
   `&mut` to a part of a list that is kept in a variable, `query!` columns with a type
   override. Functions that use them are compiled alone, or with the app if that fails.
   It fails if they use something new from another module.
-- This is checked before anything runs. What the check misses still shows when the code
-  runs: that one call panics, and the next one gets the compiled version. How often that
-  is, is measured above. A wrong result without a word is possible too, and rarer.
+- What the check misses shows when the code runs. Mostly the function starts over as
+  compiled code. If it had already changed something, that one call panics, and the next
+  one gets the compiled version. A wrong result without a word is possible too. How often
+  all of this happens is measured above.
+- A generic function that gets stuck runs as it was before the edit, until the app is
+  built again.
 - Loading code into the running app works on x86-64 Linux only, and with
   `hybrid ... run`. Without that, the app is built again.
 - A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
