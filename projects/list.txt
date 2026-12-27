@@ -19,3 +19,4 @@ similar            https://github.com/mitsuhiko/similar            f30cd3daddc2c
 minijinja          https://github.com/mitsuhiko/minijinja          f42734b6e4458aa3bfc8c7b8a05ea4eb84f474db  minijinja  3
 algorithms         https://github.com/TheAlgorithms/Rust           976f1cdcdab3fab85301c38b28c28e6c5c503e9a  .          3
 exercism           https://github.com/exercism/rust                6cdd0231a1370dbad4aa90720c28cd9ea68aee48  .          1
+zero2prod          https://github.com/LukeMathWalker/zero-to-production  970987c5f793af6fc8e557731c9bbb23b620451e  .       1

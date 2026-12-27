@@ -45,6 +45,14 @@ jobs:
           path: target/release
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable && chmod +x target/release/rustlive
+      # Its tests start the whole web service, each with a database of its own.
+      - name: Postgres and Redis
+        if: matrix.name == 'zero2prod'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy clang lld
+          docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=password postgres:16 -c max_connections=1000 -c fsync=off
+          docker run -d -p 6379:6379 redis:7
+          for i in $(seq 60); do (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null && (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null && break; sleep 1; done; sleep 5
       - name: Measure
         run: python3 projects/run.py --part ${{ matrix.part }} ${{ matrix.name }}
       - uses: actions/upload-artifact@v4

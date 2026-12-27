@@ -19,7 +19,8 @@ compiled, and the tests that reach it run. What comes out is compared with `resu
     fails     it stopped halfway, or a test failed
 
 It is an error if a function `fails` that did not before, or if one is `refused` that was
-interpreted. This needs x86-64 Linux, Python 3 and git. The folder is `target/projects`."""
+interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
+clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
 import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +32,7 @@ LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one funct
 FIRST = {'right': 0, 'again': 0, 'slow': 1, 'refused': 1, 'fails': 2}
 ENV = dict(os.environ, LIVE_QUIET='1')
 ENV.setdefault('RUSTUP_TOOLCHAIN', 'stable')  # and not what a project asks for
+ENV.setdefault('SQLX_OFFLINE', 'true')  # what its queries give is in the repository of zero2prod
 
 
 def projects():
