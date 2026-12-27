@@ -13,7 +13,7 @@ pub enum Op { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, G
 
 /// Whose method it is, if rustc said so.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum To { /** Nobody said: the value decides. */ Any, /** This function of ours. */ Ours(u32), /** One of `std`, whatever we have under that name. */ Std, /** That of a trait of ours, for a `T`. */ Bound }
+pub enum To { /** Nobody said: the value decides. */ Any, /** This function of ours. */ Ours(u32), /** One of `std`, whatever we have under that name. */ Std, /** That of a trait, for a `T`. */ Bound, /** With a `T` in what it takes: `number.serialize(to)`. */ Here }
 pub struct Who { pub to: To, /** What rustc has in front of the dot, by its name: `Vec` and not the `Arc` that it is in. */ pub on: Option<Rc<str>>, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)> }
 impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, on: None, hit: Cell::new((u32::MAX, 0)) } } }
 pub struct FieldRef { pub name: Rc<str>, pub cache: Cell<(u32, u32)> }
@@ -899,6 +899,7 @@ impl<'p> Lw<'p> {
             'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
             'i' | '?' | 'w' if crate::sure::of_std(&s.path) => To::Std,
             '?' if s.path.strip_prefix('<').and_then(|p| p.split_once(" as ")).map_or(false, |(t, _)| t.starts_with("impl ") || self.open.iter().any(|o| o == t)) => To::Bound,
+            '?' if s.path.starts_with('<') && !self.open.is_empty() && s.params.iter().any(|p| p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| self.open.iter().any(|o| o == w))) => To::Here,
             _ => To::Any,
         }
     }

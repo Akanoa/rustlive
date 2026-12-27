@@ -1794,7 +1794,8 @@ impl Gen {
                 Some(r) => {
                     let l: Vec<String> = r.segments.iter().map(|s| s.ident.to_string()).collect();
                     let n = match &r.segments.last()?.arguments { syn::PathArguments::AngleBracketed(a) => a.args.iter().filter(|a| matches!(a, syn::GenericArgument::Type(_))).count(), _ => 0 };
-                    let full = self.p.spelled(&f.scope, &l);
+                    // `use serde_derive::Serialize` is for the macro, and the trait has the same name.
+                    let full = self.p.spelled(&f.scope, &l).replacen("_derive::", "::", 1);
                     format!("<{} as {}{}>::{name}", me?, strip(full.trim_start_matches("crate::")), if n == 0 { String::new() } else { format!("<{}>", vec!["_"; n].join(", ")) })
                 }
             },
@@ -1804,9 +1805,7 @@ impl Gen {
         let generics = self.generics(&c.file, (c.line, c.col));
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         let n = Names { top: self.top.clone(), generics, alias: &self.alias };
-        let l = self.shim(&c, &n, &format!("fn {}", f.key), false);
-        if std::env::var_os("LIVE_ITSELF").is_some() { eprintln!("ITSELF {} {} | {} | {} -> {}", f.key, l.is_some(), c.path, c.params.join(" ; "), c.ret); }
-        l
+        self.shim(&c, &n, &format!("fn {}", f.key), false)
     }
     /// The wrappers of `local` for one function: a function with the same type parameters.
     fn local_fn(&self, f: &FnE, bad: &HashSet<String>, reg: &mut String) -> String {
@@ -2097,7 +2096,9 @@ impl Gen {
             let several = c.path.contains(" as std::iter::Iterator>::collect::<") && syn::parse_str::<Type>(&c.ret).ok().and_then(|t| self.p.said(&t)).map_or(false, |t| self.p.every(&self.p.types[t as usize].key, "from_iter").len() > 1) && self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)).is_none();
             if several { put(&c.file, (c.line, c.col), format!("d\ta `{}` out of an iterator, which has several ways to do that", one(&c.ret))); }
             // A generic one is interpreted even if there is a wrapper for the types at hand.
-            let own = if matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
+            // Unless there is one for the `T` at hand: `self.ser.serialize_str(v)` with a `S: Serializer`. In there, nobody knows that `T`.
+            let at_hand = n.local.as_ref().map_or(false, |l| l.contains(" method ") && !bad.contains(l));
+            let own = if !at_hand && matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             // In a generic function, its own wrapper is what counts.

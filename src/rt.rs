@@ -905,6 +905,8 @@ impl Entry {
         let lent = a.clone();
         let _outer = Outer::new();
         self.a = if !self.had && !self.lazy && a.iter().all(crate::again::keeps) { Some(a.iter().map(crate::again::kept).collect()) } else { None };
+        // A map whose keys have their own order cannot be copied here. That says nothing about the function.
+        if crate::value::odd().is_some() { self.a = None; }
         self.run = Some(crate::again::Try::new());
         let r = { let _l = lend_to(None); i.direct = true; i.call(id, a) };
         // Something was compared or copied that has its own way to do it, and nobody has looked since.

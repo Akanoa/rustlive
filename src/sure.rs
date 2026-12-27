@@ -277,11 +277,6 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     // As it was built: every place is where it was.
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known::default();
-        if std::env::var("LIVE_LEFT").is_ok() {
-            let used: Vec<Rc<Site>> = new.nodes.iter().filter_map(|n| facts.at(n)).collect();
-            for (at, l) in &facts.calls { for s in l { if !used.iter().any(|u| Rc::ptr_eq(u, s)) { eprintln!("LEFT\t{}\t{}\t{}:{}\t{}\t{}\t{}", f.key, s.kind, at.0, at.1, s.path, s.params.join(" ; "), s.ret); } } }
-            for n in &new.nodes { if matches!(n.kind, 'm' | 'p') && facts.at(n).is_none() { eprintln!("BLANK\t{}\t{}\t{}:{}\t{}", f.key, n.kind, n.at.0, n.at.1, n.name); } }
-        }
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } }
         for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
