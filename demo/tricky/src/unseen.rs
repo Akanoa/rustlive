@@ -279,3 +279,49 @@ mod counts {
     #[test] fn storing() { let mut m = HashMap::new(); let a = Arc::new("a".to_string()); assert_eq!(stored(&mut m, 1, a.clone()), 20); assert_eq!(stored(&mut m, 1, Arc::new("b".into())), 12); assert_eq!(Arc::strong_count(&a), 1); }
     #[test] fn copying() { let a = Arc::new("a".to_string()); let l = copies(a.clone(), 2); assert_eq!((l.len(), Arc::strong_count(&a)), (5, 6)); drop(l); assert_eq!(Arc::strong_count(&a), 1); }
 }
+pub struct Seq<T>(pub Vec<T>);
+pub trait Sizes { fn sizes(&self) -> usize; }
+impl<T: Clone + 'static> Sizes for Seq<T> { fn sizes(&self) -> usize { self.0.len() } }
+pub struct Holds(Box<dyn Sizes>);
+impl Holds { pub fn from_all<T: Sizes + 'static>(t: T) -> Holds { Holds::boxed(Box::new(t)) } fn boxed(b: Box<dyn Sizes>) -> Holds { Holds(b) } pub fn n(&self) -> usize { self.0.sizes() } }
+impl FromIterator<i64> for Holds { fn from_iter<I: IntoIterator<Item = i64>>(i: I) -> Holds { Holds::from_all(Seq(i.into_iter().collect::<Vec<i64>>())) } }
+pub fn held(l: &[i64]) -> Holds { l.iter().copied().collect() }
+pub fn held2() -> Holds { Holds::from_all(Seq(vec!["a"])) }
+pub fn again(l: std::vec::IntoIter<i32>) -> impl Iterator<Item = Result<i32, String>> { checked(l) }
+#[cfg(test)]
+mod after {
+    use super::*;
+    #[test] fn holding() { assert_eq!((held(&[1, 2]).n(), held2().n()), (2, 1)); }
+    #[test] fn agains() { assert_eq!(again(vec![1, 0].into_iter()).collect::<Vec<_>>(), [Ok(1), Err("bad".into())]); }
+}
+pub mod inputs {
+    #[cfg(not(any()))]
+    use std::collections::HashMap as Map;
+    #[cfg(any())]
+    use std::collections::BTreeMap as Map;
+    use std::borrow::Cow;
+    use std::collections::HashSet;
+    pub trait Input { fn bytes(&self) -> &[u8]; fn make(&self, a: usize, b: usize) -> Found<'_, Self>; fn width(&self) -> usize { self.bytes().len() } }
+    impl Input for str { fn bytes(&self) -> &[u8] { self.as_bytes() } fn make(&self, a: usize, b: usize) -> Found<'_, str> { Found { on: self, a, b } } }
+    impl Input for [u8] { fn bytes(&self) -> &[u8] { self } fn make(&self, a: usize, b: usize) -> Found<'_, [u8]> { Found { on: self, a, b } } }
+    #[derive(Debug, PartialEq)]
+    pub struct Found<'t, S: ?Sized> { pub on: &'t S, pub a: usize, pub b: usize }
+    pub struct Caps<'t, S: Input + ?Sized> { pub input: &'t S, pub l: Vec<usize> }
+    impl<'t, S: Input + ?Sized> Caps<'t, S> {
+        pub fn all(&self) -> &'t [u8] { self.input.bytes() }
+        pub fn get(&self, i: usize) -> Option<Found<'t, S>> { let i = i * 2; if i >= self.l.len() { return None; } Some(self.input.make(self.l[i], self.l[i + 1])) }
+        pub fn width(&self) -> usize { self.input.width() + 1 }
+    }
+    pub fn ends(g: usize, seen: &mut HashSet<usize>, memo: &mut Map<usize, bool>) -> bool { if let Some(&x) = memo.get(&g) { return x; } if !seen.insert(g) { return false; } let r = g < 3 || ends(g / 2, seen, memo); memo.insert(g, r); r }
+    pub struct Info { pub m: Map<usize, String> }
+    impl Info { pub fn new() -> Info { Info { m: Map::new() } } pub fn put(&mut self, k: usize, v: &str) { self.m.insert(k, v.to_string()); } pub fn say(&self, k: usize) -> &str { self.m.get(&k).map_or("?", |s| s) } }
+    pub struct Escaper { pub sub: char }
+    impl Escaper { pub fn escape<'a>(&self, text: &'a str) -> Cow<'a, str> { if text.contains(self.sub) { let mut q = String::with_capacity(self.sub.len_utf8() * 2); q.push(self.sub); q.push(self.sub); Cow::Owned(text.replace(self.sub, &q)) } else { Cow::Borrowed(text) } } }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test] fn caps() { let c = Caps { input: "abc", l: vec![0, 1, 1, 3] }; assert_eq!(c.all(), b"abc"); assert_eq!(c.get(1), Some(Found { on: "abc", a: 1, b: 3 })); assert_eq!(c.get(2), None); assert_eq!(c.width(), 4); let c = Caps { input: &b"ab"[..], l: vec![0, 1] }; assert_eq!(c.all(), b"ab"); assert_eq!(c.get(0).unwrap().on, b"ab"); assert_eq!(c.width(), 3); }
+        #[test] fn memos() { let mut m = Map::new(); assert!(ends(20, &mut HashSet::new(), &mut m)); assert_eq!(m.len(), 4); assert!(ends(20, &mut HashSet::new(), &mut m)); let mut i = Info::new(); i.put(1, "a"); assert_eq!((i.say(1), i.say(2)), ("a", "?")); }
+        #[test] fn escapes() { let e = Escaper { sub: '$' }; assert_eq!(e.escape("a$b$"), "a$$b$$"); assert!(matches!(e.escape("ab"), Cow::Borrowed("ab"))); }
+    }
+}

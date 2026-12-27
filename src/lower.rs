@@ -908,6 +908,8 @@ impl<'p> Lw<'p> {
         let tf = tf.filter(|t| !(gives.is_some() && matches!(name.as_str(), "collect" | "sum" | "product") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "_")));
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
         let hint = match self.known.get(&(place, (0, 0))) { Some(s) if s.kind == 'w' => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
+        // `bytes()` of a trait of ours, for a type that has one in `std` as well.
+        if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Cell::new((u32::MAX, 0))); } }
         if name == "fmt" && a.len() == 1 {
             let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
             return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Cell::new((u32::MAX, 0)));

@@ -562,7 +562,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Box" | "Rc" | "Arc", [o]) if dynamic(o) => format!("<{} as rt::Of>::box_from({:?}, {v})", fixed(t), box_key(t)),
         ("Cow", [x]) if matches!(ty_name(x).as_str(), "Path" | "OsStr") => format!("rt::Of::or_whole({v}, |v| <{} as rt::Of>::path_from(v).map(::std::borrow::Cow::Owned))", if ty_name(x) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" }),
         ("Cow", [Type::Slice(s)]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(::std::borrow::Cow::Owned))", from_v(&s.elem, "v")?),
-        ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::str_arg(&v).map(|s| ::std::borrow::Cow::Owned(s.to_string())))"),
+        ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::cow(v))"),
         ("VecDeque", [x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(|l| l.into()))", from_v(x, "v")?),
         ("HashMap" | "BTreeMap", [k, x]) => format!("rt::Of::or_whole({v}, |v| rt::Of::pairs(v, |v| {}, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?, from_v(x, "v")?),
         ("HashSet" | "BTreeSet", [k]) => format!("rt::Of::or_whole({v}, |v| rt::Of::singles(v, |v| {}).map(|l| l.into_iter().collect()))", from_v(k, "v")?),

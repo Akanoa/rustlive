@@ -85,6 +85,8 @@ impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std
 impl std::error::Error for Dyn {}
 impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } }
 
+/// `Cow::Borrowed` is a text that nobody owns here either, and some ask which one it is.
+pub fn cow(v: V) -> Option<std::borrow::Cow<'static, str>> { match look(v.clone()) { s @ V::Str(_) => leak(&s).map(std::borrow::Cow::Borrowed), _ => str_arg(&v).map(|s| std::borrow::Cow::Owned(s.to_string())) } }
 pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Rc::from(&**p))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
 /// What `Deref` of a type gives that only compiled code knows.
 pub fn through(v: &V) -> Option<V> {

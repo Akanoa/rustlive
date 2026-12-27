@@ -325,6 +325,46 @@ fn imports(t: &UseTree, at: String, out: &mut HashMap<String, String>) {
         UseTree::Glob(_) => {}
     }
 }
+/// `use std::collections::HashMap as Map` gives something that everybody knows another name. Here
+/// it gets back its own, at the same place in the source.
+fn spell_out(f: &mut File) {
+    use proc_macro2::{Span, TokenStream, TokenTree};
+    use syn::visit_mut::{self, VisitMut};
+    type Names = HashMap<String, Vec<String>>;
+    fn from(u: &ItemUse, out: &mut Names) {
+        let mut l = HashMap::new(); imports(&u.tree, String::new(), &mut l);
+        for (n, p) in l { let mut p: Vec<String> = p.split("::").map(String::from).collect(); if n == "_" || p.last() == Some(&n) || p.len() < 3 || !matches!(p[0].as_str(), "std" | "core" | "alloc") || !p.last().unwrap().starts_with(|c: char| c.is_uppercase()) { continue; } p[0] = "std".into(); out.insert(n, p); }
+    }
+    struct S(Vec<Names>);
+    impl S {
+        fn of(&self, i: &Ident) -> Option<Vec<Ident>> { let l = self.0.last()?; if l.is_empty() { return None; } Some(l.get(&i.to_string())?.iter().map(|x| Ident::new(x, i.span())).collect()) }
+        fn tokens(&self, t: TokenStream) -> TokenStream {
+            let (mut out, mut free) = (TokenStream::new(), true);
+            for t in t {
+                let next = !matches!(&t, TokenTree::Punct(p) if matches!(p.as_char(), ':' | '.' | '\'' | '$'));
+                match t { TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), self.tokens(g.stream())); n.set_span(g.span()); out.extend([TokenTree::Group(n)]); } TokenTree::Ident(i) => match self.of(&i).filter(|_| free) { Some(l) => for x in l { let s: Span = i.span(); out.extend(quote::quote_spanned!(s=> :: #x)); }, None => out.extend([TokenTree::Ident(i)]) }, t => out.extend([t]) }
+                free = next;
+            }
+            out
+        }
+    }
+    impl VisitMut for S {
+        fn visit_item_mod_mut(&mut self, m: &mut ItemMod) { let mut n = Names::new(); if let Some((_, l)) = &m.content { for i in l { if let Item::Use(u) = i { from(u, &mut n); } } } self.0.push(n); visit_mut::visit_item_mod_mut(self, m); self.0.pop(); }
+        fn visit_block_mut(&mut self, b: &mut Block) { let mut n = self.0.last().unwrap().clone(); let was = n.len(); for s in &b.stmts { if let Stmt::Item(Item::Use(u)) = s { from(u, &mut n); } } let new = n.len() != was; if new { self.0.push(n); } visit_mut::visit_block_mut(self, b); if new { self.0.pop(); } }
+        fn visit_path_mut(&mut self, p: &mut Path) {
+            visit_mut::visit_path_mut(self, p);
+            if p.leading_colon.is_some() { return; }
+            let Some(l) = self.of(&p.segments[0].ident) else { return };
+            let s = p.segments[0].ident.span(); let mut n = syn::punctuated::Punctuated::new();
+            for x in l { n.push(PathSegment { ident: x, arguments: PathArguments::None }); }
+            let mut old = std::mem::take(&mut p.segments).into_iter(); n.last_mut().unwrap().arguments = old.next().unwrap().arguments; n.extend(old);
+            p.leading_colon = Some(Token![::](s)); p.segments = n;
+        }
+        fn visit_macro_mut(&mut self, m: &mut Macro) { visit_mut::visit_macro_mut(self, m); if self.0.last().map_or(false, |l| !l.is_empty()) { m.tokens = self.tokens(std::mem::take(&mut m.tokens)); } }
+    }
+    let mut n = Names::new(); for i in &f.items { if let Item::Use(u) = i { from(u, &mut n); } }
+    S(vec![n]).visit_file_mut(f);
+}
 fn globs(t: &UseTree, at: String, out: &mut Vec<String>) {
     match t {
         UseTree::Path(p) => globs(&p.tree, if at.is_empty() { p.ident.to_string() } else { format!("{at}::{}", p.ident) }, out),
@@ -426,7 +466,7 @@ impl Prog {
     }
     fn import(&mut self, module: &str, u: &ItemUse) { globs(&u.tree, String::new(), self.globs.entry(module.into()).or_default()); let m = self.uses.entry(module.into()).or_default(); imports(&u.tree, String::new(), m); }
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
-    pub fn load(&mut self, module: &str, mut file: File) { if self.is_dead(module) { return; } self.cfgs.prune(&mut file, true); self.mods.insert(module.into()); for i in file.items { self.item(module, i); } }
+    pub fn load(&mut self, module: &str, mut file: File) { if self.is_dead(module) { return; } self.cfgs.prune(&mut file, true); spell_out(&mut file); self.mods.insert(module.into()); for i in file.items { self.item(module, i); } }
     /// Where a name can come from: function `m`, the functions it is in, and their module. No further,
     /// what is in the module around that one needs a `use`.
     pub fn around<'a>(&self, m: &'a str) -> std::vec::IntoIter<&'a str> {
@@ -1056,6 +1096,8 @@ impl Prog {
         let has = self.impls.get(self.tnames.get(ty)?)?.iter().any(|(m, t)| self.trait_key(m, t).as_deref() == Some(trait_));
         self.fnames.get(&format!("{trait_}::{name}")).copied().filter(|_| has)
     }
+    /// A trait of ours, if it is one, and has a method of that name.
+    pub fn trait_named(&self, key: &str, name: &str) -> Option<String> { self.trait_fns.get(name)?.iter().find_map(|k| k.rsplit_once("::").filter(|t| t.0 == key || *k == key).map(|_| key.to_string())) }
     /// The trait that is written like this in `module`, with the module that it is in.
     pub fn trait_key(&self, module: &str, path: &str) -> Option<String> {
         let (first, rest) = path.split_once("::").map_or((path, ""), |x| x);
