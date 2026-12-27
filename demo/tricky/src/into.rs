@@ -22,3 +22,6 @@ pub fn d2(l: &[u8]) -> (Option<&u8>, Option<usize>) { let mut it = l.iter().enum
 pub fn d3(l: &[u8]) -> (i32, Option<u8>, i32) { let mut n = 0; let mut k = l.iter().map(|x| { n += 1; *x }); let b = k.next_back(); let x = k.next(); drop(k); (n, b, x.unwrap() as i32) }
 pub fn d4(l: &[u8]) -> (usize, usize) { let mut k = l.iter().map(|x| x + 1); let a = k.len(); k.next(); (a, k.len()) }
 #[test] fn ends3() { assert_eq!(d3(&[5, 6, 7, 8]), (2, Some(8), 5)); assert_eq!(d4(&[1, 2, 3]), (3, 2)); }
+// It keeps the list that it got, to write into it.
+pub fn k1(n: u32) -> String { use std::io::Write; let mut b = [0u8; 8]; let mut c = std::io::Cursor::new(&mut b[..]); write!(c, "{n}").unwrap(); let at = c.position() as usize; String::from_utf8_lossy(&c.get_ref()[..at]).to_string() }
+#[test] fn cursor() { assert_eq!(k1(42), "42"); }
