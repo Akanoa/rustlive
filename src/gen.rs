@@ -988,6 +988,8 @@ impl Gen {
             // What has to do with a `T` may well work for the types that it stands for.
             // An iterator that is only passed on is one that we made, and we have to have the method.
             let ours_only = c.path.contains("Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::Iter", "std::str::"].iter().any(|s| behind(p).starts_with(s))) && !crate::lower::has_method("iter_method", fname) && !matches!(fname, "next" | "next_back" | "nth" | "as_str" | "by_ref" | "size_hint");
+            // `iter().sum::<Duration>()`
+            let ours_only = ours_only || matches!(fname, "sum" | "product") && c.path.contains(" as std::iter::Iterator>::");
             // For us a `&mut` is what it points to, so that would be swapped instead.
             let refs = matches!(fname, "swap" | "replace" | "take") && c.path.contains("mem::") && c.params.first().map_or(false, |p| p.split_once("mut ").map_or(false, |p| p.1.starts_with('&') && p.1.split_once("mut ").map_or(false, |t| p.1[..p.1.len() - t.1.len()].split(' ').count() <= 3 && !t.1.starts_with('['))));
             // `Cursor::new(&mut buf[..])`: it would keep a list that we have made for the call, and nobody would see what changes in it.
@@ -1106,6 +1108,8 @@ impl Gen {
         let any = |t: &str| { let t = behind(t); t.starts_with(['<', '{']) || t.starts_with("impl ") || t.starts_with("dyn ") || t == "Self" || t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)) };
         let std = ["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s));
         if !any(t) { return !std; }
+        // `value.serialize(to)` with a `T: serde::Serialize`, which may well be a number.
+        if !std && !self.is_app(r) { return true; }
         !t.starts_with("dyn ") && !c.params.iter().any(|p| p.contains(behind(t)))
     }
     /// What the source has, by the names that rustc uses: what is inside of a function is
@@ -2032,7 +2036,7 @@ impl Gen {
             let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
             // `impl From<A> for B` may be in a macro, and then only rustc has it.
             let kind = if kind == '?' && matches!(last_seg(&c.path), "into") && c.path.contains(" as std::convert::Into<") { let t = c.ret.split('<').next().unwrap(); if self.types.contains(t) && !self.p.froms.contains_key(t) && self.p.tnames.get(t).map_or(true, |i| !self.p.froms.contains_key(&self.p.types[*i as usize].name)) { 'g' } else { kind } } else { kind };
-            let kind = if matches!(kind, '?' | 'i') && self.nowhere(c) { 'g' } else { kind };
+            let kind = if matches!(kind, '?' | 'i') && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && self.nowhere(c) { 'g' } else { kind };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {

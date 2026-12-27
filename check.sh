@@ -36,6 +36,11 @@ rm -f bare/target/rustlive/crates/*/rejected.txt; alone bare 20
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
 # What it prints, alone: tests that run at the same time write into the middle of each other's lines.
 for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done
+# The methods of `std` in daily use, for values of many kinds: a thousand small functions, which
+# have to give the same interpreted. `matrix/make.py` writes them, and eight times as many if asked.
+rm -f matrix/target/rustlive/crates/*/rejected.txt; $R hybrid matrix build > $T/mx.b 2>&1; B=matrix/target/rustlive/target/debug/matrix; [ -x $B ] || tail -20 $T/mx.b
+$B > $T/mx.n; S=$(LIVE_LIST=1 $B 2>/dev/null | grep "kinds::" | paste -sd,),all,lib::all,$(seq -f c%g::run -s, 0 20); LIVE_SKIP=$S LIVE_ERRORS=$T/mx.e LIVE=all $B > $T/mx.r 2> $T/mx.t; touch $T/mx.e
+n=$(grep -c . $T/mx.n); again=$(grep -c "^again: " $T/mx.e); diff $T/mx.n $T/mx.r > $T/mx.d && [ $n -gt 1000 ] && [ $((again*50)) -lt $n ] && echo "$n functions of std: same" || { wrong "$n functions of std ($again started over)"; head -20 $T/mx.d; }
 # Without a change, nothing is compiled again.
 $R hybrid tricky build > /dev/null 2>&1; touch $T/then; sleep 1; $R hybrid tricky build > /dev/null 2>&1
 [ -z "$(find tricky/target/rustlive/target/debug/deps -name '*tricky*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"

@@ -1194,6 +1194,16 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     // Whoever goes over it has us run its `next`.
     for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
     if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
+    // `self.names.iter()` as a `btree_set::Iter`: only `std` can make one, and what we go over is our own.
+    if let (None, Some(b)) = (&bad, &p.book) {
+        let f = b.facts(&p.fns[id].key); let name = |t: &syn::Type| ty_name(t);
+        let l: Vec<String> = f.sites().filter(|s| s.kind == 'i').filter_map(|s| crate::sure::parse(&s.ret)).filter(crate::sure::only_ours).map(|t| name(&t)).collect();
+        if !l.is_empty() {
+            if f.types().any(|t| t.0.is_empty() && crate::sure::parse(t.1).map_or(false, |t| crate::sure::only_ours(&t) && l.contains(&name(&t)))) { bad = Some(format!("returns a `{}`, which only compiled code can make", l[0])); }
+            struct H<'a>(&'a [String], Option<String>); impl<'a> syn::visit::Visit<'a> for H<'_> { fn visit_type_path(&mut self, t: &'a syn::TypePath) { let n = t.path.segments.last().map_or(String::new(), |s| s.ident.to_string()); if self.0.contains(&n) { self.1 = Some(n); } syn::visit::visit_type_path(self, t); } }
+            for t in &makes { let mut h = H(&l, None); for v in &p.types[*t as usize].variants { for t in &v.ftypes { syn::visit::Visit::visit_type(&mut h, t); } } if let (Some(n), true) = (h.1, p.types[*t as usize].src.is_some()) { bad = Some(format!("makes a `{}` with a `{n}`, which only compiled code can make", p.types[*t as usize].key)); } }
+        }
+    }
     todo.extend(more.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
     }
     bad.map_or(Ok(()), Err)

@@ -223,6 +223,8 @@ goes!(['a, X] std::slice::Iter<'a, X>, |v| { let V::It(i) = &v else { return Non
 goes!(['a] std::str::Chars<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Chars(s, k) = &*i else { return None }; leak(&sstr(&s[*k..])).map(|s| s.chars()) });
 goes!(['a] std::str::CharIndices<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Indices(s, k) = &*i else { return None }; let mut c = leak(&sstr(&**s))?.char_indices(); while c.offset() < *k { c.next(); } Some(c) });
 goes!([X: Iterator] std::iter::Peekable<X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Peek(i, None) = &*i else { return None }; from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))).map(|i| i.peekable()) });
+goes!([X] std::iter::Empty<X>, |v| left(&v)?.is_empty().then(std::iter::empty));
+goes!([X] std::iter::Once<X>, |v| { let mut l = Of::all(left(&v)?, from)?; if l.len() == 1 { l.pop().map(std::iter::once) } else { None } });
 // The parts of these, put together again.
 fn part_of<X>(i: &It) -> Option<X> { from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))) }
 macro_rules! made { ($([$($g:tt)*] $t:ty, $p:pat => $e:expr;)*) => { $(goes!([$($g)*] $t, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let $p = &*i else { return None }; $e });)* } }

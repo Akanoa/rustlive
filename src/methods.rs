@@ -19,6 +19,8 @@ impl In {
     #[inline(never)]
     fn method_in(&mut self, r: V, m: M, name: &Rc<str>, an: &[N], said: Option<&syn::Type>, who: &Who) -> R {
         let h = crate::sure::out_of(said);
+        // `(**list).clone()` is that of the list, not of the `Arc` that it is in.
+        let r = if let (Some(on), V::Ext(_)) = (&who.on, &r) { let mut r = r; while let V::Ext(x) = &r { if x.opens() || x.vt.prim.is_some() || crate::sure::head(x.vt.rust()) == Some(on) { break; } match x.inner() { Some(i) => r = i, None => break } } r } else { r };
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.

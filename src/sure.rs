@@ -115,6 +115,30 @@ pub fn could(want: &str, have: &str) -> bool {
 }
 /// The types that a wrapper takes, as `flat` writes them.
 pub fn flat_args(s: &'static str) -> Rc<str> { thread_local!(static KNOWN: std::cell::RefCell<HashMap<(usize, usize), Rc<str>>> = std::cell::RefCell::default()); KNOWN.with(|l| l.borrow_mut().entry((s.as_ptr() as usize, s.len())).or_insert_with(|| flat(s).into()).clone()) }
+/// An iterator of `std` that compiled code cannot get from us: we have only made our own. For the
+/// others see `goes!` in `any.rs`.
+pub fn only_ours(t: &Type) -> bool {
+    let Type::Path(p) = t else { return false }; let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+    if s.len() < 3 || s[0] != "std" { return false; }
+    let of = || generic(t, 0).map_or(false, only_ours);
+    match (s[1].as_str(), s.last().unwrap().as_str()) {
+        ("iter", "Peekable" | "Enumerate" | "Skip" | "Take" | "Cloned" | "Copied") => of(),
+        ("iter", "Zip" | "Chain") => of() || generic(t, 1).map_or(false, only_ours),
+        ("iter", "Rev") => generic(t, 0).map_or(true, |t| ty_name(t) != "Range"),
+        ("iter", "Empty" | "Once") | ("vec", "IntoIter") | ("slice", "Iter") | ("str", "Chars" | "CharIndices") => false,
+        ("iter", n) => !matches!(n, "Sum" | "Product"),
+        ("collections", n) => matches!(n, "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "ValuesMut" | "IntoKeys" | "IntoValues" | "Drain" | "Range" | "Union" | "Intersection" | "Difference" | "SymmetricDifference"),
+        ("vec", "Drain" | "Splice") | ("slice", "IterMut") | ("option" | "result", "Iter" | "IterMut" | "IntoIter") => true,
+        ("slice" | "str", n) => ["Windows", "Chunks", "RChunks", "Split", "RSplit", "Lines", "Bytes", "Matches", "MatchIndices"].iter().any(|x| n.starts_with(x)),
+        _ => false,
+    }
+}
+/// The name of a type behind its `&`, if it has one: `Vec` for `&'a mut std::vec::Vec<u8>`.
+pub fn head(t: &str) -> Option<&str> {
+    let mut t = t.trim(); while let Some(r) = t.strip_prefix('&') { let r = if r.starts_with('\'') { r.split_once(' ')?.1 } else { r }; t = r.trim_start(); t = t.strip_prefix("mut ").unwrap_or(t); }
+    let e = t.find('<').unwrap_or(t.len()); let n = t[..e].trim_end_matches("::").rsplit("::").next()?;
+    (t[..e].contains("::") && !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_')).then_some(n)
+}
 /// Both parts of it again. `None` for the type if nobody knows.
 pub fn parts(h: Option<&Type>) -> (Option<String>, Option<&Type>) { match h { Some(Type::BareFn(f)) if f.inputs.is_empty() => match (&f.abi, &f.output) { (Some(Abi { name: Some(n), .. }), ReturnType::Type(_, t)) => (Some(n.value()), if let Type::Infer(_) = **t { None } else { Some(t) }), _ => (None, h) }, _ => (None, h) } }
 pub fn out_of(h: Option<&Type>) -> Option<&Type> { match h { Some(Type::BareFn(f)) if f.inputs.is_empty() && f.abi.as_ref().map_or(false, |a| a.name.is_some()) => match &f.output { ReturnType::Type(_, t) if !matches!(**t, Type::Infer(_)) => Some(t), _ => None }, _ => h } }

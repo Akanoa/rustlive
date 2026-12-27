@@ -1,0 +1,1 @@
+fn main() { std::panic::set_hook(Box::new(|_| {})); let mut t = matrix::kinds::Told { only: std::env::args().nth(1).filter(|s| !s.is_empty()), from: std::env::var("FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(0), n: 0 }; matrix::all(&mut t); }

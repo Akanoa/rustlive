@@ -14,8 +14,8 @@ pub enum Op { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, G
 /// Whose method it is, if rustc said so.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum To { /** Nobody said: the value decides. */ Any, /** This function of ours. */ Ours(u32), /** One of `std`, whatever we have under that name. */ Std }
-pub struct Who { pub to: To, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)> }
-impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, hit: Cell::new((u32::MAX, 0)) } } }
+pub struct Who { pub to: To, /** What rustc has in front of the dot, by its name: `Vec` and not the `Arc` that it is in. */ pub on: Option<Rc<str>>, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)> }
+impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, on: None, hit: Cell::new((u32::MAX, 0)) } } }
 pub struct FieldRef { pub name: Rc<str>, pub cache: Cell<(u32, u32)> }
 pub enum Pl { Local(u32), Field(Box<N>, FieldRef), Index(Box<N>, Box<N>), Deref(Box<N>), Temp(Box<N>), Wild, Tuple(Vec<Pl>) }
 
@@ -394,7 +394,7 @@ impl<'p> Lw<'p> {
             Lit::Int(i) => {
                 if i.suffix() == "f64" { return N::Const(V::F(i.base10_parse().unwrap())); } if i.suffix() == "f32" { return N::Const(V::F32(i.base10_parse().unwrap())); }
                 let t = T::parse(i.suffix()).or(h.and_then(int_ty)).unwrap_or(T::Lit);
-                match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, t), _ => return N::Unsupported("128-bit integers".into()) }
+                match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, if t == T::Lit && x > i64::MAX as i128 { T::U64 } else { t }), _ => return N::Unsupported("128-bit integers".into()) }
             }
             Lit::Float(f) if f.suffix() == "f32" || f.suffix().is_empty() && h.map_or(false, |h| crate::prog::norm(h) == "f32") => V::F32(f.base10_parse().unwrap()),
             Lit::Float(f) => V::F(f.base10_parse().unwrap()),
@@ -898,7 +898,7 @@ impl<'p> Lw<'p> {
     fn method_in(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N {
         let name = m.method.to_string();
         let place = { let s = m.method.span().start(); (s.line, s.column + 1) };
-        if let Some(u) = self.only(&m.method, (place, (0, 0))) { if !(has_method("iter_method", &name) && self.made_here(&m.receiver)) { return u; } }
+        if let Some(u) = self.only(&m.method, (place, (0, 0))) { if !(has_method("iter_method", &name) && !matches!(name.as_str(), "sum" | "product") && self.made_here(&m.receiver)) { return u; } }
         // Two iterators, not two values.
         if let (Some(s), [o]) = (self.known.get(&(place, (0, 0))), &m.args.iter().collect::<Vec<_>>()[..]) { if s.path.contains(" as std::iter::Iterator>::") { if let Some(b) = ["iter_eq", "iter_ne", "iter_lt", "iter_le", "iter_gt", "iter_ge", "iter_cmp", "iter_partial_cmp"].into_iter().find(|b| b[5..] == name) { let a = vec![self.raw(&m.receiver), self.raw(o)]; return N::Builtin(b, a, None); } } }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
@@ -942,7 +942,7 @@ impl<'p> Lw<'p> {
         // `*a = b.clone()`
         if name == "clone_from" && a.len() == 1 && self.known.get(&(place, (0, 0))).map_or(false, |s| s.path.contains(" as std::clone::Clone>::")) { let mut a = a; let b = N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()); let at = self.place(&m.receiver); return N::Assign(Pl::Deref(bx(N::RefMut(at))), bx(b)); }
         let to = self.whose(place);
-        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::is(to)); }
+        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| crate::sure::head(s.params.first()?)).map(Rc::from), ..Who::is(to) }); }
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::any())
