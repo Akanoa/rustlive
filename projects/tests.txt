@@ -1,0 +1,7 @@
+# Tests of these projects that say something else than right or wrong: what, the project, the test.
+#
+# timed   it measures time itself, so when it fails the function counts as slow
+# broken  undefined behavior in the test itself, with plain cargo too (seen with valgrind), so it is left out
+timed   ron         .*(scales_linearly|quadratic).*
+timed   algorithms  graph::astar::tests::test_heuristic
+broken  algorithms  data_structures::floyds_algorithm::tests::test_detect_cycle_with_cycle

@@ -7,9 +7,10 @@ repository = "https://github.com/Akanoa/rustlive"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-syn = { version = "2", features = ["full", "extra-traits", "visit", "visit-mut"] }
-proc-macro2 = { version = "1", features = ["span-locations"] }
-quote = "1"
+# Without their default features: those link `proc_macro`, and then `'a' == x.unwrap()` in an app has one more type to choose from.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "extra-traits", "visit", "visit-mut"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 corosensei = "0.3"
 serde_json = { version = "1", optional = true }
 

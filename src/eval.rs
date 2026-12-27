@@ -875,7 +875,7 @@ impl In {
         let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some()) { (a, b) } else { (&oa, &ob) };
         if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } if self.p.way(d.tid, crate::prog::EQ) { return un(format!("comparing two {}, which has its own way", self.p.types[d.tid as usize].key)); } }
-        if let Some(o) = plainly(|| cmp_v(a, b)) { return Ok(o == Ordering::Equal); }
+        if let Some(o) = plainly(|| crate::value::same_v(a, b)) { return Ok(o); }
         // Something in there wants to be asked. Each part by itself, then.
         Ok(match (a, b) {
             (V::D(x), V::D(y)) if x.tid == y.tid => { if x.var.get() != y.var.get() { return Ok(false); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); self.eq_all(&x, &y)? }
@@ -916,7 +916,7 @@ impl In {
         let mut a = a.clone();
         // `*cow == *"text"`
         if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && x.vt.prim.is_none() { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(Rc::from(&*s)); } } }
-        while let V::Ext(x) = &a { if x.opens() || x.vt.prim.is_some() || matches!(b, V::Ext(y) if y.vt.id == x.vt.id || !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
+        while let V::Ext(x) = &a { if x.opens() || x.vt.prim.is_some() || matches!(b, V::Ext(y) if y.vt.id == x.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) || y.vt.id != x.vt.id && !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
         a
     }
     fn comparable(&self, a: &V, b: &V) -> R<()> {

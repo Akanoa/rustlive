@@ -38,6 +38,12 @@ def projects():
     return {l[0]: dict(name=l[0], url=l[1], commit=l[2], folder=l[3], parts=int(l[4])) for l in lines}
 
 
+def tests(kind, name):
+    """What `tests.txt` says about the tests of a project."""
+    l = [l.split() for l in open(os.path.join(HERE, 'tests.txt')) if l.strip() and not l.startswith('#')]
+    return re.compile('|'.join(t for k, n, t in l if (k, n) == (kind, name)) or '(?!)')
+
+
 def sh(command, cwd, **more):
     return subprocess.run(command, cwd=cwd, env=ENV, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, **more)
 
@@ -99,6 +105,7 @@ def exercises(at):
 class Project:
     def __init__(self, p):
         self.name, self.dir = p['name'], fetch(p)
+        self.timed, self.broken = tests('timed', self.name), tests('broken', self.name)
         self.tmp = os.path.join(WORK, 'tmp')
         os.makedirs(self.tmp, exist_ok=True)
         # The generator may have changed since: ask rustc again about all of it.
@@ -128,7 +135,7 @@ class Project:
 
     def reached(self):
         """Function -> program -> the tests that get there. Tests that fail without rustlive's help do not count."""
-        todo = [(x, l[:-6]) for x, (exe, cwd) in self.programs.items() for l in sh([exe, '--list'], cwd).stdout.splitlines() if l.endswith(': test')]
+        todo = [(x, l[:-6]) for x, (exe, cwd) in self.programs.items() for l in sh([exe, '--list'], cwd).stdout.splitlines() if l.endswith(': test') and not self.broken.fullmatch(l[:-6])]
         def one(n):
             f = os.path.join(self.tmp, f'{self.name}-trace-{n}')
             r = self.run(todo[n][0], [todo[n][1]], 120, LIVE_TRACE=f)
@@ -161,8 +168,8 @@ class Project:
             failed += re.findall(r'(?m)^test (\S+) .*FAILED$', r.stdout)
             if r.returncode not in (0, 101): failed.append(f'{x} ended with {r.returncode}: {r.stderr[-200:]}')
         if stuck: return 'fails', stuck[0]
-        # `parsing_scales_linearly`: right, but not as fast as the test wants it.
-        if failed and all(re.search(r'scales_linearly|quadratic', t) for t in failed): return 'slow', failed[0]
+        # Right, but not as fast as the test wants it.
+        if failed and all(self.timed.fullmatch(t) for t in failed): return 'slow', failed[0]
         if failed: return 'fails', failed[0]
         return ('slow', '') if slow else ('again', again[0]) if again else ('right', '')
 

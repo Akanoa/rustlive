@@ -146,7 +146,8 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 // `_5 = Rem(copy _6, const 7_u128)`
                 if let Some((_, r)) = t.split_once(" = ") { if let Some((o, r)) = r.split_once('(') { if o.chars().all(|c| c.is_alphanumeric()) && o.starts_with(|c: char| c.is_uppercase()) { let r = r.split(';').next().unwrap(); if r.contains("_u128") || r.contains("_i128") || r.split(['(', ')', ',', ' ']).any(|w| locals.get(w).map_or(false, |t| matches!(*t, "u128" | "i128"))) { at_it("u128".into(), "128"); } } } }
             }
-            if t.starts_with('_') {
+            // `((*_1).3: T) = ..` goes right into a field.
+            if t.starts_with('_') || t.starts_with('(') && t.contains(" = ") {
                 last = t;
                 // `Box<Circle>` that becomes a `Box<dyn Shape>`
                 if let Some((l, _)) = t.split_once(" (PointerCoercion(Unsize") { if let Some((v, to)) = l.split_once(" = ").and_then(|x| x.1.trim_start_matches("move ").trim_start_matches("copy ").split_once(" as ")) { if let Some(from) = locals.get(v) { if to.contains("dyn ") { let (file, line) = t.rsplit_once(" at ").and_then(|x| span(x.1)).map_or_else(Default::default, |s| (s.0, (s.1, s.2))); coerced.insert((from.to_string(), to.to_string(), file, line)); } } } }

@@ -1,7 +1,12 @@
 //! What real projects showed, each as small as it gets. A new one goes here first: a function with
 //! the pattern, and a test with the result that rustc gives. `check.sh` does the rest.
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, RwLock};
 
 // An iterator that we made goes to a function that takes any, and a macro of ours is in there.
 macro_rules! say { ($l:expr, $($t:tt)*) => { if $l { eprintln!($($t)*) } } }
@@ -99,6 +104,48 @@ fn boxed(l: Vec<i32>) -> Vec<Box<i32>> { l.into_iter().map(Box::new).collect() }
 fn owned(l: &[&str], c: std::borrow::Cow<'_, str>) -> Vec<String> { let mut o: Vec<String> = l.iter().copied().map(String::from).collect(); o.push(String::from(c)); o.push(String::from("z")); o }
 fn lengths(m: &HashMap<String, Vec<u8>>, k: &str) -> usize { m.get(k).map(Vec::len).unwrap_or_default() }
 
+// A list in the app's memory gets one more element, and then `sort` asks an order of ours.
+#[derive(Debug, Clone)] struct Group(RefCell<BTreeSet<u32>>);
+impl Group { fn of(l: &[u32]) -> Group { Group(RefCell::new(l.iter().copied().collect())) } }
+impl Ord for Group { fn cmp(&self, o: &Group) -> Ordering { o.0.borrow().len().cmp(&self.0.borrow().len()) } }
+impl PartialOrd for Group { fn partial_cmp(&self, o: &Group) -> Option<Ordering> { Some(self.cmp(o)) } }
+impl PartialEq for Group { fn eq(&self, o: &Group) -> bool { *self.0.borrow() == *o.0.borrow() } }
+impl Eq for Group {}
+struct Split { next: Option<Vec<Group>> }
+impl Split { fn more(&mut self, n: u32) -> usize { let Some(mut l) = self.next.take() else { return 0 }; l[0].0.borrow_mut().remove(&n); l.push(Group::of(&[n])); l.sort(); let k = l.len(); self.next = Some(l); k } }
+fn sorted(l: &mut Vec<Group>, one: Group) -> usize { l.push(one); l.push(Group::of(&[7, 8])); l.sort(); l.len() }
+
+// A function goes right into a field, as something that can be called.
+type Shown = Arc<dyn Fn(&str) -> String + Send + Sync>;
+struct Style { shown: Shown, plain: Box<dyn Fn(&str) -> String> }
+impl Style { fn loud(&mut self) { self.shown = Arc::new(loud); self.plain = Box::new(loud); } fn show(&self, s: &str) -> String { (self.shown)(s) + &(self.plain)(s) } }
+
+// Pointers from one node to the next.
+struct Node<T> { val: T, next: Option<NonNull<Node<T>>> }
+struct Links<T> { head: Option<NonNull<Node<T>>>, tail: Option<NonNull<Node<T>>> }
+impl<T> Links<T> {
+    fn push(&mut self, val: T) { let p = NonNull::new(Box::into_raw(Box::new(Node { val, next: None }))); match self.tail { None => self.head = p, Some(t) => unsafe { (*t.as_ptr()).next = p } } self.tail = p; }
+    fn round(&self) -> bool {
+        let (mut slow, mut fast) = (self.head, self.head);
+        while let (Some(s), Some(f)) = (slow, fast) { unsafe { slow = s.as_ref().next; fast = f.as_ref().next; if let Some(x) = fast { fast = x.as_ref().next; } else { return false; } if slow == fast { return true; } } }
+        false
+    }
+}
+fn total(l: &Links<i32>) -> i32 { let (mut n, mut at) = (0, l.head); while let Some(a) = at { n += unsafe { a.as_ref().val }; at = unsafe { a.as_ref().next }; } n }
+
+// What two guards guard, compared.
+fn cells(a: &RefCell<Vec<u32>>, b: &RefCell<Vec<u32>>) -> (bool, bool, Ordering) { (*a.borrow() == *b.borrow(), *a.borrow() < *b.borrow(), a.borrow().cmp(&b.borrow())) }
+fn sets(a: &RefCell<BTreeSet<u32>>, b: &RefCell<BTreeSet<u32>>) -> (bool, bool, bool) { let more = (*a.borrow() != *b.borrow(), *a.borrow() >= *b.borrow()); let same = *a.borrow_mut() == *b.borrow_mut(); (more.0, more.1, same) }
+fn locks(a: &Mutex<String>, b: &Mutex<String>, c: &RwLock<Vec<Turn>>, d: &RwLock<Vec<Turn>>) -> (bool, bool, bool) { let same = *a.lock().unwrap() == *b.lock().unwrap(); let less = *a.lock().unwrap() < *b.lock().unwrap(); (same, less, *c.read().unwrap() == *d.read().unwrap()) }
+fn shared(a: &Rc<BTreeMap<u8, u8>>, b: &Rc<BTreeMap<u8, u8>>, c: &Arc<Group>, d: &Arc<Group>) -> (bool, bool, bool, bool) { (a == b, **a == **b, a > b, c == d) }
+
+// As big as each other is not the same: this type has an order and an `==` that disagree.
+fn has(l: &[Group], g: &Group) -> (bool, Option<usize>, usize) { (l.contains(g), l.iter().position(|x| x == g), l.iter().filter(|x| **x != *g).count()) }
+fn alike(a: &Vec<Group>, b: &BTreeMap<u8, Group>) -> (bool, bool, bool) { let c: Vec<Group> = b.values().cloned().collect(); let mut d = a.clone(); d.extend(c.clone()); d.dedup(); (*a == c, Some(&c) == Some(a), d.len() == a.len()) }
+
+// With `proc_macro` around, rustc could not tell what is parsed here. So we must not bring it.
+fn letter(c: char) -> bool { c == "a".parse().unwrap() }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,4 +169,21 @@ mod tests {
     #[test] fn t_count() { assert_eq!(count(&["b", "a", "b"]), BTreeMap::from([("a", 1), ("b", 2)])); let m = count(&[Any(1), Any(-2), Any(-1)]); assert_eq!(m.iter().map(|(k, n)| (k.0, *n)).collect::<Vec<_>>(), [(-2, 1), (1, 2)]); assert_eq!(size(m), Ok(2)); }
     #[test] fn t_names() { assert_eq!((tell(&Turn(1)), tell(&&Turn(1)), tell(&Box::new(Turn(1)))), ("turn 1.".into(), "&turn 1.".into(), "box turn 1.".into())); let b: Box<dyn Named> = Box::new(Turn(2)); assert_eq!((tell(&b), tell_own(b), tell_own(&Turn(3))), ("box turn 2.".into(), "box turn 2!".into(), "&turn 3!".into())); }
     #[test] fn t_functions() { assert_eq!((boxed(vec![1, 2]), owned(&["a"], "b".into())), (vec![Box::new(1), Box::new(2)], vec!["a".to_string(), "b".into(), "z".into()])); assert_eq!((lengths(&HashMap::from([("a".into(), vec![1, 2])]), "a"), lengths(&HashMap::new(), "a")), (2, 0)); }
+    #[test] fn t_sorted() {
+        let mut s = Split { next: Some(vec![Group::of(&[1, 2, 3])]) }; assert_eq!(s.more(1), 2); assert_eq!(s.more(2), 3); assert_eq!(format!("{:?}", s.next.unwrap()), "[Group(RefCell { value: {3} }), Group(RefCell { value: {1} }), Group(RefCell { value: {2} })]");
+        let mut l = vec![Group::of(&[1])]; assert_eq!(sorted(&mut l, Group::of(&[4, 5, 6])), 3); assert_eq!(l, [Group::of(&[4, 5, 6]), Group::of(&[7, 8]), Group::of(&[1])]);
+    }
+    #[test] fn t_style() { let mut s = Style { shown: Arc::new(|s| s.into()), plain: Box::new(|s| s.into()) }; assert_eq!(s.show("a"), "aa"); s.loud(); assert_eq!(s.show("a"), "AA"); }
+    #[test] fn t_links() { let mut l = Links { head: None, tail: None }; for i in 0..4 { l.push(i); } assert_eq!((total(&l), l.round()), (6, false)); unsafe { l.tail.unwrap().as_mut().next = l.head; } assert!(l.round()); }
+    #[test] fn t_letter() { assert_eq!((letter('a'), letter('b')), (true, false)); }
+    #[test] fn t_guards() {
+        let v = |l: &[u32]| RefCell::new(l.to_vec()); assert_eq!((cells(&v(&[1]), &v(&[1])), cells(&v(&[1]), &v(&[0, 1]))), ((true, false, Ordering::Equal), (false, false, Ordering::Greater)));
+        let v = |l: &[u32]| RefCell::new(l.iter().copied().collect()); assert_eq!((sets(&v(&[1]), &v(&[1])), sets(&v(&[1]), &v(&[2]))), ((false, true, true), (true, false, false)));
+        let (s, t) = (|s: &str| Mutex::new(s.to_string()), |n| RwLock::new(vec![Turn(n)])); assert_eq!((locks(&s("a"), &s("b"), &t(1), &t(1)), locks(&s("a"), &s("a"), &t(1), &t(2))), ((false, true, true), (true, false, false)));
+        let (m, g) = (|n| Rc::new(BTreeMap::from([(n, n)])), |n| Arc::new(Group::of(&[n]))); assert_eq!((shared(&m(1), &m(1), &g(1), &g(2)), shared(&m(2), &m(1), &g(1), &g(1))), ((true, true, false, false), (false, false, true, true)));
+    }
+    #[test] fn t_alike() {
+        let l = vec![Group::of(&[1]), Group::of(&[2]), Group::of(&[2, 3])]; assert_eq!((has(&l, &Group::of(&[2])), has(&l, &Group::of(&[4]))), ((true, Some(1), 2), (false, None, 3)));
+        let m = |n| BTreeMap::from([(1, Group::of(&[n]))]); assert_eq!((alike(&vec![Group::of(&[5])], &m(5)), alike(&vec![Group::of(&[5])], &m(6))), ((true, true, true), (false, false, false)));
+    }
 }
