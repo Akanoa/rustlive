@@ -3,6 +3,7 @@
 pub mod generic;
 pub mod points;
 pub mod results;
+mod asked;
 mod into;
 mod kept;
 mod left_out;
@@ -20,3 +21,6 @@ mod state;
 mod text;
 
 pub use names::pick;
+/// What goes wrong here, in short.
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;

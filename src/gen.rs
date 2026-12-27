@@ -350,13 +350,13 @@ fn goes_over(ret: &Type) -> Option<Type> { if let Type::ImplTrait(i) = ret { ite
 fn dyn_name(t: &Type) -> String { match t { Type::Paren(p) => dyn_name(&p.elem), Type::Group(p) => dyn_name(&p.elem), Type::TraitObject(o) => o.bounds.iter().find_map(|b| if let syn::TypeParamBound::Trait(t) = b { Some(t.path.segments.last().unwrap().ident.to_string()) } else { None }).unwrap_or_default(), _ => String::new() } }
 fn dynamic(t: &Type) -> bool { match t { Type::Paren(p) => dynamic(&p.elem), Type::Group(p) => dynamic(&p.elem), t => matches!(t, Type::TraitObject(_)) } }
 /// What to do with the arguments of a call, what to call it with, and how to tell that they are the right ones.
-fn args_of(l: &[Type]) -> Option<(String, String, String)> { l.iter().enumerate().map(|(i, t)| { let (p, e) = arg(t, i + 1, "a.next()?", For::Call)?; Some((p, e, fits(t, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>())) }
+fn args_of(l: &[Type], how: For) -> Option<(String, String, String)> { l.iter().enumerate().map(|(i, t)| { let (p, e) = arg(t, i + 1, "a.next()?", how)?; Some((p, e, fits(t, &format!("&a[{}]", i + 1), false)?)) }).collect::<Option<Vec<_>>>().map(|l| (l.iter().map(|x| x.0.clone()).collect::<String>(), l.iter().map(|x| x.1.clone()).collect::<Vec<_>>().join(", "), l.iter().map(|x| format!(" && {}", x.2)).collect::<String>())) }
 /// Calls whatever is in a `Box<dyn Fn(A) -> B>`, or in another place for a `dyn Fn(A) -> B`.
 fn boxed_calls(t: &Type, shared: &[&str]) -> Vec<Line> {
     let mut out = vec![]; let id = &fixed(t);
     let Some((tr, inputs, ret, bare)) = dyn_fn(t) else { return out };
     let r = txt(&ret); if r.contains('&') && !matches!(r.as_str(), "& str" | "& 'static str") { return out; }
-    let Some((pre, e, fit)) = args_of(&inputs) else { return out };
+    let Some((pre, e, fit)) = args_of(&inputs, For::Call) else { return out };
     let d = fixed(t);
     // `Rc<dyn Fn()>` cannot be called itself, but what is in it can.
     let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if shared.contains(&n) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
@@ -1201,7 +1201,7 @@ impl Gen {
         let e = args(&syn::parse_str(&clean(c.params.first()?, n, false)?).ok()?).pop()?;
         let f = args(&syn::parse_str(&clean(&c.ret, n, false)?).ok()?).pop()?;
         if txt(&e) == txt(&f) { return None; }
-        Some(Line { id: format!("try {} -> {}", txt(&e), txt(&f)), code: format!("r.attempt(Shim {{ name: \"?\", args: \"\", ret: {:?}, full: \"\", n: 1, loose: {}, fits: |a| {}, call: |a| {{ let mut a = a.into_iter(); let a0 = {}?; Some({}) }} }});", txt(&f).split('<').next().unwrap().replace(' ', "").trim_start_matches("::").trim_start_matches("crate::"), txt(&e).contains("Dyn"), fits(&e, "&a[0]", false)?, from_v(&e, "a.next()?")?, to_v(&f, &format!("<{} as ::std::convert::From<{}>>::from(a0)", fixed(&f), fixed(&e)))), alt: None })
+        Some(Line { id: format!("try {} -> {}", txt(&e), txt(&f)), code: format!("r.attempt(Shim {{ name: \"?\", args: \"\", ret: {:?}, full: {:?}, n: 1, loose: {}, fits: |a| {}, call: |a| {{ let mut a = a.into_iter(); let a0 = {}?; Some({}) }} }});", txt(&f).split('<').next().unwrap().replace(' ', "").trim_start_matches("::").trim_start_matches("crate::"), crate::prog::box_key(&f), txt(&e).contains("Dyn"), fits(&e, "&a[0]", false)?, from_v(&e, "a.next()?")?, to_v(&f, &format!("<{} as ::std::convert::From<{}>>::from(a0)", fixed(&f), fixed(&e)))), alt: None })
     }
 
     /// The app's own types, field by field. Lives next to the type, so private fields are fine.
@@ -1373,6 +1373,8 @@ impl Gen {
                 let p = &self.0.p;
                 let full = match p.resolve_ty(self.1, &n).map(|i| &p.types[i as usize]).filter(|t| t.src.is_some()) {
                     Some(t) => format!("crate::{}", strip(&t.key)),
+                    // `pub type Error = Box<dyn ..>;` in this very module.
+                    None if p.alias_of(self.1, &n).map_or(false, |a| a.0 == self.1) => format!("crate::{}", strip(&format!("{}::{n}", self.1))),
                     None => match p.around(self.1).find_map(|m| p.uses.get(m).and_then(|u| u.get(&n))) { Some(u) if !u.starts_with("crate") && !u.starts_with("super") && !u.starts_with("self") => format!("::{u}"), _ => return },
                 };
                 let a = t.path.segments[0].arguments.clone();
@@ -1790,10 +1792,10 @@ impl Gen {
         for (n, t) in &all {
             let Type::BareFn(b) = t else { continue };
             let ret = if let ReturnType::Type(_, t) = &b.output { (**t).clone() } else { syn::parse_quote!(()) };
-            if let Some((pre, e, fit)) = args_of(&b.inputs.iter().map(|a| a.ty.clone()).collect::<Vec<_>>()) {
-                let x = txt(t);
-                out.push((String::new(), Line { id: format!("call {n}"), code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); let a0 = <{x} as rt::Of>::fn_from(a.next()?, {n:?})?; {pre} Some({}) }} }});", b.inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }));
-            }
+            // If what comes out borrows from the arguments, they have to stay.
+            let given = b.inputs.iter().map(|a| a.ty.clone()).collect::<Vec<_>>();
+            let line = |how: For, id: String| { let (pre, e, fit) = args_of(&given, how)?; let x = txt(t); Some(Line { id, code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: |a| ::rustlive::fits!({x}; &a[0], false){fit}, call: |a| {{ let mut a = a.into_iter(); let a0 = <{x} as rt::Of>::fn_from(a.next()?, {n:?})?; {pre} Some({}) }} }});", b.inputs.len() + 1, to_v(&ret, &format!("a0({e})"))), alt: None }) };
+            if let Some(mut l) = line(For::Call, format!("call {n}")) { l.alt = line(For::Ever, format!("call {n} +ever")).map(Box::new); out.push((String::new(), l)); }
             for f in used.iter().map(|i| &self.p.fns[*i as usize]).filter(|f| f.imp.is_none() && self.p.mods.contains(&f.module) && only_lifetimes(&f.sig.generics)) {
                 let Some(ps) = self.params(f) else { continue };
                 let as_ptr: Type = { let i = ps.iter().map(|p| &p.1); let r = self.unalias(&f.scope, &Self::ret(&f.sig)); if matches!(&f.sig.output, ReturnType::Default) { syn::parse_quote!(fn(#(#i),*)) } else { syn::parse_quote!(fn(#(#i),*) -> #r) } };
@@ -1948,7 +1950,7 @@ impl Gen {
         let mut tail: BTreeMap<String, (String, String)> = BTreeMap::new();
         for t in &self.p.types { if self.types.contains(&strip(&t.key)) { if let Some(l) = self.conv(t, None, false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
             if let Some(l) = self.default(t).filter(ok) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); } } }
-        for (m, l) in self.pointers() { if ok(&l) { self.ways.borrow_mut().insert(l.id.clone()); if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
+        for (m, l) in self.pointers() { let l = if ok(&l) { l } else if let Some(a) = l.alt { if ok(&a) { self.ways.borrow_mut().insert(l.id); } *a } else { l }; if ok(&l) { self.ways.borrow_mut().insert(l.id.clone()); if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
         // `&T` to `&dyn Trait`, for the traits of the app that are used that way.
         let used: BTreeSet<String> = { struct D(BTreeSet<String>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type_trait_object(&mut self, t: &'a syn::TypeTraitObject) { self.0.insert(dyn_name(&Type::TraitObject(t.clone()))); } } let mut d = D(BTreeSet::new()); for t in &self.p.types { for v in &t.variants { for t in &v.ftypes { syn::visit::Visit::visit_type(&mut d, t); } } } for f in &self.p.fns { syn::visit::Visit::visit_signature(&mut d, &f.sig); } d.0 };
         let mut whole: Vec<(usize, String)> = self.p.types.iter().enumerate().filter(|t| self.types.contains(&strip(&t.1.key))).map(|(i, t)| { let g = match &t.src { Some(Item::Struct(s)) => s.generics.params.len(), Some(Item::Enum(s)) => s.generics.params.len(), _ => 0 }; (i, if g == 0 { t.name.clone() } else { format!("{}<{}>", t.name, vec!["'static"; g].join(", ")) }) }).collect();

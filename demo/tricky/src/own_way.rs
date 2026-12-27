@@ -86,5 +86,5 @@ mod tests {
     #[test] fn t_sort() { assert_eq!(sort(&[1, 3, 2]), [3, 2, 1]); }
     #[test] fn t_sort2() { assert_eq!(sort2(&[1, 3, 2]), [3, 2, 1]); }
     #[test] fn t_top() { assert_eq!(top(&[1, 3, 2]), Some(1)); }
-    #[test] #[ignore = "refused: the map or the number would be asked, not the type"] fn t_key() { assert_eq!(key(&[1, 3, 2]), [3, 2, 1]); }
+    #[test] fn t_key() { assert_eq!(key(&[1, 3, 2]), [3, 2, 1]); }
 }

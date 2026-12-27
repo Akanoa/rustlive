@@ -28,7 +28,7 @@ alone() { # DIR AT_LEAST
   done
   [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*8)) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
 }
-alone tricky 200
+alone tricky 480
 # The same with types and macros of other crates.
 rm -f others/target/rustlive/crates/*/rejected.txt; alone others 10
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
@@ -39,7 +39,7 @@ $R hybrid tricky build > /dev/null 2>&1; touch $T/then; sleep 1; $R hybrid trick
 [ -z "$(find tricky/target/rustlive/target/debug/deps -name '*tricky*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"
 # These have to be refused, with a message: never a wrong result without one.
 all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
-[ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 4 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }
+[ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 3 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }
 # A workspace: three crates that use the same names for different things.
 $R hybrid many test > $T/many.r 2>&1; result many $T/many.r
 export LIVE_SKIP=app::same,app::code; all $R hybrid many test > $T/many.i 2>&1; result "many, interpreted" $T/many.i; unset LIVE_SKIP

@@ -259,7 +259,7 @@ pub trait Known: Sized {
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, assign: None, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.
@@ -1029,7 +1029,7 @@ impl Host for Auto {
         if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
     }
-    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let find = |g: &Reg| { let s = g.tries.iter().find(|s| same_path(s.ret, t) && (s.fits)(&a))?; (s.call)(vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
+    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; (s.call)(vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
 }
 impl Auto {
     fn call_in(&self, g: &Reg, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1084,7 +1084,9 @@ fn lends_plain(t: &syn::ReturnType) -> bool {
     let mut l = L(false); syn::visit::Visit::visit_return_type(&mut l, t); l.0
 }
 fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
-fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> {
+fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> { check_for(p, id, g, seen, false) }
+/// `ours`: whatever its type parameters stand for here is of a type of ours, whose methods we have.
+fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) -> Result<(), String> {
     seen.push(id);
     if let Some(b) = &p.book {
         let f = &p.fns[id];
@@ -1108,15 +1110,16 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
     let (own, not) = g.locals.get(p.fns[seen[0]].key.as_str()).copied().unwrap_or((&[], &[]));
     let generic = p.fns[id].of_trait.is_none() && !crate::prog::type_params(&p.fns[id]).is_empty();
     let own_has = |n: &str| own.iter().any(|x| last_two(named(x).0) == n || *x == n || x.starts_with("fn ") && x.rsplit("::").next() == Some(n));
-    let missing = |n: &str| generic && !own_has(n) && (not.contains(&n) || g.locals.values().any(|l| l.0.contains(&n)));
+    let theirs = |k: usize| p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).only_ours(p, &p.fns[k].key, if ours { crate::prog::type_params(&p.fns[id]) } else { vec![] }));
+    let missing = |n: &str| generic && !own_has(n) && !(ours && p.fnames.keys().any(|k| k.rsplit("::").next().map_or(false, |k| k.split('@').next() == Some(n)))) && (not.contains(&n) || g.locals.values().any(|l| l.0.contains(&n)));
     let closed = |t: &u32| p.types.get(*t as usize).map_or(false, |t| g.closed.contains(&*t.key));
     let me = p.fns[id].self_ty.as_ref().and_then(|t| p.tnames.get(t)).map_or(false, closed) && matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_)));
     let mut c = lower_fn(p, &p.fns[id]);
     let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
     // And those that nobody wrote down as calls.
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_in(p, i as usize, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
     let mut first = vec![]; for (_, q) in &c.pats { pat(q, &mut bad, &mut first); known(q, p, g, &mut bad); }
     // Constants it uses are made when it gets there.
     let (mut todo, mut had) = (vec![std::mem::replace(&mut c.body, N::Const(V::Unit))], vec![]);
@@ -1132,7 +1135,7 @@ fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), S
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
             N::Call(f, _) if g.gens.contains_key(p.fns[*f as usize].key.as_str()) || own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
-            N::Call(f, _) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_in(p, *f as usize, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
+            N::Call(f, _) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             N::Host(path, ..) => if !has(path, g) && !own_has(last_two(named(path).0)) { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
             // The only one of that name, and there is no compiled version to call: a default method, say.

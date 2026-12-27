@@ -133,7 +133,7 @@ impl In {
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne | M::cmp if matches!(r0, V::It(_)) => { let own = self.to_it(r0, false)?; return self.finish_iter(own, m, &mut a, h, name); }
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
-            M::cmp | M::partial_cmp | M::total_cmp => { let b = self.strip(a.remove(0)); let o = ord(self.cmp_as(&me, &b, m == M::cmp)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
+            M::cmp | M::partial_cmp | M::total_cmp => { let b = self.strip(a.remove(0)); if let (M::partial_cmp, V::Ext(x), V::Ext(y)) = (m, &me, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(opt(o.map(ord))); } } } let o = ord(self.cmp_as(&me, &b, m == M::cmp)?); return Ok(if m == M::partial_cmp { some(o) } else { o }); }
             _ => {}
         }
         let res = match &r0 {

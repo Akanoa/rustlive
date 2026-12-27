@@ -507,7 +507,7 @@ impl In {
                 if let (V::Int(x, tx), Some(V::Int(y, ty))) = (&a, self.leaf(b)) { if let Some(v) = fast(*op, *x, *tx, *y, *ty) { return Ok(v); } }
                 let is = self.ev(b)?; let (b, is) = if let (V::Ext(_), Some(_)) = (&is, &was) { (self.d(is.clone()), Some(is)) } else { (if is.is_ptr() { self.d(is) } else { is }, None) };
                 if let (V::Int(x, tx), V::Int(y, ty)) = (&a, &b) { if let Some(v) = fast(*op, *x, *tx, *y, *ty) { return Ok(v); } }
-                if let (V::D(d), Some(x), Some(y)) = (&a, was, is) { if self.unseen(d.tid, *op) { return self.bin(*op, x, y); } }
+                if let (V::D(d), Some(V::Ext(x)), Some(V::Ext(y))) = (&a, was, is) { if d.tid > ERROR && x.vt.id == y.vt.id && (self.unseen(d.tid, *op) || matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) && x.vt.cmp.is_none() && x.vt.part.is_some() && x.vt.id == y.vt.id) { return self.bin(*op, V::Ext(x), V::Ext(y)); } }
                 self.bin(*op, a, b)
             }
             N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
@@ -811,7 +811,7 @@ impl In {
             (V::Bool(x), V::Bool(y)) if matches!(op, And | Or | Xor) => V::Bool(match op { And => x & y, Or => x | y, _ => x ^ y }),
             _ if op == Eq => V::Bool(self.eq(&a, &b)?),
             _ if op == Ne => V::Bool(!self.eq(&a, &b)?),
-            _ if matches!(op, Lt | Le | Gt | Ge) => { let o = self.cmp(&a, &b)?; V::Bool(match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }) }
+            _ if matches!(op, Lt | Le | Gt | Ge) => { if let (V::Ext(x), V::Ext(y)) = (&a, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(V::Bool(o.map_or(false, |o| match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }))); } } } let o = self.cmp(&a, &b)?; V::Bool(match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }) }
             (V::S(s), _) if op == Add => { if let Some(t) = str_of(&b) { s.borrow_mut().push_str(&t); } a }
             (V::M(x), V::M(y)) if x.set => { let y = y.m.borrow(); let x = x.m.borrow(); let mut r = BTreeMap::new(); for k in x.keys() { if match op { And => y.contains_key(k), Sub => !y.contains_key(k), _ => true } { r.insert(K(k.0.clone()), V::Unit); } } if op == Or { for k in y.keys() { r.insert(K(k.0.clone()), V::Unit); } } map(r, true) }
             (V::D(_), _) => { let m = match op { Add => "add", Sub => "sub", Mul => "mul", Div => "div", Rem => "rem", _ => return un("operator on this type") }; return self.user(&a.clone(), m, vec![a, b]); }
@@ -864,11 +864,10 @@ impl In {
     fn copy_all(&mut self, l: &[V]) -> R<Vec<V>> { l.iter().map(|v| self.cloned(v)).collect() }
     /// Two compiled values of different types, or a compiled one and one of ours:
     /// Rust may well have an `==` for them, but we do not know it. Never say "different".
-    /// It does that in a way that we have not seen, because a macro made it. Compiled code knows.
+    /// It does that in its own way, which we may not even have seen, if a macro made it. Compiled code knows.
     fn unseen(&self, t: u32, op: Op) -> bool {
         if t <= ERROR { return false; }
-        let has = |m: &str| self.p.method(&self.p.types[t as usize].key, m).is_some();
-        match op { Op::Eq | Op::Ne => self.p.way(t, crate::prog::EQ) && !has("eq"), Op::Lt | Op::Le | Op::Gt | Op::Ge => self.p.way(t, crate::prog::NO_ORD) && !has("partial_cmp") && !has("cmp"), _ => false }
+        match op { Op::Eq | Op::Ne => self.p.way(t, crate::prog::EQ), Op::Lt | Op::Le | Op::Gt | Op::Ge => self.p.way(t, crate::prog::NO_ORD | crate::prog::ORD), _ => false }
     }
     fn comparable(&self, a: &V, b: &V) -> R<()> {
         match (a, b) {
@@ -889,6 +888,7 @@ impl In {
         if let (V::D(d), V::D(_)) = (a, b) {
             if d.tid > ERROR { let tb = self.type_name(b); let has = self.p.types[d.tid as usize].derived; if full && has & crate::prog::FULL_ORD != 0 && has & crate::prog::ORD == 0 { let (V::D(x), V::D(y)) = (a, b) else { unreachable!() }; if x.tid == y.tid { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); return self.cmp_all(&x, &y); } } for m in ["cmp", "partial_cmp"] { if full && m == "partial_cmp" { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
         }
+        if let (V::Ext(x), V::Ext(y)) = (a, b) { if x.vt.cmp.is_none() { if let Some(Some(o)) = x.partly(y) { return Ok(o); } } }
         if let Some(o) = ordered(a, b) { return Ok(o); }
         match (a, b) {
             (V::D(x), V::D(y)) if x.tid == y.tid => { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); self.cmp_all(&x, &y) }

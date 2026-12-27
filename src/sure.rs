@@ -224,6 +224,23 @@ pub fn field_name(of: &str, name: &str) -> String { format!("field {} {name}", b
 impl Facts {
     /// The types of its variables. Without a name: what it gives.
     pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
+    /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.
+    pub fn only_ours(&self, p: &Prog, key: &str, known: Vec<String>) -> bool {
+        fn ours(t: &Type, p: &Prog, known: &[String]) -> bool {
+            match t {
+                Type::Reference(r) => ours(&r.elem, p, known), Type::Paren(t) => ours(&t.elem, p, known), Type::Slice(s) => ours(&s.elem, p, known), Type::Array(s) => ours(&s.elem, p, known), Type::Tuple(l) => l.elems.iter().all(|t| ours(t, p, known)),
+                Type::Path(q) => {
+                    let n = ty_name(t); if q.path.get_ident().map_or(false, |i| known.iter().any(|k| i == k)) { return true; }
+                    let inner = || if let PathArguments::AngleBracketed(a) = &q.path.segments.last().unwrap().arguments { a.args.iter().all(|a| if let GenericArgument::Type(t) = a { ours(t, p, known) } else { true }) } else { true };
+                    (q.path.get_ident().is_some() && (crate::value::T::parse(&n).is_some() || matches!(n.as_str(), "str" | "bool" | "char" | "f64" | "f32")) || q.path.segments[0].ident == "std" && matches!(n.as_str(), "String" | "Vec" | "Option" | "Result" | "Box" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque") || p.said(t).map_or(false, |i| i > crate::value::ERROR)) && inner()
+                }
+                _ => false,
+            }
+        }
+        let mut any = false;
+        for s in self.calls.values().flatten().filter(|s| s.path == key) { any = true; if !s.params.iter().all(|t| parse(t).map_or(false, |t| ours(&t, p, &known))) { return false; } }
+        any
+    }
     /// Generic ones that there is no compiled version of, for these types.
     pub fn bare(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'F').map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Values of other types with a `T` that are made there: `LinkedList::<T>::new()`.

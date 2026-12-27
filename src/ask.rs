@@ -33,6 +33,7 @@ ask!(HasDisplay: crate::value::Show, [std::fmt::Display] |p: *const (), f: &mut 
 ask!(HasDebug: crate::value::Show, [std::fmt::Debug] |p: *const (), f: &mut std::fmt::Formatter<'_>| std::fmt::Result, std::fmt::Debug::fmt(&*(p as *const X), f));
 ask!(HasEq: unsafe fn(*const (), *const ()) -> bool, [PartialEq] |a: *const (), b: *const ()| bool, *(a as *const X) == *(b as *const X));
 ask!(HasOrd: unsafe fn(*const (), *const ()) -> std::cmp::Ordering, [Ord] |a: *const (), b: *const ()| std::cmp::Ordering, (*(a as *const X)).cmp(&*(b as *const X)));
+ask!(HasPart: unsafe fn(*const (), *const ()) -> Option<std::cmp::Ordering>, [PartialOrd] |a: *const (), b: *const ()| Option<std::cmp::Ordering>, (*(a as *const X)).partial_cmp(&*(b as *const X)));
 ask!(IsError: unsafe fn(*const ()) -> V, [std::error::Error] |p: *const ()| V, match std::error::Error::source(&*(p as *const X)) { None => none(), Some(e) => some(dyn_error(e)) });
 ask!(AsError: unsafe fn(*const ()) -> V, [AsRef<dyn std::error::Error>] |p: *const ()| V, match (*(p as *const X)).as_ref().source() { None => none(), Some(e) => some(dyn_error(e)) });
 
@@ -62,7 +63,7 @@ impl<X> Known for X {
         copy: <X as IsCopy>::F,
         key: match <X as IsMine>::F { Some(m) => m.key, None => "" },
         me: match <X as IsMine>::F { Some(m) => Some(m.me), None => None },
-        clone: <X as HasClone>::F, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F,
+        clone: <X as HasClone>::F, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F, part: <X as HasPart>::F,
         source: match <X as IsError>::F { None => <X as AsError>::F, s => s },
         deref: <X as HasDeref>::F,
         prim: match <X as IsPlain>::F { Some(p) if !p.text => Some(unsafe { opener(p.by) }), _ => None },

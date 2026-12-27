@@ -359,6 +359,8 @@ impl<'p> Lw<'p> {
     }
     /// A type's full path, following the module's imports.
     fn full(&self, t: &Type) -> String {
+        // There may be several of those.
+        if ty_name(t) == "Box" { return format!("std::boxed::{}", crate::prog::box_key(t)); }
         let Type::Path(p) = t else { return ty_name(t) };
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         if let Some(i) = self.p.kin_at(self.module, &s) { return self.p.types[i as usize].key.clone(); }

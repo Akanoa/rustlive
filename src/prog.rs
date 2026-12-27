@@ -360,6 +360,12 @@ pub fn norm(t: &Type) -> String {
         t => ty_name(t),
     }
 }
+/// Tells a `Box<dyn Error>` from a `Box<dyn Error + Send + Sync>`, however they are written.
+pub fn box_key(t: &Type) -> String {
+    let mut t = t.clone();
+    struct S; impl syn::visit_mut::VisitMut for S { fn visit_type_trait_object_mut(&mut self, t: &mut syn::TypeTraitObject) { let mut l: Vec<TypeParamBound> = t.bounds.iter().filter(|b| matches!(b, TypeParamBound::Trait(_))).cloned().collect(); l.sort_by_key(|b| if let TypeParamBound::Trait(b) = b { let n = b.path.segments.last().unwrap().ident.to_string(); (matches!(n.as_str(), "Send" | "Sync" | "Unpin"), n) } else { Default::default() }); t.bounds = l.into_iter().collect(); } }
+    syn::visit_mut::VisitMut::visit_type_mut(&mut S, &mut t); norm(&t)
+}
 /// What `#[derive(thiserror::Error)]` would generate: `Display`, and `From` for `#[from]`.
 fn thiserror(e: &ItemEnum) -> Vec<Item> {
     let me = &e.ident;
@@ -825,7 +831,10 @@ impl Prog {
             let Some((at, a)) = self.alias_of(&m, &name) else { break };
             if given.len() > a.generics.type_params().count() { break; }
             let with = a.generics.type_params().enumerate().filter_map(|(k, g)| Some((g.ident.to_string(), given.get(k).map(|t| quote::ToTokens::to_token_stream(t)).or(g.default.as_ref().map(quote::ToTokens::to_token_stream))?))).collect();
-            let (n, at) = (subst(&a.ty, &with), at.to_string());
+            // `Error` in `type Result<T> = std::result::Result<T, Error>;` is the one that is seen from there.
+            let mut ty = (*a.ty).clone();
+            if let Type::Path(p) = &mut ty { if let PathArguments::AngleBracketed(l) = &mut p.path.segments.last_mut().unwrap().arguments { for x in &mut l.args { if let GenericArgument::Type(x) = x { if let Some(i) = if let Type::Path(p) = &*x { p.path.get_ident().map(|i| i.to_string()) } else { None } { if !a.generics.type_params().any(|g| g.ident == i) && i != ty_name(&a.ty) && self.alias_of(at, &i).map_or(false, |b| b.0 == at) { *x = self.unfold(at, x); } } } } } }
+            let (n, at) = (subst(&ty, &with), at.to_string());
             if n == t { break; }
             (t, m) = (n, at);
         }

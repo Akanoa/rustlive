@@ -122,6 +122,7 @@ pub struct Vt {
     pub debug: Option<Show>,
     pub eq: Option<unsafe fn(*const (), *const ()) -> bool>,
     pub cmp: Option<unsafe fn(*const (), *const ()) -> Ordering>,
+    pub part: Option<unsafe fn(*const (), *const ()) -> Option<Ordering>>,
     /// A number, `bool` or `char`: read it.
     pub prim: Option<Open>,
     /// Look inside: fields as they are in memory, not copies.
@@ -475,6 +476,8 @@ impl Ext {
         }
     }
     pub fn source(&self) -> Option<V> { if self.ptr.get().is_null() { return None; } self.sync(); let p = self.ptr.get(); self.vt.source.map(|f| unsafe { f(p) }) }
+    /// `partial_cmp`, for a type that has it. `Some(None)`: neither is less, nor are they equal.
+    pub fn partly(&self, o: &Ext) -> Option<Option<Ordering>> { if self.vt.id != o.vt.id || self.ptr.get().is_null() || o.ptr.get().is_null() { return None; } let f = self.vt.part?; self.sync(); o.sync(); Some(unsafe { f(self.ptr.get(), o.ptr.get()) }) }
     pub fn cmp(&self, o: &Ext) -> Option<Ordering> {
         if self.vt.id != o.vt.id || self.ptr.get().is_null() || o.ptr.get().is_null() { return None; }
         self.sync(); o.sync();
