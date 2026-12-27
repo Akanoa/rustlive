@@ -77,10 +77,12 @@ pub fn flat(s: &str) -> String {
             _ => { let c = s[i..].chars().next().unwrap(); t.push(c); i += c.len_utf8(); }
         }
     }
+    // `AtomicU32` is another name for this.
+    while let Some(i) = t.find("atomic::Atomic<") { let b = i + 14; let Some(e) = t[b..].find('>') else { break }; let of = t[b + 1..b + e].to_string(); t.replace_range(b..b + e + 1, &if let Some(p) = of.strip_prefix("*mut") { format!("Ptr<{p}>") } else { format!("{}{}", of[..1].to_uppercase(), &of[1..]) }); }
     t.replace("rustlive::rt::Dyn", "Dyn").replace("<,", "<").replace(",>", ">").replace("<>", "").replace(",,", ",")
 }
 /// A type that comes out, together with what goes in: which wrapper rustc meant.
-pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let out = out.unwrap_or(parse_quote!(_)); parse_quote!(extern #l fn() -> #out) }
+pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let mut t: TypeBareFn = parse_quote!(extern #l fn() -> _); /* Not every type can stand there as it is written: `dyn A + B`. */ if let (Some(o), ReturnType::Type(_, t)) = (out, &mut t.output) { **t = o; } Type::BareFn(t) }
 /// Can a wrapper that takes these be the one that rustc means? It says so by the types, unless
 /// one of them has a name that only the function around it knows, or none at all.
 pub fn could(want: &str, have: &str) -> bool {

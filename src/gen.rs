@@ -1103,7 +1103,7 @@ impl Gen {
     fn nowhere(&self, c: &Call) -> bool {
         let Some((t, r, _)) = as_trait(&c.path) else { return false };
         let open = self.generics(&c.file, (c.line, c.col));
-        let any = |t: &str| { let t = behind(t); t.starts_with(['<', '{']) || t.starts_with("impl ") || t.starts_with("dyn ") || t == "Self" || open.contains(t) };
+        let any = |t: &str| { let t = behind(t); t.starts_with(['<', '{']) || t.starts_with("impl ") || t.starts_with("dyn ") || t == "Self" || t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)) };
         let std = ["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s));
         if !any(t) { return !std; }
         !t.starts_with("dyn ") && !c.params.iter().any(|p| p.contains(behind(t)))
