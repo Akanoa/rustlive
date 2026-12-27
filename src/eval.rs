@@ -995,7 +995,9 @@ impl In {
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
-        match self.p.method(&t, m) { Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
+        // `impl Neg for Point` and `impl Neg for &Point`: for a `T` nobody says which, and they do the same.
+        let own = |p: &Prog| { let mut l = p.every(&t, m).into_iter().filter(|i| p.fns[*i as usize].imp.as_ref().map_or(false, |x| x.1.is_some() && !matches!(x.0, syn::Type::Reference(_)))); match (l.next(), l.next()) { (Some(f), None) => Some(f), _ => None } };
+        match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { None }) { Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
     }
     fn cast(&mut self, v: V, t: &str) -> R {
         // `n as _`: some number, and nothing says which.
