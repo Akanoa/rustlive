@@ -192,7 +192,7 @@ pub(crate) fn whole_as(v: &V, plain: bool, id: TypeId) -> Option<Got> {
 }
 pub(crate) fn copy_as(v: &V, plain: bool, id: TypeId) -> Option<Got> {
     let (V::Ext(x), false) = (v, plain) else { return None };
-    if x.is_a(id) { return Some(if x.vt.clone.is_some() { x.take_as(id) } else { Got::No }); }
+    if x.is_a(id) { return Some(x.clone_as(id)); }
     match x.copy_as(id) { Got::No => None, g => Some(g) }
 }
 pub(crate) fn fits_as(v: &V, id: TypeId, plain: Option<fn(&V) -> bool>, mine: Option<(fn() -> &'static Me, &'static str)>, by_ref: bool) -> bool {
@@ -932,7 +932,7 @@ impl<X> Lazy<X> {
     fn rest<Y>(&self, f: impl FnOnce(&mut VecDeque<V>) -> Y) -> Y { self.with(|i, it| { if !matches!(it, It::Own(_)) { *it = It::Own(i.drain(it)?.into()); } let It::Own(l) = it else { unreachable!() }; Ok(f(l)) }) }
     fn give(&self, v: Option<V>) -> Option<X> { let v = { let i = &self.now.borrow().0; i.strip(v?) }; let _in = within(self.me); match (self.from)(v) { Some(x) => Some(x), None => wrong(self.key) } }
 }
-impl<X> Iterator for Lazy<X> { type Item = X; fn next(&mut self) -> Option<X> { let v = self.with(|i, it| i.next(it)); self.give(v) } }
+impl<X> Iterator for Lazy<X> { type Item = X; fn next(&mut self) -> Option<X> { let v = self.with(|i, it| i.next(it)); self.give(v) } fn size_hint(&self) -> (usize, Option<usize>) { self.with(|_, it| Ok(In::hint(it))) } }
 impl<X> DoubleEndedIterator for Lazy<X> { fn next_back(&mut self) -> Option<X> { let v = self.rest(|l| l.pop_back()); self.give(v) } }
 impl<X> ExactSizeIterator for Lazy<X> { fn len(&self) -> usize { self.rest(|l| l.len()) } }
 impl<X> std::iter::FusedIterator for Lazy<X> {}
@@ -1103,6 +1103,12 @@ fn lends_plain(t: &syn::ReturnType) -> bool {
 fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> { check_for(p, id, g, seen, false) }
 /// `ours`: whatever its type parameters stand for here is of a type of ours, whose methods we have.
+/// Our maps are in the order of what is in the keys.
+fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
+    struct Keys<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for Keys<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if matches!(ty_name(t).as_str(), "BTreeMap" | "BTreeSet") { if let Some(k) = crate::prog::generic(t, 0).and_then(|k| self.0.said(k)) { if self.0.way(k, crate::prog::ORD | crate::prog::NO_ORD) && !self.0.way(k, crate::prog::FULL_ORD) { self.1 = Some(self.0.types[k as usize].key.clone()); } } } syn::visit::visit_type(self, t); } }
+    let mut k = Keys(p, None); syn::visit::Visit::visit_type(&mut k, t);
+    k.1.map_or(Ok(()), |k| Err(format!("keeps `{k}`, which has an order of its own, in that order")))
+}
 fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) -> Result<(), String> {
     seen.push(id);
     if let Some(b) = &p.book {
@@ -1115,13 +1121,12 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
             // `Option<&mut T>`, with a number for `T`.
             if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); } }
-            // Our maps are in the order of what is in the keys.
-            struct Keys<'a>(&'a Prog, Option<String>); impl<'a> syn::visit::Visit<'a> for Keys<'_> { fn visit_type(&mut self, t: &'a syn::Type) { if matches!(ty_name(t).as_str(), "BTreeMap" | "BTreeSet") { if let Some(k) = crate::prog::generic(t, 0).and_then(|k| self.0.said(k)) { if self.0.way(k, crate::prog::ORD | crate::prog::NO_ORD) && !self.0.way(k, crate::prog::FULL_ORD) { self.1 = Some(self.0.types[k as usize].key.clone()); } } } syn::visit::visit_type(self, t); } }
-            let mut k = Keys(p, None); syn::visit::Visit::visit_type(&mut k, &t); if let Some(k) = k.1 { return Err(format!("keeps `{k}`, which has an order of its own, in that order")); }
+            odd_keys(p, &t)?;
             let mut t = &t; while let syn::Type::Reference(r) = t { t = &r.elem; }
             if let Some(t) = p.said(t).map(|i| &p.types[i as usize]).filter(|t| g.closed.contains(&*t.key)) { struct U<'a>(&'a crate::prog::Ty, bool); impl<'a> syn::visit::Visit<'a> for U<'_> { fn visit_expr_field(&mut self, f: &'a syn::ExprField) { match &f.member { syn::Member::Named(m) => self.1 |= self.0.variants.iter().any(|v| v.fields.iter().any(|x| **x == *m.to_string())), syn::Member::Unnamed(i) => self.1 |= self.0.variants.iter().any(|v| v.tuple && (i.index as usize) < v.ftypes.len()) } syn::visit::visit_expr_field(self, f); } } let mut u = U(t, false); syn::visit::Visit::visit_block(&mut u, &f.body); if u.1 { return Err(format!("uses a field of a `{}`, which cannot be looked into", t.key)); } }
         }
     }
+    if let Some(b) = &p.book { for t in b.facts(&p.fns[id].key).trees() { odd_keys(p, &t)?; } }
     if let Some(w) = p.book.as_ref().and_then(|b| b.facts(&p.fns[id].key).lost.first().cloned()) { return Err(format!("makes {w}")); }
     // Whoever calls it knows which closure that is, and it is not one of ours.
     if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { struct F(bool); impl<'a> syn::visit::Visit<'a> for F { fn visit_type_impl_trait(&mut self, t: &'a syn::TypeImplTrait) { self.0 |= t.bounds.iter().any(|b| if let syn::TypeParamBound::Trait(b) = b { b.path.segments.last().map_or(false, |s| matches!(s.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce")) } else { false }); } } let mut f = F(false); syn::visit::Visit::visit_type(&mut f, t); if f.0 { return Err("returns a closure".into()); } }
@@ -1165,6 +1170,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
             // No type of ours has one of that name.
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),
+            // Those that have one are all of a kind that nobody can look into.
+            N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !g.fields.contains_key(&*f.name) && { let mut l = p.types.iter().filter(|t| t.src.is_some() && t.variants.iter().any(|v| v.fields.iter().any(|x| **x == *f.name))).peekable(); l.peek().is_some() && l.all(|t| g.closed.contains(&*t.key)) } => bad = Some(format!("uses `.{}` of a type that cannot be looked into", f.name)),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if !makes.contains(t) && { makes.push(*t); false } => {}
             N::Struct(t, ..) | N::Data(t, ..) if p.types[*t as usize].variants.iter().any(|v| v.ftypes.iter().any(|t| matches!(t, syn::Type::Ptr(_)))) => bad = Some(format!("makes a `{}`, which holds a raw pointer", p.types[*t as usize].key)),
@@ -1178,6 +1185,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             _ => {}
         }
     });
+    // Whoever goes over it has us run its `next`.
+    for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
     if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
     todo.extend(more.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
     }

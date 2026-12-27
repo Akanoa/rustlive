@@ -1121,7 +1121,7 @@ impl Gen {
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let (id, method) = if looped { (fname.to_string(), true) } else { ident_at(src, c.line, c.col)? };
         if id.rsplit("::").next() != Some(fname) { return None; }
-        let id = if self.is_app(&c.path) { if !Self::told(c) { return None; } format!("fn {}", self.own_generic(&c.path)?) } else { if builtin(c, fname, method, &self.types) { return None; } id };
+        let id = if self.is_app(&c.path) && !self.macro_made(&c.path) { if !Self::told(c) { return None; } format!("fn {}", self.own_generic(&c.path)?) } else { if builtin(c, fname, method, &self.types) { return None; } id };
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         let n = Names { top: self.top.clone(), generics, alias: &self.alias };
         Some((f.key.clone(), self.shim(c, &n, &id, method)?))
@@ -1972,6 +1972,8 @@ impl Gen {
             // One of ours for types that it was not compiled for: the interpreter has to do that itself.
             let kind = if n.kind == 'f' && n.local.as_ref().map_or(false, |l| !some(l)) { 'F' } else { kind };
             // What the language calls by itself, like `next` in a loop, may be ours as well.
+            // `.collect()` into a type of ours is a call of its `from_iter`.
+            if c.path.contains(" as std::iter::Iterator>::collect::<") { if let Some(k) = self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)) { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); } }
             // A generic one is interpreted even if there is a wrapper for the types at hand.
             let own = if matches!(kind, '?' | 'i' | 'w') && c.path.starts_with('<') { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }

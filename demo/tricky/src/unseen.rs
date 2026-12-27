@@ -231,3 +231,51 @@ mod last {
     #[test] fn sums() { assert_eq!(total(&[Some(1), Some(2)]), Some(5)); assert_eq!(total(&[Some(1), None]), None); assert_eq!(total(&[]), Some(0)); assert_eq!(totals(&["1", "2"]), Ok(3)); assert!(totals(&["1", "x"]).is_err()); assert_eq!(times(&[Some(2), Some(5)]), Some(10)); assert_eq!(times(&[]), Some(1)); }
     #[test] fn counts() { let mut c = Counted { text: String::new(), n: 0 }; write!(c, "a{}", 5).unwrap(); assert_eq!((c.n, c.text.as_str()), (1, "a5")); count(&mut c, 3).unwrap(); assert_eq!((c.n, c.text.as_str(), c.len()), (3, "a53-1", 105)); }
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rev(pub i32);
+impl PartialOrd for Rev { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+impl Ord for Rev { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.0.cmp(&self.0) } }
+pub struct Turned { m: std::collections::BTreeMap<Rev, i32> }
+impl std::ops::Deref for Turned { type Target = std::collections::BTreeMap<Rev, i32>; fn deref(&self) -> &Self::Target { &self.m } }
+pub fn turned() -> Arc<Turned> { Arc::new(Turned { m: (0..4).map(|i| (Rev(i), i)).collect() }) }
+pub fn first_of(t: &Arc<Turned>) -> Option<i32> { if t.contains_key(&Rev(2)) { t.values().next().copied() } else { None } }
+pub fn cast<T: From<i64> + 'static>(o: &Object) -> Option<T> { Some(o).filter(|o| !o.is_empty()).and_then(|o| o.item(1)) }
+pub struct Bag(pub Vec<i64>, pub Object);
+impl FromIterator<i64> for Bag { fn from_iter<I: IntoIterator<Item = i64>>(i: I) -> Bag { Bag::of(i.into_iter().map(|x| x + 1).collect::<Vec<i64>>()) } }
+impl Bag { pub fn of<T: Clone + Into<Vec<i64>>>(v: T) -> Bag { Bag(v.clone().into(), Object::new(v.into())) } }
+pub fn bag(l: &[i64]) -> Bag { l.iter().cloned().collect() }
+pub fn evens(n: usize) -> impl Iterator<Item = usize> + Clone { (0..n).map(|x| x * 2) }
+pub fn some_of<'a>(l: &'a [i32], s: &'a str) -> impl Iterator<Item = i32> + 'a { l.iter().copied().filter(|x| *x > 1).chain(s.chars().map(|c| c as i32)) }
+pub fn good(l: &'static [i32]) -> impl Iterator<Item = Result<i32, String>> { checked(l.iter().copied()) }
+pub fn hidden(s: &State) -> usize { if s.env.name.is_empty() { 0 } else { s.env.filters.len() } }
+pub static LIVING: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[derive(Debug)] pub struct Tracked(pub i32);
+impl Tracked { pub fn new(n: i32) -> Tracked { LIVING.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Tracked(n) } }
+impl Drop for Tracked { fn drop(&mut self) { LIVING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); } }
+#[derive(Debug, Clone)] pub struct Root(pub Arc<Tracked>);
+pub struct Scope<'e, 's> { env: &'e Env<'s>, stack: Vec<Root>, names: &'e [String] }
+impl<'e, 's> Scope<'e, 's> { pub fn depth(&self) -> usize { self.stack.len() + self.names.len() + self.env.name().len() } }
+pub fn scoped<'e, 's>(env: &'e Env<'s>, root: Root, names: &'e [String], out: &mut Out, fail: bool) -> Result<(Option<Root>, Scope<'e, 's>), String> { if fail { return Err("no".into()); } let _ = put(out, names.len()); Ok((Some(root.clone()), Scope { env, stack: vec![root], names })) }
+pub struct Page<'s> { env: &'s Env<'s>, names: Vec<String> }
+impl<'s> Page<'s> { fn go(&self, root: Root, out: &mut Out, fail: bool) -> Result<(Option<Root>, Scope<'_, 's>), String> { scoped(self.env, root, &self.names, out, fail) } }
+#[cfg(test)]
+mod end {
+    use super::*;
+    #[test] fn orders() { assert_eq!(first_of(&turned()), Some(3)); }
+    #[test] fn casts() { assert_eq!(cast::<Value>(&Object::new(vec![1, 2])), Some(Value(2))); assert_eq!(cast::<i64>(&Object::new(vec![])), None); let b = bag(&[1, 2]); assert_eq!((b.0, size(&b.1)), (vec![2, 3], 4)); }
+    #[test] fn hints() { let mut e = evens(5); assert_eq!(e.size_hint(), (5, Some(5))); e.next(); assert_eq!((e.size_hint(), e.clone().count()), ((4, Some(4)), 4)); assert_eq!(some_of(&[1, 2, 3], "abcde").size_hint(), (2, Some(8))); assert_eq!(some_of(&[1, 2], "a").collect::<Vec<_>>(), [2, 97]); assert_eq!(good(&[1, 0]).collect::<Vec<_>>(), [Ok(1), Err("bad".into())]); }
+    #[test] fn hiding() { let e = Env::new("env"); assert_eq!(hidden(&State::new(&e)), 1); }
+    #[test] fn drops() { let mut s = String::new(); let mut o = Out::new(&mut s); let e = Env::new("e"); let p = Page { env: &e, names: vec!["a".into()] };
+        for fail in [false, true] { { let r = p.go(Root(Arc::new(Tracked::new(1))), &mut o, fail); assert_eq!(r.is_err(), fail); if let Ok((x, s)) = &r { assert_eq!((x.as_ref().unwrap().0.0, s.depth()), (1, 3)); assert_eq!(LIVING.load(std::sync::atomic::Ordering::SeqCst), 1); } } assert_eq!(LIVING.load(std::sync::atomic::Ordering::SeqCst), 0); } }
+}
+pub fn unwrapped(a: Arc<String>) -> Result<String, usize> { Arc::try_unwrap(a).map_err(|a| Arc::strong_count(&a)) }
+pub fn passed(l: Vec<Arc<String>>) -> Vec<Result<String, usize>> { let mut o = vec![]; for a in l { let b = a; o.push(unwrapped(b)); } o }
+pub fn stored(m: &mut HashMap<u8, Arc<String>>, k: u8, a: Arc<String>) -> usize { let old = m.insert(k, a); old.map_or(0, |o| Arc::strong_count(&o)) + Arc::strong_count(&m[&k]) * 10 }
+pub fn copies(a: Arc<String>, n: usize) -> Vec<Arc<String>> { let l = vec![a; n]; let mut k = l.clone(); k.extend(l.iter().cloned()); k.extend_from_slice(&l[..1]); k }
+#[cfg(test)]
+mod counts {
+    use super::*;
+    #[test] fn passing() { assert_eq!(passed(vec![Arc::new("a".into()), Arc::new("b".into())]), [Ok("a".into()), Ok("b".into())]); let a = Arc::new("c".to_string()); assert_eq!(passed(vec![a.clone()]), [Err(2)]); assert_eq!(Arc::strong_count(&a), 1); }
+    #[test] fn storing() { let mut m = HashMap::new(); let a = Arc::new("a".to_string()); assert_eq!(stored(&mut m, 1, a.clone()), 20); assert_eq!(stored(&mut m, 1, Arc::new("b".into())), 12); assert_eq!(Arc::strong_count(&a), 1); }
+    #[test] fn copying() { let a = Arc::new("a".to_string()); let l = copies(a.clone(), 2); assert_eq!((l.len(), Arc::strong_count(&a)), (5, 6)); drop(l); assert_eq!(Arc::strong_count(&a), 1); }
+}

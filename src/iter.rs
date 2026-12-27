@@ -86,6 +86,20 @@ impl In {
             It::StepBy(i, n, first) => { let l = Self::left(i)?; if *first { l.div_ceil(*n) } else { l / n } } It::Dyn(V::It(i)) => Self::left(&i.borrow())?, _ => return None,
         })
     }
+    /// How many it may still give: at least, and at most.
+    pub fn hint(i: &It) -> (usize, Option<usize>) {
+        if let Some(n) = Self::left(i) { return (n, Some(n)); }
+        match i {
+            It::Filter(i, _) | It::FilterMap(i, _) | It::SkipWhile(i, ..) => (0, Self::hint(i).1), It::TakeWhile(_, _, true) | It::MapWhile(_, _, true) => (0, Some(0)), It::TakeWhile(i, ..) | It::MapWhile(i, ..) => (0, Self::hint(i).1),
+            It::Map(i, _) | It::Inspect(i, _) | It::Enumerate(i, _) | It::Cloned(i) => Self::hint(i), It::Dyn(V::It(i)) => Self::hint(&i.borrow()),
+            It::Chars(s, k) | It::Indices(s, k) => { let n = s.len().saturating_sub(*k); (n.div_ceil(4), Some(n)) }
+            It::Chain(a, b, _) => { let (a, b) = (Self::hint(a), Self::hint(b)); (a.0.saturating_add(b.0), a.1.zip(b.1).and_then(|(a, b)| a.checked_add(b))) }
+            It::Zip(a, b) => { let (a, b) = (Self::hint(a), Self::hint(b)); (a.0.min(b.0), match (a.1, b.1) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }) }
+            It::Take(i, n) => { let h = Self::hint(i); (h.0.min(*n), Some(h.1.map_or(*n, |h| h.min(*n)))) } It::Skip(i, n) => { let h = Self::hint(i); (h.0.saturating_sub(*n), h.1.map(|h| h.saturating_sub(*n))) }
+            It::RepeatWith(_) | It::Repeat(_) => (usize::MAX, None),
+            _ => (0, None),
+        }
+    }
     /// The last one that is left. A closure is only asked about what comes out of it.
     pub fn from_end(&mut self, i: &mut It) -> R<Option<V>> {
         fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b), _ => true } }

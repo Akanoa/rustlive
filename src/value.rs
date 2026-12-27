@@ -305,16 +305,24 @@ impl Ext {
     /// Nobody frees it before the program ends. For handing out a reference.
     pub fn keep(&self) { if let Some(m) = &self.mem { m.own.set(false); } self.keep_owners(); }
     fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.keep(); } } }
-    /// By value: clones if the type can, otherwise moves it out.
+    /// By value: moves it if all of it is ours or it cannot be cloned.
     #[inline(always)]
     pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
+    /// Another one like it.
+    pub fn clone_as(&self, id: TypeId) -> Got {
+        let (true, Some(c)) = (self.is_a(id), self.vt.clone) else { return Got::No };
+        self.sync();
+        if borrows(self.vt) { self.keep_owners(); }
+        Got::Boxed(unsafe { c(self.ptr.get()) })
+    }
     pub fn take_as(&self, id: TypeId) -> Got {
         if !self.is_a(id) { return Got::No; }
         self.sync();
         // From here on nobody knows how long it borrows from them, if it does.
         if borrows(self.vt) { self.keep_owners(); }
         let p = self.ptr.get();
-        if let Some(c) = self.vt.clone { return Got::Boxed(unsafe { c(p) }); }
+        // All of it is ours, and Rust would move it: a copy would leave one too many behind.
+        if let (Some(c), true) = (self.vt.clone, self.vt.copy || !self.vt.drops || !self.whole()) { return Got::Boxed(unsafe { c(p) }); }
         if self.shared { return Got::No; }
         self.ptr.set(std::ptr::null_mut());
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
