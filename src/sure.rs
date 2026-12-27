@@ -444,7 +444,7 @@ impl Cx<'_> {
         match (n.kind, e) {
             ('m', Expr::MethodCall(m)) => {
                 let Some(t) = self.type_of(&m.receiver) else { return Some(format!(".{}() of something new", n.name)) };
-                match self.method(&t, &n.name, m.turbofish.is_some()) { Ok(_) => None, Err(w) => Some(w) }
+                match self.method(&t, &n.name, m.turbofish.is_some()) { Ok(_) if !self.takes(&t, m) => Some(format!(".{}() of {} with something new", n.name, name_of(&t))), Ok(_) => None, Err(w) => Some(w) }
             }
             ('p', Expr::Call(c)) => {
                 let Expr::Path(p) = &*c.func else { return None };
@@ -501,6 +501,15 @@ impl Cx<'_> {
         if l.iter().any(|s| matches!(s.kind, 'w' | 'f' | 'F' | 'i')) { return Ok(std_gives(t, name).or_else(ret)); }
         if self.own(t).is_none() && self.plain(t) && M::of(name) != M::Other { return Ok(std_gives(t, name)); }
         Err(what())
+    }
+    /// `out.put(7)` was compiled for a number, which is of no use for `out.put(Point { .. })`.
+    fn takes(&self, t: &Type, m: &ExprMethodCall) -> bool {
+        if self.own(t).is_some() { return true; }
+        let name = m.method.to_string(); let l = self.book.uses(&name, &name_of(t));
+        // One wrapper for each type that it was used with.
+        if l.is_empty() || !l.iter().all(|s| s.kind == 'w' && s.path.ends_with('>')) { return true; }
+        let have: Vec<Option<String>> = m.args.iter().map(|a| self.type_of(a).map(|t| flat(&t.to_token_stream().to_string()))).collect();
+        l.iter().any(|s| s.params.len() == have.len() + 1 && have.iter().zip(&s.params[1..]).all(|(h, p)| h.as_ref().map_or(p.contains("{closure@"), |h| could(h, &flat(p)))))
     }
     /// The same for `path(..)`.
     fn call(&self, p: &ExprPath) -> std::result::Result<Option<Type>, String> {
