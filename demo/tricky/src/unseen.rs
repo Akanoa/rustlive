@@ -508,3 +508,19 @@ pub mod chained {
         #[test] fn a4() { let mut r = r(); assert_eq!(r.a4(), p(0, 1)); assert_eq!(r.st.pos, p(9, 4)); } #[test] fn a5() { let mut r = r(); r.a5(); assert_eq!(r.st.pos, p(6, 5)); }
     }
 }
+pub mod depth {
+    use std::cell::Cell;
+    thread_local!(static TOP: Cell<usize> = const { Cell::new(0) });
+    // Some parsers look how far they are from where they started.
+    fn at() -> usize { let x = 0u8; std::hint::black_box(&x) as *const u8 as usize }
+    pub fn start() { TOP.with(|t| t.set(at())); }
+    pub fn used() -> usize { TOP.with(|t| t.get()).abs_diff(at()) }
+    pub fn via(n: usize) -> usize { if n == 0 { used() } else { via(n - 1).max(used()) } }
+    pub fn each(l: &[usize]) -> usize { l.iter().map(|x| via(*x)).max().unwrap_or(0) }
+    pub fn called(f: &dyn Fn(usize) -> usize, n: usize) -> usize { if n == 0 { f(0) } else { called(&|x| f(x + 1), n - 1) } }
+    pub fn deep(n: usize) -> usize { called(&|x| x + used(), n) }
+    #[cfg(test)] mod tests { use super::*;
+        #[test] fn near() { start(); assert!(via(20) < 2 << 20); assert!(each(&[1, 50, 3]) < 2 << 20); assert!(deep(30) < 2 << 20); }
+        #[test] fn fails() { let r = std::panic::catch_unwind(|| each(&[usize::MAX / 2 + 1, 1].map(|x| if x > 5 { panic!("too much") } else { x }))); assert!(r.is_err()); assert!(each(&[1]) < usize::MAX); }
+    }
+}

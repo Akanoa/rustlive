@@ -115,7 +115,7 @@ impl In {
             let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect();
             let key = f.key.clone();
             self.host.note(&key); if aliased() { settle_aliases(&a); }
-            let r = n(a); if let Some(r) = &r { self.back(back, r)?; }
+            let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
         if self.live && !direct && crate::prog::is_generic(f) {
@@ -131,7 +131,7 @@ impl In {
             let had = self.stack.split_off(nb); let mut back = vec![];
             let a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
-            let r = n(a.clone()); if let Some(r) = &r { self.back(back, r)?; }
+            let r = crate::rt::at_home(|| n(a.clone())); if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
             if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }

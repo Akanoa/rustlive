@@ -79,7 +79,7 @@ impl Conv for String {
 pub struct Dyn(pub V, usize);
 unsafe impl Send for Dyn {} // see `OneThread`
 unsafe impl Sync for Dyn {}
-impl Dyn { fn text(&self, f: &mut std::fmt::Formatter, debug: bool) -> std::fmt::Result { let _in = within(self.1); In::new(current(), Rc::new(Auto::default())).print(&self.0, f, debug).unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })) } }
+impl Dyn { fn text(&self, f: &mut std::fmt::Formatter, debug: bool) -> std::fmt::Result { let _in = within(self.1); let mut run = || In::new(current(), Rc::new(Auto::default())).print(&self.0, f, debug); let r = if room() { run() } else { roomy(run).expect("a stack") }; r.unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })) } }
 impl std::fmt::Display for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, false) } }
 impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, true) } }
 impl std::error::Error for Dyn {}
@@ -91,7 +91,7 @@ pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.fin
 /// What `Deref` of a type gives that only compiled code knows.
 pub fn through(v: &V) -> Option<V> {
     let a = [v.clone()];
-    let find = |g: &Reg| { let s = g.methods.get("deref")?.iter().find(|s| (s.fits)(&a))?; (s.call)(a.to_vec()) };
+    let find = |g: &Reg| { let s = g.methods.get("deref")?.iter().find(|s| (s.fits)(&a))?; at_home(|| (s.call)(a.to_vec())) };
     // A type of somebody else that derefs says so itself.
     local().and_then(|l| find(&l)).or_else(|| find(&reg())).or_else(|| if let V::Ext(x) = v { x.inner() } else { None })
 }
@@ -762,7 +762,7 @@ pub fn callback<X>(me: &'static Me, f: &Kept, a: impl FnOnce() -> Vec<V>, back: 
     // The interpreter below us on the stack is waiting for this very call. Without one, the
     // closure was kept until now, and gets its own.
     match ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == me).map(|x| x.1)) {
-        Some(i) => return callback_in(i, f, a, back),
+        Some(i) => { if room() { return callback_in(i, f, a, back); } return roomy(|| callback_in(i, f, a, back)).unwrap_or_else(|| panic!("stack overflow")); }
         None => {}
     }
     let (a, back) = (Cell::new(Some(a)), Cell::new(Some(back)));
@@ -787,32 +787,7 @@ pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     match r { Ok(l) => { for v in &l { if let V::Ext(x) = v { x.sync(); } } Some(l) } Err(e) => { finish("an iterator", Err(e)); None } }
 }
 fn called(i: *mut In, f: &V, a: Vec<V>) -> V { let r = { let _l = lend_to(None); unsafe { (*i).call_v(f, a) } }; finish("closure", r) }
-// ---- room for calls in calls ----
-/// The interpreter needs a lot more of the stack for a call than compiled code does. A thread of a test has
-/// 2 MB, which is enough for thousands of those, but not of ours. So we have stacks of our own.
-const STACK: usize = 64 << 20;
-/// What compiled code that is called from there may still count on.
-const SPARE: usize = 2 << 20;
-thread_local! {
-    static WITHIN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    static FREE: RefCell<Vec<DefaultStack>> = const { RefCell::new(vec![]) };
-    static TAKEN: Cell<usize> = const { Cell::new(0) };
-}
-#[inline(always)]
-pub fn room() -> bool { let x = 0u8; let here = std::hint::black_box(&x) as *const u8 as usize; let (low, high) = WITHIN.with(|w| w.get()); here < high && here > low + SPARE }
-/// Goes on with a stack that has room. `None` if it seems to never end.
-#[inline(never)]
-pub fn roomy<R>(f: impl FnOnce() -> R) -> Option<R> {
-    use corosensei::stack::Stack;
-    if TAKEN.with(|t| t.get()) >= 24 { return None; }
-    struct Back(Option<DefaultStack>, (usize, usize));
-    impl Drop for Back { fn drop(&mut self) { WITHIN.with(|w| w.set(self.1)); TAKEN.with(|t| t.set(t.get() - 1)); let s = self.0.take().unwrap(); let _ = FREE.try_with(|f| { let mut f = f.borrow_mut(); if f.len() < 2 { f.push(s); } }); } }
-    let s = FREE.try_with(|f| f.borrow_mut().pop()).ok().flatten().or_else(|| DefaultStack::new(STACK).ok())?;
-    let at = (s.limit().get(), s.base().get());
-    TAKEN.with(|t| t.set(t.get() + 1));
-    let mut b = Back(Some(s), WITHIN.with(|w| w.replace(at)));
-    Some(corosensei::on_stack(b.0.as_mut().unwrap(), f))
-}
+pub use crate::stacks::{at_home, room, roomy};
 struct Active;
 impl Active { fn new(i: &mut In) -> Active { ACTIVE.with(|c| c.borrow_mut().push((cur(), i))); Active } }
 impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|c| c.borrow_mut().pop()); } }
@@ -927,7 +902,8 @@ impl<X> Lazy<X> {
         let _in = within(self.me);
         if self.on != std::thread::current().id() { finish(self.key, un("an iterator that moved to another thread")); }
         let mut now = self.now.borrow_mut(); let (i, it) = &mut *now;
-        let r = { let _l = lend_to(None); f(i, it) };
+        let run = || { let _l = lend_to(None); f(i, it) };
+        let r = if room() { run() } else { roomy(run).expect("a stack") };
         match r { Ok(x) => x, Err(e) => { drop(now); finish(self.key, Err(e)); unreachable!() } }
     }
     /// All that is left, to look at it from the other end.
@@ -963,7 +939,9 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
         let p = { let _in = within(me); current() };
         let id = p.fnames[key];
         let had = p.fns[id as usize].over.get();
-        let mut co = Coroutine::with_stack(DefaultStack::new(16 << 20).expect("stack"), move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
+        let stack = DefaultStack::new(16 << 20).expect("stack"); let ends = crate::stacks::ends(&stack);
+        let mut co = Coroutine::with_stack(stack, move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
+            crate::stacks::home_is(y);
             let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
             let lent = a.clone();
             let mut r = i.call(id, a);
@@ -973,7 +951,7 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
             r
         });
         let mut input = None;
-        let r = loop { let next = { let _in = within(me); co.resume(input) }; match next { CoroutineResult::Yield(f) => input = f.await, CoroutineResult::Return(r) => break r } };
+        let r = loop { let next = { let _in = within(me); let _at = crate::stacks::Resumed::new(ends); co.resume(input) }; match next { CoroutineResult::Yield(f) => input = f.await, CoroutineResult::Return(r) => break r } };
         let _in = within(me);
         back(finish_as(key, r, had)).unwrap_or_else(|| wrong_as(key, had))
     }, None)
@@ -1008,7 +986,8 @@ impl Host for Auto {
     fn wait(&self, f: Fut) -> R {
         let Some(y) = self.y.get() else { return un("`.await` in a function that is not async") };
         // Lives on the coroutine's stack, like the interpreter itself.
-        unsafe { &*y }.suspend(f).map_or_else(|| un(format!("passing these values to compiled code: {}", self.last.borrow())), Ok)
+        let y = unsafe { &*y }; let r = y.suspend(f); crate::stacks::home_is(y);
+        r.map_or_else(|| un(format!("passing these values to compiled code: {}", self.last.borrow())), Ok)
     }
     fn part(&self, of: &Ext, name: &str) -> Option<V> { reg().fields.get(name)?.iter().find_map(|f| of.part(f.1, f.2)) }
     fn put(&self, of: &Ext, name: &str, v: V) -> Option<bool> { let g = reg(); let (f, p) = g.fields.get(name)?.iter().find_map(|f| Some((f, of.find_as(f.1)?)))?; Some(!of.shared && (f.3)(p, v)) }
@@ -1029,7 +1008,7 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
-        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; Some(match (s.call)(a.to_vec()) { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; Some(match at_home(|| (s.call)(a.to_vec())) { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
     fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
@@ -1048,7 +1027,7 @@ impl Host for Auto {
         if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
     }
-    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; (s.call)(vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
+    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; at_home(|| (s.call)(vec![e.clone()])) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
 }
 impl Auto {
     fn call_in(&self, g: &Reg, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1057,7 +1036,7 @@ impl Auto {
         let path = last_two(path);
         // Of those only we have something.
         if matches!((path, &a[..]), ("mem::drop" | "drop", [V::It(_) | V::Clo(_) | V::FnP(_) | V::Ctor(..)])) { return Some(Ok(V::Unit)); }
-        if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { return Some(Ok((l.iter().find(|x| x.0 == p)?.1)())); } } }
+        if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { let f = l.iter().find(|x| x.0 == p)?.1; return Some(Ok(at_home(|| f()))); } } }
         if aliased() { settle_aliases(a); }
         let whole = a.clone();
         let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(v.clone(), &mut back); }
@@ -1065,7 +1044,7 @@ impl Auto {
         let l = g.statics.get(path)?;
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
-        let r = { let _on = Active::new(i); (s.call)(std::mem::take(a)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); let a = std::mem::take(a); at_home(|| (s.call)(a)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1075,7 +1054,7 @@ impl Auto {
         if aliased() { settle_aliases(&all); }
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
-        let r = { let _on = Active::new(i); (s.call)(all) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); at_home(|| (s.call)(all)) }; if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }
