@@ -2085,6 +2085,8 @@ impl Gen {
             // What the language calls by itself, like `next` in a loop, may be ours as well.
             // `.collect()` into a type of ours is a call of its `from_iter`.
             if c.path.contains(" as std::iter::Iterator>::collect::<") { if let Some(k) = self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)) { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); } }
+            // `.collect::<Value>()`, with a `FromIterator<T>` and one for pairs: rustc does not say here which one it took.
+            let kind = if c.path.contains(" as std::iter::Iterator>::collect::<") && syn::parse_str::<Type>(&c.ret).ok().and_then(|t| self.p.said(&t)).map_or(false, |t| self.p.every(&self.p.types[t as usize].key, "from_iter").len() > 1) && self.own_key(&format!("<{} as std::iter::FromIterator>::from_iter", c.ret)).is_none() { 'g' } else { kind };
             // A generic one is interpreted even if there is a wrapper for the types at hand.
             let own = if matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }

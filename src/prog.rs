@@ -737,7 +737,9 @@ impl Prog {
     /// A path with what `use` says in front: `fs::write` is `std::fs::write` in one module
     /// and `tools::fs::write` in another.
     pub fn spelled(&self, module: &str, s: &[String]) -> String {
-        match self.around(module).find_map(|m| self.used(m, &s[0], s.len() > 1)) { Some(u) => std::iter::once(u).chain(&s[1..]).cloned().collect::<Vec<_>>().join("::"), None => s.join("::") }
+        let p = match self.around(module).find_map(|m| self.used(m, &s[0], s.len() > 1)) { Some(u) => std::iter::once(u).chain(&s[1..]).cloned().collect::<Vec<_>>().join("::"), None => s.join("::") };
+        // Without `std` it has another name for the same.
+        match p.strip_prefix("alloc::").or_else(|| p.strip_prefix("core::")) { Some(r) => format!("std::{r}"), None => p }
     }
     /// What wrappers for something outside are found by: its name as written, the type or
     /// module in front included, and the whole path. The two are on lines of their own.

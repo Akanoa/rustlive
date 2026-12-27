@@ -331,13 +331,13 @@ macro_rules! lend { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::
 #[macro_export]
 macro_rules! lent { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::still(x) } $crate::rt::Of::lent(x, $s) }} }
 #[macro_export]
-macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::rt::Of>::take($v) } }
+macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::any::Shape>::from_v($v) } }
 #[macro_export]
 macro_rules! copied { ($t:ty; $v:expr) => { <$t as $crate::rt::Of>::copied($v) } }
 #[macro_export]
 macro_rules! arg { ($t:ty; $v:expr) => { $crate::arg!($t; $v, false) }; ($t:ty; $v:expr, $m:expr) => { <$t as $crate::rt::Of>::arg($v, $m) } }
 #[macro_export]
-macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::rt::Of>::fits($v, $r) } }
+macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::any::Shape>::fits($v, $r) } }
 
 // ---- registry ----
 
@@ -1192,7 +1192,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             N::Host(path, a, _) => if !has(path, g) && !own_has(last_two(named(path).0)) || missing(last_two(named(path).0)) || a.is_empty() && !path.starts_with("static ") && { let n = last_two(named(path).0); g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(&**path) } { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
             // The trait of somebody else, for a `T` that may be of any type.
-            N::Method(_, _, name, _, _, w) if w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
             // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
                 if bad.is_some() || p.fns[i].native.get().is_some() || g.gens.contains_key(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }

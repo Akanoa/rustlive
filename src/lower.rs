@@ -752,6 +752,8 @@ impl<'p> Lw<'p> {
                 _ => {}
             }
             if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); }
+            // `impl Named for Box<T>` does not make it one of ours.
+            let t = match self.p.ty_id(&t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap().to_string(), _ => t };
             // Wrapping changes nothing for us.
             if matches!((t.as_str(), last.as_str()), ("Cow", "Borrowed" | "Owned") | ("Box", "new")) { return N::Closure(Rc::new(CloCode { params: vec![P::Bind(0, Rc::new(Cell::new(false)), None)], body: N::Local(0), nslots: 1, shared: false, ncap: 0 }), vec![]); }
             // `String::from`, `char::is_whitespace`, `u64::from` used as a value
