@@ -159,7 +159,15 @@ macro_rules! wide { ($($t:ty)*) => { $(other!([] $t, |x| Of::own(x), |x, s| Of::
     fn fits(v: &V, by_ref: bool) -> bool { matches!(v, V::Int(_, crate::value::T::Lit)) || <$t as Of>::fits(v, by_ref) });)* } }
 wide!(u128 i128);
 other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::from_v(v).map(Box::new);
-    fn fits(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) || <Self as Of>::is_whole(v) });
+    fn fits(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) || <Self as Of>::is_whole(v) }
+    fn arg(v: V, mutable: bool) -> Option<Arg<Self>> {
+        // We have what is in it, and for a `&Box<X>` that is enough: a box is an address. That of
+        // the box itself nobody knows any more, so this one is another, which nobody frees.
+        if let (Some(p), None, false) = (<X as Of>::ptr_to(&v), <Self as Of>::ptr_to(&v), mutable) { let slot: *mut *mut X = Box::leak(Box::new(p)); return Some(Arg::Ptr(slot as *mut Box<X>, v, false)); }
+        if !matches!(v, V::Ext(_)) && !whole(&v) { return None; }
+        if let (V::Ext(_), None) = (&v, <Self as Of>::ptr_to(&v)) { return Of::copied(v.clone()).map(|x| Arg::Own(Some(x), v, Back::No)).filter(|_| !mutable); }
+        Of::arg_as(v, mutable, from, Shape::to_v)
+    });
 other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v);
     fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) });
 other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a)));
