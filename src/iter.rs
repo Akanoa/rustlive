@@ -133,8 +133,12 @@ impl In {
                 let op = if m == M::sum { Op::Add } else { Op::Mul };
                 let one = (m == M::product) as i64;
                 let mut acc = if t.starts_with('f') { if t == "f32" { V::F32(one as f32) } else { V::F(one as f64) } } else { V::Int(one, T::parse(&t).unwrap_or(T::Lit)) };
-                while let Some(x) = self.next(&mut i)? { let x = self.d(x); acc = match (&acc, &x) { (V::Int(k, T::Lit), V::F32(y)) => { let k = *k as f32; self.bin(op, V::F32(k), V::F32(*y))? } (V::Int(k, T::Lit), V::F(y)) => { let k = *k as f64; self.bin(op, V::F(k), V::F(*y))? } _ => self.bin(op, acc, x)? }; }
-                acc
+                // Into an `Option` or a `Result`: up to the first one that has nothing to add.
+                let (mut wrap, mut first) = (match t.as_str() { "Option" => Some(some as fn(V) -> V), "Result" => Some(ok as fn(V) -> V), _ => None }, true);
+                while let Some(x) = self.next(&mut i)? { let mut x = self.d(x);
+                    if let (V::D(d), true) = (&x, first || wrap.is_some()) { if d.tid == OPTION || d.tid == RESULT { if d.var.get() == (d.tid == RESULT) as u32 { return Ok(Some(x)); } wrap = Some(if d.tid == OPTION { some } else { ok }); let y = d.f.borrow()[0].clone(); x = self.d(y); } }
+                    first = false; acc = match (&acc, &x) { (V::Int(k, T::Lit), V::F32(y)) => { let k = *k as f32; self.bin(op, V::F32(k), V::F32(*y))? } (V::Int(k, T::Lit), V::F(y)) => { let k = *k as f64; self.bin(op, V::F(k), V::F(*y))? } _ => self.bin(op, acc, x)? }; }
+                match wrap { Some(w) => w(acc), None => acc }
             }
             M::fold => { let mut acc = f(); let g = f(); while let Some(x) = self.next(&mut i)? { acc = self.call_v(&g, vec![acc, x])?; } acc }
             M::map_while => it(It::MapWhile(bi(i), f(), false)), M::inspect => it(It::Inspect(bi(i), f())),

@@ -87,7 +87,7 @@ impl In {
         let same = a.is_empty() && (matches!(m, M::as_ref | M::as_mut | M::borrow | M::borrow_mut) || matches!(&**name, "deref" | "deref_mut")) && !matches!(&r0, V::S(_) | V::Str(_)) && match &me { V::Ext(x) => x.open().is_some(), _ => true };
         if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
-            M::clone | M::to_owned => return x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()).map_or_else(|| un(format!("cloning {}", x.vt.rust())), Ok),
+            M::clone | M::to_owned => { if let Some(c) = x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()) { return Ok(c); } return match crate::rt::through(&me) { /* A guard has no `clone`, so that is one of what it guards. */ Some(t) => self.again(t, m, name, a, h), None => un(format!("cloning {}", x.vt.rust())) }; }
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }
             M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) { return self.conv(&t, me); } if t.is_empty() || t == "?" { return Ok(me); } if t == "String" { if let Some(s) = crate::rt::str_arg(&me) { return Ok(string(&*s)); } } }
             M::as_ref | M::as_mut | M::borrow | M::borrow_mut if same => return Ok(me),
@@ -99,6 +99,8 @@ impl In {
         if let V::Ext(x) = &r0 {
             if let Some(o) = self.look(x) {
                 let t = self.type_name(&o);
+                // Behind an `Arc` or the like, with a `Deref` of its own.
+                if let V::D(d) = &o { if self.p.method(&t, name).is_none() && self.deref_fn(d.tid).is_some() && !matches!(m, M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp | M::to_string) { return self.again(o, m, name, a, h); } }
                 // What `std` has itself wins over a trait of ours: `list.first()`.
                 if let Some(f) = self.p.method(&t, name).filter(|_| m == M::Other || matches!(o, V::D(_))) { a.insert(0, r0.clone()); if self.p.fns[f as usize].live.get() || self.p.fns[f as usize].native.get().is_none() { a[0] = o; } return self.call(f, a); }
             }

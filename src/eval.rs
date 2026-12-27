@@ -748,7 +748,7 @@ impl In {
                     FK::Print | FK::Println => { if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
-                    FK::Write | FK::Writeln => { let d = self.evd(dst.as_ref().unwrap())?; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
+                    FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
             N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
@@ -925,14 +925,34 @@ impl In {
         if self.p.ty_id(t).map_or(false, |i| i > ERROR && self.p.types[i as usize].src.is_some()) && !matches!(&v, V::Ext(x) if x.vt.name() == t) { return un(format!("turning a {} into a {t}", self.type_name(&v))); }
         Ok(v)
     }
+    /// `write!` to a type of ours, which has a function for it.
+    fn write_ours(&mut self, d: &V, s: &str) -> Option<R> {
+        let me = self.strip(d.clone());
+        let t = match &me { V::D(d) if d.tid > ERROR => self.p.types[d.tid as usize].key.clone(), V::Ext(x) if crate::eval::pen(&me).is_none() => { let t = self.type_name(&me); if !self.p.tnames.contains_key(&t) || matches!(x.open(), Some(V::S(_) | V::A(_))) { return None; } t } _ => return None };
+        if let Some(f) = self.p.method(&t, "write_str") { return Some(self.call(f, vec![me, V::Str(s.into())])); }
+        let bytes = |s: &[u8]| arr(s.iter().map(|b| V::Int(*b as i64, T::U8)).collect());
+        if let Some(f) = self.p.method(&t, "write_all") { return Some(self.call(f, vec![me, bytes(s.as_bytes())])); }
+        let f = self.p.method(&t, "write")?;
+        let mut rest = s.as_bytes();
+        while !rest.is_empty() {
+            let r = match self.call(f, vec![me.clone(), bytes(rest)]) { Ok(r) => self.d(r), Err(e) => return Some(Err(e)) };
+            let V::D(r) = &r else { return Some(un("what `write` gave")) };
+            if r.var.get() == 1 { return Some(Ok(V::D(r.clone()))); }
+            let n = r.f.borrow()[0].clone();
+            match self.d(n) { V::Int(n, _) if n > 0 && n as usize <= rest.len() => rest = &rest[n as usize..], _ => return Some(un("a `write` that takes nothing")) }
+        }
+        Some(Ok(ok(V::Unit)))
+    }
     pub fn type_name(&self, v: &V) -> String {
-        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::F32(_) => "f32".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => x.vt.rust().split('<').next().unwrap().rsplit("::").next().unwrap().into(), _ => "?".into() }
+        match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::F32(_) => "f32".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => self.p.ours(x.vt.rust()), _ => "?".into() }
     }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
         match self.p.method(&t, m) { Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
     }
     fn cast(&mut self, v: V, t: &str) -> R {
+        // `n as _`: some number, and nothing says which.
+        if t == "_" && matches!(v, V::Int(..) | V::F(_) | V::F32(_)) { return un("`as _` into something that is not written there"); }
         /// `d.as_millis()`: 128 bits, which only compiled code calculates with.
         fn big(x: &Ext) -> Option<i128> { if let Some(n) = x.find::<u128>() { return Some(unsafe { *n } as i128); } x.find::<i128>().map(|n| unsafe { *n }) }
         // C types, on the platforms we run on.

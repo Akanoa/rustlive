@@ -992,6 +992,15 @@ impl Prog {
         let mut l = self.fns.iter().enumerate().filter(|(_, f)| f.key.rsplit("::").next() == Some(name) && f.imp.as_ref().map_or(false, |i| matches!(&i.0, Type::Path(t) if t.path.get_ident().map_or(false, |t| i.2.type_params().any(|p| p.ident == *t)))));
         match (l.next(), l.next()) { (Some((i, _)), None) => Some(i as u32), _ => None }
     }
+    /// Our name for a type that compiled code calls `app::env::Env<'_>`. We may be unable to look
+    /// into it, but it is still ours, with the methods that it has.
+    pub fn ours(&self, rust: &str) -> String {
+        let path = rust.split('<').next().unwrap();
+        let simple = path.rsplit("::").next().unwrap();
+        let Some(l) = self.tsimple.get(simple) else { return simple.into() };
+        let same = |k: &str| { let k = k.trim_start_matches("lib::").trim_start_matches("main::"); k == path || path.split_once("::").map_or(false, |p| p.1 == k) };
+        l.iter().map(|i| &self.types[*i as usize]).find(|t| t.src.is_some() && same(&t.key)).map_or(simple, |t| &t.key).into()
+    }
     pub fn method(&self, ty: &str, name: &str) -> Option<u32> {
         if let Some(i) = self.kin_names.get(ty) {
             let own = self.kin_impls.get(i).and_then(|l| l.iter().find_map(|k| self.method(k, name)));
@@ -1030,6 +1039,13 @@ impl Prog {
         match (l.next(), l.next()) { (Some(k), None) => Some(k.clone()), _ => None }
     }
     /// The method of this trait, unless the type has one of its own, without any trait.
+    /// Exactly the one of this trait: `<T as Named>::name`, even if `T` has a `name` itself.
+    pub fn method_by(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> {
+        let base = format!("{ty}::{name}");
+        let l: Vec<u32> = (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect();
+        let mut of = l.iter().filter(|i| self.fns[**i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| s.ident == trait_));
+        match (of.next(), of.next()) { (Some(i), None) => Some(*i), (Some(_), _) => None, (None, _) => self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()) }
+    }
     pub fn method_of(&self, ty: &str, trait_: &str, name: &str) -> Option<u32> {
         let base = format!("{ty}::{name}");
         let n = self.multi.get(&base).copied().unwrap_or(1);

@@ -41,6 +41,8 @@ trait IsCopy { const F: bool; }
 impl<X> IsCopy for X { default const F: bool = false; }
 impl<X: Copy> IsCopy for X { const F: bool = true; }
 
+/// `*x` of a `Copy` type runs no `clone`, which may be one of the app's.
+unsafe fn bits<X>(p: *const ()) -> *mut () { let mut b = Box::new(std::mem::MaybeUninit::<X>::uninit()); std::ptr::copy_nonoverlapping(p as *const X, b.as_mut_ptr(), 1); Box::into_raw(b) as *mut () }
 /// The table of what it points to is asked for when it is needed, so types may point at each other.
 fn table<X>() -> &'static Vt { <X as crate::any::Shape>::TABLE }
 type Next = (unsafe fn(*const ()) -> *const (), fn() -> &'static Vt);
@@ -63,7 +65,7 @@ impl<X> Known for X {
         copy: <X as IsCopy>::F,
         key: match <X as IsMine>::F { Some(m) => m.key, None => "" },
         me: match <X as IsMine>::F { Some(m) => Some(m.me), None => None },
-        clone: <X as HasClone>::F, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F, part: <X as HasPart>::F,
+        clone: if <X as IsCopy>::F { Some(bits::<X>) } else { <X as HasClone>::F }, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F, part: <X as HasPart>::F,
         source: match <X as IsError>::F { None => <X as AsError>::F, s => s },
         deref: <X as HasDeref>::F,
         prim: match <X as IsPlain>::F { Some(p) if !p.text => Some(unsafe { opener(p.by) }), _ => None },

@@ -380,7 +380,7 @@ impl<'p> Lw<'p> {
         }
         // `use Error::*` in a function hides a `struct Config` of the module around it.
         if let Some(v) = self.nearer_variant(last) { return Some(v); }
-        if let Some(t) = self.p.ty_id(&self.ty_of(last)).filter(|_| last != "Error") { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
+        if let Some(t) = self.p.ty_id(&self.ty_of(last)).filter(|t| *t > ERROR) { let t0 = &self.p.types[t as usize]; if !t0.is_enum && !t0.variants.is_empty() { return Some((t, 0)); } }
         self.bare_variant(last)
     }
 
@@ -608,6 +608,8 @@ impl<'p> Lw<'p> {
             Expr::Repeat(r) => { let h = h.and_then(|h| generic(h, 0)).cloned(); let a = bx(self.e(&r.expr, h.as_ref())); N::Repeat(a, bx(self.e(&r.len, None)), true) }
             Expr::Closure(c) => self.closure(c),
             Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
+            Expr::Cast(c) if matches!(&*c.ty, Type::Ptr(_)) => N::Unsupported("a raw pointer".into()),
+            Expr::Cast(c) if matches!(&*c.ty, Type::Infer(_)) => { let n = h.map(|h| ty_name(h)).filter(|n| T::parse(n).is_some() || matches!(n.as_str(), "f32" | "f64")).unwrap_or("_".into()); N::Cast(bx(self.e(&c.expr, None)), Rc::from(n)) }
             Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
             Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let s = t.question_token.spans[0].start(); let at = ((s.line, s.column + 1), (s.line, s.column + 2));
                 // Rustc said what the error has to become.
@@ -716,12 +718,13 @@ impl<'p> Lw<'p> {
         if let ("Self", Some(m)) = (s[0].as_str(), &self.me) { s[0] = m.rsplit([':', '.']).next().unwrap().into(); }
         let last = s.last().unwrap().clone();
         if self.vague(p) { return N::Unsupported(format!("`{last}`, which several enums have")); }
-        if let Some((t, v)) = self.ctor(p) {
+        // `const B: usize` here, and a `struct B` in another module.
+        if s.len() == 1 && self.nearer_variant(&last).is_none() { if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); } }
+        if let Some((t, v)) = self.ctor(p).filter(|(t, v)| { let v = &self.p.types[*t as usize].variants[*v as usize]; v.fields.is_empty() || v.tuple }) {
             if self.p.way(t, crate::prog::DROP) { return N::Unsupported(format!("making a {}, which has a `Drop`", self.p.types[t as usize].key)); }
             return if self.p.types[t as usize].variants[v as usize].fields.is_empty() { N::Data(t, v, vec![]) } else { N::Const(V::Ctor(t, v)) };
         }
         if s.len() == 1 {
-            if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); }
             // `use std::f64::consts::PI;`
             if let Some(x) = self.p.spelled(self.module, &s).strip_prefix("std::f64::consts::").and_then(f64_const) { return N::Const(V::F(x)); }
             if let Some(x) = self.p.spelled(self.module, &s).strip_prefix("std::f32::consts::").and_then(f64_const) { return N::Const(V::F32(x as f32)); }
@@ -836,6 +839,8 @@ impl<'p> Lw<'p> {
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
+        // A function in an `Rc<dyn Fn()>` is that function.
+        if let ("Rc" | "Arc" | "Box", "new", [N::Closure(..) | N::Const(V::Clo(_) | V::FnP(_) | V::Ctor(..))]) = (t, f, a.as_slice()) { return a.remove(0); }
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
@@ -1066,9 +1071,9 @@ impl<'p> Lw<'p> {
                     if q.len() > 1 && matches!(q[1], '<' | '>' | '^') { sp_.fill = q[0]; sp_.align = q[1]; q.drain(..2); } else if !q.is_empty() && matches!(q[0], '<' | '>' | '^') { sp_.align = q.remove(0); }
                     if q.first() == Some(&'+') { sp_.plus = true; q.remove(0); }
                     if q.first() == Some(&'#') { sp_.alt = true; q.remove(0); }
-                    if q.first() == Some(&'0') { sp_.zero = true; q.remove(0); }
+                    if q.first() == Some(&'0') && q.get(1) != Some(&'$') { sp_.zero = true; q.remove(0); }
                     let rest: String = q.into_iter().collect();
-                    let kind = rest.chars().last().filter(|k| matches!(k, '?' | 'x' | 'X' | 'b' | 'o' | 'e')).filter(|_| !rest.trim_end_matches(['?', 'x', 'X', 'b', 'o', 'e']).ends_with(|c: char| c.is_alphabetic()));
+                    let kind = rest.chars().last().filter(|k| matches!(k, '?' | 'x' | 'X' | 'b' | 'o' | 'e' | 'E' | 'p')).filter(|_| !rest.trim_end_matches(['?', 'x', 'X', 'b', 'o', 'e', 'E', 'p']).ends_with(|c: char| c.is_alphabetic()));
                     let body = if kind.is_some() { &rest[..rest.len() - 1] } else { &rest };
                     let body = body.strip_suffix('#').map(|b| { sp_.alt = true; b }).unwrap_or(body);
                     if kind == Some('?') { sp_.debug = true } else if let Some(k) = kind { sp_.kind = k }

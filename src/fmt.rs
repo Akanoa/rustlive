@@ -38,6 +38,26 @@ fn asked(x: &dyn fmt::Display, s: &Spec, w: Option<usize>, p: Option<usize>, out
     let _ = match s.align { '<' => two!("\u{10FFFE}<"), '>' => two!("\u{10FFFE}>"), '^' => two!("\u{10FFFE}^"), _ => two!("") };
     if t.contains(FILL) { out.extend(t.chars().map(|c| if c == FILL { s.fill } else { c })); } else { out.push_str(&t); }
 }
+/// A value for `{}`, `{:?}`, `{:x}` and so on, in the way that the formatter was asked for.
+struct As<'a>(&'a V, bool, char, &'a Prog);
+impl As<'_> {
+    fn can(v: &V, debug: bool, kind: char) -> bool {
+        match kind { _ if debug => kind == ' ', ' ' => matches!(v, V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_) | V::Int(..) | V::F(_) | V::F32(_)), 'e' | 'E' => matches!(v, V::Int(..) | V::F(_) | V::F32(_)), 'x' | 'X' | 'b' | 'o' => matches!(v, V::Int(..)), _ => false }
+    }
+}
+impl fmt::Display for As<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.1 { return fmt::Debug::fmt(&Dbg(self.0, self.3), f); }
+        macro_rules! way { ($x:expr) => { match self.2 { 'x' => fmt::LowerHex::fmt($x, f), 'X' => fmt::UpperHex::fmt($x, f), 'b' => fmt::Binary::fmt($x, f), 'o' => fmt::Octal::fmt($x, f), 'e' => fmt::LowerExp::fmt($x, f), 'E' => fmt::UpperExp::fmt($x, f), _ => fmt::Display::fmt($x, f) } } }
+        macro_rules! real { ($x:expr) => { match self.2 { 'e' => fmt::LowerExp::fmt($x, f), 'E' => fmt::UpperExp::fmt($x, f), _ => fmt::Display::fmt($x, f) } } }
+        match self.0 {
+            V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => real!(x), V::F32(x) => real!(x),
+            // A negative number shows the bits that its type has.
+            V::Int(x, t) => match (t.big(), t.bits()) { (true, _) => way!(&(*x as u64)), (_, 8) if *x < 0 => way!(&(*x as i8)), (_, 16) if *x < 0 => way!(&(*x as i16)), (_, 32) if *x < 0 => way!(&(*x as i32)), _ => way!(x) },
+            _ => Err(fmt::Error),
+        }
+    }
+}
 type Pen = fmt::Formatter<'static>;
 /// The formatter that somebody was handed: always the real one, which knows how it was asked for.
 pub fn pen(v: &V) -> Option<&mut Pen> { if let V::Ext(x) = v { x.find::<Pen>().map(|p| unsafe { &mut *p }) } else { None } }
@@ -145,27 +165,10 @@ impl In {
                 asked(&x, s, w, p, out); continue;
             } } }
             if s.kind == ' ' && self.printer(&v, s.debug)?.is_some() { self.with_own(&v, s.debug, |x| asked(x, s, w, p, out))?; continue; }
-            let num = matches!(v, V::Int(..) | V::F(_) | V::F32(_));
-            let mut t = String::new();
-            if s.debug {
-                t = self.debug(&v, s.alt, |d| match (s.alt, p) { (true, None) => format!("{d:#?}"), (true, Some(p)) => format!("{d:#.p$?}"), (_, None) => format!("{d:?}"), (_, Some(p)) => format!("{d:.p$?}") })?;
-            } else { match (&v, s.kind) {
-                (V::Int(x, k), 'x' | 'X' | 'b' | 'o') => { let u = *x as u64 & if k.bits() == 64 { u64::MAX } else { (1 << k.bits()) - 1 }; let _ = match (s.kind, s.alt) { ('x', false) => write!(t, "{u:x}"), ('x', _) => write!(t, "{u:#x}"), ('X', false) => write!(t, "{u:X}"), ('X', _) => write!(t, "{u:#X}"), ('b', false) => write!(t, "{u:b}"), ('b', _) => write!(t, "{u:#b}"), (_, false) => write!(t, "{u:o}"), _ => write!(t, "{u:#o}") }; }
-                (V::F32(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }
-                (V::F(x), _) => { let _ = match p { Some(p) => write!(t, "{x:.p$}"), None => write!(t, "{x}") }; }
-                (_, _) => { self.show(&v, &mut t)?; if let (Some(p), false) = (p, num) { t = t.chars().take(p).collect(); } }
-            } }
-            if s.plus && num && !t.starts_with('-') { t.insert(0, '+'); }
-            let n = t.chars().count();
-            match w {
-                Some(w) if n < w && !matches!(&v, V::D(_)) && !matches!(&v, V::Ext(x) if !x.vt.key.is_empty()) => {
-                    let pad = w - n;
-                    if s.zero && num { let k = if t.starts_with(['-', '+']) { 1 } else if t.starts_with("0x") || t.starts_with("0b") { 2 } else { 0 }; t.insert_str(k, &"0".repeat(pad)); out.push_str(&t); continue; }
-                    let (l, r) = match s.align { '<' => (0, pad), '>' => (pad, 0), '^' => (pad / 2, pad - pad / 2), _ => if num { (pad, 0) } else { (0, pad) } };
-                    out.extend(std::iter::repeat(s.fill).take(l)); out.push_str(&t); out.extend(std::iter::repeat(s.fill).take(r));
-                }
-                _ => out.push_str(&t),
-            }
+            // Everything else prints itself with the formatter it gets, so `{:>5?}` means the same as in Rust.
+            let v = if s.debug { self.dressed(&v, s.alt)?.unwrap_or(v) } else { v };
+            if !As::can(&v, s.debug, s.kind) { return un(format!("{{:{}}} of this value", s.kind)); }
+            asked(&As(&v, s.debug, s.kind, &self.p), s, w, p, out);
         }
         Ok(())
     }

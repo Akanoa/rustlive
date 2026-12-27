@@ -4,6 +4,7 @@ pub mod generic;
 pub mod points;
 pub mod results;
 mod asked;
+mod behind;
 mod hooks;
 mod into;
 mod kept;
@@ -20,6 +21,7 @@ mod slices;
 mod small;
 mod state;
 mod text;
+mod unseen;
 
 pub use names::pick;
 /// What goes wrong here, in short.

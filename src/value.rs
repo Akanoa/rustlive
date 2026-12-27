@@ -657,11 +657,14 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::Ext(x), _) if x.opens() => x.open().map_or(Ordering::Less, |x| cmp_v(&x, b)),
         (_, V::Ext(y)) if y.opens() => y.open().map_or(Ordering::Less, |y| cmp_v(a, &y)),
         (V::Unit, V::Unit) => Ordering::Equal,
+        // `map.get("a")` with a `Cow<str>` or an `Arc<str>` for a key.
+        (V::Ext(_), _) | (_, V::Ext(_)) => match (crate::rt::str_arg(a), crate::rt::str_arg(b)) { (Some(x), Some(y)) => x.cmp(&y), _ => unlike() },
         (V::Range(x), V::Range(y)) => cmp_v(&x.0, &y.0).then_with(|| cmp_v(&x.1, &y.1)),
-        // Different kinds of values are never equal.
-        _ => Ordering::Less,
+        // Rust compares nothing with something else, so one of them is not what we take it for.
+        _ => unlike(),
     }
 }
+fn unlike() -> Ordering { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
 fn cmp_s(a: &[V], b: &[V]) -> Ordering {
     for (x, y) in a.iter().zip(b) { let o = cmp_v(x, y); if o != Ordering::Equal { return o; } }
     a.len().cmp(&b.len())

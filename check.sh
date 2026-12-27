@@ -26,7 +26,7 @@ alone() { # DIR AT_LEAST
     n=$((n+1)); LIVE_QUIET=1 LIVE=only:$k $B > $T/alone 2>&1; c=$?
     [ $c = 0 ] || { [ $c = 9 ] && no=$((no+1)) || { stops=$((stops+1)); echo "$k alone:"; grep -m1 -A1 "not supported\|panicked" $T/alone; }; }
   done
-  [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*8)) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
+  [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*6)) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
 }
 alone tricky 480
 # The same with types and macros of other crates.

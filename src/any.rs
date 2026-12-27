@@ -143,24 +143,45 @@ impl<X, const N: usize> Look for [X; N] {
 macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr $(; $($more:tt)*)?) => {
     impl<$($g)*> Shape for $t { fn to_v($x: $t) -> V { $to } fn see($y: &$t, $s: bool) -> V { $see } fn from_v($v: V) -> Option<$t> { $from } $($($more)*)? }
 } }
-other!([] (), |x| { let () = x; V::Unit }, |x, s| { let _ = (x, s); V::Unit }, |v| { let _ = v; Some(()) });
-other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::from_v(v).map(Box::new));
-other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v));
-other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a))));
+other!([] (), |x| { let () = x; V::Unit }, |x, s| { let _ = (x, s); V::Unit }, |v| { let _ = v; Some(()) };
+    fn fits(v: &V, _: bool) -> bool { matches!(v, V::Unit) || <Self as Of>::is_whole(v) });
+/// `err.as_ref() as _`: the same error, as something that says less about it.
+fn as_error(v: &V) -> Option<&'static (dyn std::error::Error + 'static)> {
+    let V::Ext(x) = v else { return None };
+    macro_rules! t { ($($d:ty),*) => { $(t!(@ $d: &'static $d, Box<$d>, std::sync::Arc<$d>, std::rc::Rc<$d>);)* }; (@ $d:ty: $($t:ty),*) => { $(if let Some(p) = x.find::<$t>() { x.keep(); return Some(unsafe { &**p }); })* } }
+    t!((dyn std::error::Error + Send + Sync), (dyn std::error::Error + Send), (dyn std::error::Error));
+    None
+}
+pub fn error_from(v: V) -> Option<&'static (dyn std::error::Error + 'static)> { if <&'static (dyn std::error::Error + 'static) as Of>::is_whole(&v) { return Of::whole(&v); } as_error(&v).or_else(|| Of::take(v)) }
+macro_rules! wide { ($($t:ty)*) => { $(other!([] $t, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| if let V::Int(n, crate::value::T::Lit) = v { <$t>::try_from(n).ok() } else { None });
+    fn fits(v: &V, by_ref: bool) -> bool { matches!(v, V::Int(_, crate::value::T::Lit)) || <$t as Of>::fits(v, by_ref) });)* } }
+wide!(u128 i128);
+other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::from_v(v).map(Box::new);
+    fn fits(v: &V, by_ref: bool) -> bool { <X as Shape>::fits(v, by_ref) || <Self as Of>::is_whole(v) });
+other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v);
+    fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) });
+other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a)));
+    fn fits(v: &V, _: bool) -> bool { <std::path::PathBuf as Of>::fits(v, true) || <Self as Of>::is_whole(v) });
 // Of numbers and the like: the interpreter has its own.
+fn ranges(v: &V, inc: bool, first: bool, last: bool) -> bool { matches!(v, V::Range(r) if r.2 == inc && first != matches!(r.0, V::Unit) && last != matches!(r.1, V::Unit)) }
 fn ends<X>(v: V, inc: bool) -> Option<(X, X)> { let V::Range(r) = v else { return None }; if r.2 != inc { return None; } Some((from(r.0.clone())?, from(r.1.clone())?)) }
 other!([X] std::ops::Range<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.start), Shape::to_v(x.end), false) } else { Of::own(x) },
-    |x, s| if X::PLAIN.is_some() { range(see(&x.start), see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, false).map(|x| x.0..x.1)));
+    |x, s| if X::PLAIN.is_some() { range(see(&x.start), see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, false).map(|x| x.0..x.1));
+    fn fits(v: &V, _: bool) -> bool { ranges(v, false, true, true) || <Self as Of>::is_whole(v) });
 other!([X] std::ops::RangeInclusive<X>, |x| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::own(x) },
-    |x, s| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, true).map(|x| x.0..=x.1)));
+    |x, s| if X::PLAIN.is_some() { range(see(x.start()), see(x.end()), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| ends(v, true).map(|x| x.0..=x.1));
+    fn fits(v: &V, _: bool) -> bool { ranges(v, true, true, true) || <Self as Of>::is_whole(v) });
 // Open on one side.
 fn end<X>(v: V, inc: bool, first: bool) -> Option<X> { let V::Range(r) = v else { return None }; let (x, no) = if first { (&r.0, &r.1) } else { (&r.1, &r.0) }; if r.2 != inc || !matches!(no, V::Unit) { return None; } from(x.clone()) }
 other!([X] std::ops::RangeFrom<X>, |x| if X::PLAIN.is_some() { range(Shape::to_v(x.start), V::Unit, false) } else { Of::own(x) },
-    |x, s| if X::PLAIN.is_some() { range(see(&x.start), V::Unit, false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, true).map(|x| x..)));
+    |x, s| if X::PLAIN.is_some() { range(see(&x.start), V::Unit, false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, true).map(|x| x..));
+    fn fits(v: &V, _: bool) -> bool { ranges(v, false, true, false) || <Self as Of>::is_whole(v) });
 other!([X] std::ops::RangeTo<X>, |x| if X::PLAIN.is_some() { range(V::Unit, Shape::to_v(x.end), false) } else { Of::own(x) },
-    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, false).map(|x| ..x)));
+    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), false) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, false, false).map(|x| ..x));
+    fn fits(v: &V, _: bool) -> bool { ranges(v, false, false, true) || <Self as Of>::is_whole(v) });
 other!([X] std::ops::RangeToInclusive<X>, |x| if X::PLAIN.is_some() { range(V::Unit, Shape::to_v(x.end), true) } else { Of::own(x) },
-    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, true, false).map(|x| ..=x)));
+    |x, s| if X::PLAIN.is_some() { range(V::Unit, see(&x.end), true) } else { Of::lend(x, s) }, |v| Of::or_whole(v, |v| end(v, true, false).map(|x| ..=x));
+    fn fits(v: &V, _: bool) -> bool { ranges(v, true, false, true) || <Self as Of>::is_whole(v) });
 other!([] std::ops::RangeFull, |x| { let _: std::ops::RangeFull = x; range(V::Unit, V::Unit, false) }, |x, s| { let _ = (x, s); range(V::Unit, V::Unit, false) },
     |v| Of::or_whole(v, |v| matches!(v, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit))).then_some(..)));
 // What a reference points to stays for good: nobody can tell how long it is needed.
@@ -192,7 +213,7 @@ impl<'a, X> Look for &'a mut [X] { fn open(x: &Self) -> V { list(x.iter(), false
 impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } /** Nobody writes there. */ fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.
-macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*> Shape for $t { fn from_v(v: V) -> Option<$t> { Of::or_whole(v, |v| { let $v = plain_it(v); $from }) } } } }
+macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*> Shape for $t { fn from_v(v: V) -> Option<$t> { Of::or_whole(v, |v| { let $v = plain_it(v); $from }) } /** Not for a `&mut`: what it takes from ours would still be there. */ fn fits(v: &V, by_ref: bool) -> bool { !by_ref && matches!(v, V::It(_)) || <Self as Of>::fits(v, by_ref) } } } }
 /// Without the shell around it.
 fn plain_it(v: V) -> V { let i = match &v { V::It(i) => match &*i.borrow() { It::Dyn(x) => Some(x.clone()), _ => None }, _ => None }; i.map_or(v, plain_it) }
 goes!([X] std::vec::IntoIter<X>, |v| Of::all(left(&v)?, from).map(|l: Vec<X>| l.into_iter()));
