@@ -103,6 +103,12 @@ pub fn type_params(f: &FnE) -> Vec<String> {
     if let Some(t) = &f.of_trait { l.push("Self".into()); l.extend(of(&t.1)); }
     l
 }
+/// Is there a `T: ?Sized` in it?
+pub fn unsized_params(f: &FnE) -> bool {
+    let maybe = |b: &TypeParamBound| matches!(b, TypeParamBound::Trait(t) if matches!(t.modifier, TraitBoundModifier::Maybe(_)));
+    let any = |g: &Generics| g.type_params().any(|t| t.bounds.iter().any(maybe)) || g.where_clause.iter().flat_map(|w| &w.predicates).any(|p| matches!(p, WherePredicate::Type(t) if t.bounds.iter().any(maybe)));
+    any(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| any(&i.2))
+}
 /// `out: &mut impl Write` is a type parameter without a name: the text of each, and a name for it.
 /// Two with the same text cannot be told apart.
 pub fn impl_params(f: &FnE) -> Vec<(TypeImplTrait, String)> {

@@ -1,0 +1,21 @@
+# name             source                                          commit                                    folder     parts
+getopts            https://github.com/rust-lang/getopts            a8dba8ae855a6ca6fc3fd7fc767a1e0e83412ba6  .          1
+rust-ini           https://github.com/zonyitoo/rust-ini            a0aa25c2c4626611113c56d31e20874f6f854644  .          1
+mailparse          https://github.com/staktrace/mailparse          6cc827c5d35f9c1a4540784ba342fcf5aa8bfc69  .          1
+yaml-rust2         https://github.com/Ethiraric/yaml-rust2         7085bdd1b2d1ccf40278e0a334a26e129754ecd6  .          1
+cron               https://github.com/zslayton/cron                cf2dc1d519246de9ad230d33de2b7cd65e30305e  .          1
+humantime          https://github.com/chronotope/humantime         997ff566cc731e3ece5c792c8b83dd78e459f202  .          1
+evalexpr           https://github.com/ISibboI/evalexpr             af82da2680966a088470ed2135d159a1e5d052b2  .          1
+semver             https://github.com/dtolnay/semver               9e60e4c214ce1d6df47e0db031eb5bf9453789d4  .          1
+pastel             https://github.com/sharkdp/pastel               01d4252aa794f1331834948f133e75c64532be46  .          1
+rust-csv           https://github.com/BurntSushi/rust-csv          05612e87e6e92910d40d7214b70952b8434fef9b  .          1
+roxmltree          https://github.com/RazrFalcon/roxmltree         0aa28fcc127d6a938e222830a6c90e4276bd3adf  .          1
+handlebars         https://github.com/sunng87/handlebars-rust      e6672934c8b61309a9bc3b44e28e7d0e84ece079  .          1
+tera               https://github.com/Keats/tera                   9a2a6a9e730c523a2d40e83f6023a4d08cd839b3  tera       1
+fancy-regex        https://github.com/fancy-regex/fancy-regex      c87b7080c7cfdc6fffd3f0eed02ce43af3d0e983  .          2
+ron                https://github.com/ron-rs/ron                   50e8e3b24039fcdae95728b3080e978a00358283  .          2
+fend               https://github.com/printfn/fend                 ffcd93a487dd96dfb8911499cf6b912c00001139  core       2
+similar            https://github.com/mitsuhiko/similar            f30cd3daddc2cc6a61e3c294c9ab5be3221da2ce  .          2
+minijinja          https://github.com/mitsuhiko/minijinja          f42734b6e4458aa3bfc8c7b8a05ea4eb84f474db  minijinja  3
+algorithms         https://github.com/TheAlgorithms/Rust           976f1cdcdab3fab85301c38b28c28e6c5c503e9a  .          3
+exercism           https://github.com/exercism/rust                6cdd0231a1370dbad4aa90720c28cd9ea68aee48  .          1

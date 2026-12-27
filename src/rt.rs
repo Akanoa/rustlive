@@ -1194,6 +1194,9 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             // `opt(double)`: a function as a value is not a call of it.
             N::Host(path, a, _) => if !has(path, g) && !own_has(last_two(named(path).0)) || missing(last_two(named(path).0)) || a.is_empty() && !path.starts_with("static ") && { let n = last_two(named(path).0); g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(&**path) } { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
+            // `impl<T: Named + ?Sized> Named for Box<T>`: what is in the box may be a `dyn Named`, and then
+            // nothing here can tell it from the box.
+            N::Method(_, _, name, _, _, w) if w.to == crate::lower::To::Bound && !own_has(name) && crate::prog::unsized_params(&p.fns[id]) => bad = Some(format!("uses `.{name}()` of a type that may have no size")),
             // The trait of somebody else, for a `T` that may be of any type.
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
             // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.

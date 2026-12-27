@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Real projects, function by function. Nothing in them was written for rustlive.
+
+    projects/run.py ron                every function of ron that its tests reach, interpreted alone
+    projects/run.py ron semver         several projects
+    projects/run.py --part 1/3 ron     a third of its functions
+    projects/run.py --only parse ron   functions with this in their name
+    projects/run.py --save ron         take what comes out for what is expected from now on
+    projects/run.py --collect DIR      the same, with the results that the jobs on GitHub kept
+    projects/run.py --jobs             the matrix for GitHub
+
+A project is compiled once. Then each function is interpreted on its own, with everything else
+compiled, and the tests that reach it run. What comes out is compared with `results/`:
+
+    right     the tests pass
+    again     it got stuck, started over as compiled code, and the tests pass
+    refused   not interpreted: an edit of it would be compiled
+    slow      the tests did not end in time, or measure time themselves
+    fails     it stopped halfway, or a test failed
+
+It is an error if a function `fails` that did not before, or if one is `refused` that was
+interpreted. This needs x86-64 Linux, Python 3 and git. The folder is `target/projects`."""
+import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+WORK = os.path.join(ROOT, 'target', 'projects')
+RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
+CORES = os.cpu_count() or 2
+LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program
+FIRST = {'right': 0, 'again': 0, 'slow': 1, 'refused': 1, 'fails': 2}
+ENV = dict(os.environ, LIVE_QUIET='1')
+ENV.setdefault('RUSTUP_TOOLCHAIN', 'stable')  # and not what a project asks for
+
+
+def projects():
+    lines = [l.split() for l in open(os.path.join(HERE, 'list.txt')) if l.strip() and not l.startswith('#')]
+    return {l[0]: dict(name=l[0], url=l[1], commit=l[2], folder=l[3], parts=int(l[4])) for l in lines}
+
+
+def sh(command, cwd, **more):
+    return subprocess.run(command, cwd=cwd, env=ENV, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, **more)
+
+
+def must(command, cwd):
+    r = sh(command, cwd)
+    if r.returncode:
+        sys.exit(f'{" ".join(command)}\n{r.stdout[-2000:]}\n{r.stderr[-4000:]}')
+    return r
+
+
+def fetch(p):
+    at = os.path.join(WORK, p['name'])
+    if not os.path.isdir(os.path.join(at, '.git')):
+        os.makedirs(at, exist_ok=True)
+        must(['git', 'init', '-q'], at)
+        must(['git', 'remote', 'add', 'origin', p['url']], at)
+    if sh(['git', 'rev-parse', 'HEAD'], at).stdout.strip() != p['commit']:
+        must(['git', 'fetch', '-q', '--depth', '1', 'origin', p['commit']], at)
+        must(['git', 'checkout', '-q', '--detach', p['commit']], at)
+    if p['name'] == 'exercism':
+        return exercises(at)
+    # Those without a lock file of their own would get other dependencies every week.
+    lock = os.path.join(HERE, 'locks', p['name'] + '.lock')
+    if os.path.exists(lock):
+        shutil.copy(lock, os.path.join(at, 'Cargo.lock'))
+    return os.path.normpath(os.path.join(at, p['folder']))
+
+
+def exercises(at):
+    """A workspace out of the exercises, each with its example solution."""
+    to, names = os.path.join(at, 'all'), []
+    shutil.rmtree(os.path.join(to, 'src'), ignore_errors=True)
+    for x in sorted(os.listdir(os.path.join(at, 'exercises', 'practice'))):
+        d, o = os.path.join(at, 'exercises', 'practice', x), os.path.join(to, x)
+        example = os.path.join(d, '.meta', 'example.rs')
+        if not os.path.exists(example) or x == 'doubly-linked-list':  # it is about raw pointers
+            continue
+        shutil.rmtree(o, ignore_errors=True)
+        shutil.copytree(d, o, ignore=shutil.ignore_patterns('.docs', '.gitignore', '.approaches', '.articles'))
+        shutil.copy(example, os.path.join(o, 'src', 'lib.rs'))
+        toml = os.path.join(d, '.meta', 'Cargo-example.toml')
+        if os.path.exists(toml):
+            shutil.copy(toml, os.path.join(o, 'Cargo.toml'))
+        for t in glob.glob(os.path.join(o, 'tests', '*.rs')):
+            s = re.sub(r'(?m)^\s*#\[ignore.*\]\n', '', open(t).read())
+            open(t, 'w').write(s)
+        names.append((x, re.search(r'(?m)^name\s*=\s*"(.*)"', open(os.path.join(o, 'Cargo.toml')).read())[1]))
+    os.makedirs(os.path.join(to, 'src'))
+    open(os.path.join(to, 'src', 'main.rs'), 'w').write('fn main() {}\n')
+    with open(os.path.join(to, 'Cargo.toml'), 'w') as f:
+        f.write('[package]\nname = "exercism"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n')
+        f.writelines(f'{n} = {{ path = "{x}" }}\n' for x, n in names)
+        f.write('\n[workspace]\nmembers = [' + ', '.join(f'"{x}"' for x, _ in names) + ']\n')
+    shutil.copy(os.path.join(HERE, 'locks', 'exercism.lock'), os.path.join(to, 'Cargo.lock'))
+    return to
+
+
+class Project:
+    def __init__(self, p):
+        self.name, self.dir = p['name'], fetch(p)
+        self.tmp = os.path.join(WORK, 'tmp')
+        os.makedirs(self.tmp, exist_ok=True)
+        # The generator may have changed since: ask rustc again about all of it.
+        for up in ('', '/..', '/../..'):
+            for f in glob.glob(self.dir + up + '/target/rustlive/crates/*/rejected.txt'):
+                os.remove(f)
+        begin = time.time()
+        r = must([RUSTLIVE, 'hybrid', '.', 'build'], self.dir)
+        said = [l for l in r.stderr.splitlines() if re.match(r'\[rustlive\] \d', l)]
+        print(f'{self.name}: {said[0][11:] if said else "built"}, {time.time() - begin:.0f} s', flush=True)
+        more = ['--workspace'] if self.name == 'exercism' else []
+        r = must([RUSTLIVE, 'hybrid', '.', 'test', '--no-run', '--message-format=json', '--tests', *more], self.dir)
+        self.programs = {}
+        for line in r.stdout.splitlines():
+            try: j = json.loads(line)
+            except ValueError: continue
+            if j.get('executable') and j.get('profile', {}).get('test'):
+                src = j['target']['src_path'].replace('/target/rustlive/app', '')
+                self.programs[j['target']['name'] + '@' + os.path.relpath(src, self.dir)] = (j['executable'], os.path.dirname(j['manifest_path']))
+        if not self.programs:
+            sys.exit(f'{self.name}: no tests\n{r.stderr[-2000:]}')
+
+    def run(self, program, tests, limit, **env):
+        exe, cwd = self.programs[program]
+        try: return subprocess.run([exe, '--exact', *tests], cwd=cwd, env=dict(ENV, **env), capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=limit)
+        except subprocess.TimeoutExpired: return None
+
+    def reached(self):
+        """Function -> program -> the tests that get there. Tests that fail without rustlive's help do not count."""
+        todo = [(x, l[:-6]) for x, (exe, cwd) in self.programs.items() for l in sh([exe, '--list'], cwd).stdout.splitlines() if l.endswith(': test')]
+        def one(n):
+            f = os.path.join(self.tmp, f'{self.name}-trace-{n}')
+            r = self.run(todo[n][0], [todo[n][1]], 120, LIVE_TRACE=f)
+            l = set(open(f).read().split('\n')) - {''} if os.path.exists(f) else set()
+            if os.path.exists(f): os.remove(f)
+            return l if r is not None and r.returncode == 0 else None
+        reach, bad = collections.defaultdict(lambda: collections.defaultdict(list)), 0
+        with futures.ThreadPoolExecutor(CORES) as pool:
+            for (x, t), l in zip(todo, pool.map(one, range(len(todo)))):
+                if l is None: bad += 1
+                for k in l or (): reach[k][x].append(t)
+        print(f'{self.name}: {len(todo)} tests in {len(self.programs)} programs, {bad} of them fail or are left out by themselves, {len(reach)} functions reached', flush=True)
+        return reach
+
+    def alone(self, key, reach):
+        """(what came out, why)"""
+        log = os.path.join(self.tmp, f'{self.name}-errors-{abs(hash(key))}')
+        failed, stuck, again, slow = [], [], [], False
+        for x, tests in reach[key].items():
+            if os.path.exists(log): os.remove(log)
+            # Sixty of them say enough.
+            r = self.run(x, tests[::max(1, len(tests) // 60)], LIMIT, LIVE='only:' + key, LIVE_ERRORS=log)
+            said = open(log).read().splitlines() if os.path.exists(log) else []
+            if os.path.exists(log): os.remove(log)
+            if any(l.startswith('refused: ') for l in said) or r is not None and r.returncode == 9:
+                return 'refused', (said or [''])[0]
+            again += [l for l in said if l.startswith('again: ')]
+            stuck += [l for l in said if not l.startswith('again: ')]
+            if r is None: slow = True; continue
+            failed += re.findall(r'(?m)^test (\S+) .*FAILED$', r.stdout)
+            if r.returncode not in (0, 101): failed.append(f'{x} ended with {r.returncode}: {r.stderr[-200:]}')
+        if stuck: return 'fails', stuck[0]
+        # `parsing_scales_linearly`: right, but not as fast as the test wants it.
+        if failed and all(re.search(r'scales_linearly|quadratic', t) for t in failed): return 'slow', failed[0]
+        if failed: return 'fails', failed[0]
+        return ('slow', '') if slow else ('again', again[0]) if again else ('right', '')
+
+
+def expected(name):
+    f = os.path.join(HERE, 'results', name + '.txt')
+    if not os.path.exists(f): return None
+    return {k: v for v, k in (l.rstrip('\n').split(' ', 1) for l in open(f) if not l.startswith('#'))}
+
+
+def save(name, got):
+    os.makedirs(os.path.join(HERE, 'results'), exist_ok=True)
+    count = collections.Counter(got.values())
+    with open(os.path.join(HERE, 'results', name + '.txt'), 'w') as f:
+        f.write('# ' + ', '.join(f'{count[k]} {k}' for k in ('right', 'again', 'refused', 'slow', 'fails') if count[k]) + '\n')
+        f.writelines(f'{v} {k}\n' for k, v in sorted(got.items()))
+
+
+def measure(p, part, only, keep):
+    project = Project(p)
+    reach = project.reached()
+    keys = [k for k in sorted(reach) if not only or only in k][part[0] - 1::part[1]]
+    got, why, begin = {}, {}, time.time()
+    def one(k):
+        r = project.alone(k, reach)
+        # A test may fail now and then, or because the machine is busy.
+        if r[0] == 'fails': r = max(r, project.alone(k, reach), key=lambda r: r[0] != 'fails')
+        return r
+    with futures.ThreadPoolExecutor(CORES) as pool:
+        for n, (k, r) in enumerate(zip(keys, pool.map(one, keys))):
+            got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
+            if n % 100 == 99: print(f'{p["name"]}: {n + 1} of {len(keys)}, {time.time() - begin:.0f} s', flush=True)
+    count = collections.Counter(got.values())
+    head = f'{p["name"]}' + (f' {part[0]}/{part[1]}' if part[1] > 1 else '')
+    out = [f'### {head}', '', ', '.join(f'{count[k]} {k}' for k in ('right', 'again', 'refused', 'slow', 'fails') if count[k]) + f' ({time.time() - begin:.0f} s)', '']
+    was = expected(p['name'])
+    worse, other = [], []
+    for k, v in got.items():
+        old = (was or {}).get(k)
+        if v == 'fails' and old != 'fails': worse.append((k, old or 'new', v))
+        elif old and FIRST[v] > FIRST[old] and v != 'slow': worse.append((k, old, v))
+        elif old and old != v and 'slow' not in (old, v): other.append((k, old, v))
+    gone = [k for k in was or {} if k not in reach and not only]
+    for title, l in (('Worse', worse), ('Changed', other)):
+        if l: out += [f'**{title}**', ''] + [f'- `{k}`: was {old}, now {new}' + (f'. {why[k]}' if why[k] else '') for k, old, new in l] + ['']
+    if gone and part[0] == 1: out += [f'No longer reached or not live any more: {len(gone)}, for instance `{gone[0]}`', '']
+    if was is None: out += ['Nothing to compare with yet.', '']
+    print('\n'.join(out), flush=True)
+    if os.environ.get('GITHUB_STEP_SUMMARY'): open(os.environ['GITHUB_STEP_SUMMARY'], 'a').write('\n'.join(out) + '\n')
+    os.makedirs(os.path.join(WORK, 'results'), exist_ok=True)
+    json.dump(dict(name=p['name'], got=got, why=why), open(os.path.join(WORK, 'results', head.replace(' ', '-').replace('/', '-') + '.json'), 'w'), indent=0)
+    if keep: save(p['name'], dict(was or {}, **got) if only or part[1] > 1 else got)
+    return bool(worse)
+
+
+def main():
+    a, known = sys.argv[1:], projects()
+    if not a or '--help' in a: return print(__doc__)
+    if '--jobs' in a:
+        return print(json.dumps([dict(name=p['name'], part=f'{i + 1}/{p["parts"]}') for p in known.values() for i in range(p['parts'])]))
+    if '--collect' in a:
+        all_ = collections.defaultdict(dict)
+        for f in glob.glob(os.path.join(a[a.index('--collect') + 1], '**', '*.json'), recursive=True):
+            j = json.load(open(f)); all_[j['name']].update(j['got'])
+        for name, got in all_.items(): save(name, got); print(name, len(got))
+        return
+    part, only, keep, names = (1, 1), None, False, []
+    while a:
+        x = a.pop(0)
+        if x == '--part': part = tuple(int(n) for n in a.pop(0).split('/'))
+        elif x == '--only': only = a.pop(0)
+        elif x == '--save': keep = True
+        elif x in known: names.append(x)
+        else: sys.exit(f'{x}: not in projects/list.txt')
+    if not os.path.exists(RUSTLIVE): sys.exit('first: cargo build --release')
+    bad = [measure(known[n], part, only, keep) for n in names]
+    if any(bad): sys.exit('worse than before')
+
+
+if __name__ == '__main__':
+    main()

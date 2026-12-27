@@ -209,6 +209,10 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
   compiled code. If it had already changed something, that one call panics, and the next
   one gets the compiled version. A wrong result without a word is possible too. How often
   all of this happens is measured above.
+- On macOS and Windows, nothing can be compiled for the running app. An edit that
+  rustlive is not sure about is tried there, so one call may fail before the new build.
+- A long text is copied whenever an interpreted function reads it, so a parser gets slow
+  if one of its small functions is interpreted (issue #10).
 - A generic function that gets stuck runs as it was before the edit, until the app is
   built again.
 - Loading code into the running app works on x86-64 Linux only, and with

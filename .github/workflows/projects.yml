@@ -1,0 +1,54 @@
+# Real projects, function by function: see projects/run.py.
+name: projects
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: projects-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV
+      - name: Build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustlive
+          path: target/release/rustlive
+          retention-days: 1
+      - id: jobs
+        run: echo "jobs=$(python3 projects/run.py --jobs)" >> "$GITHUB_OUTPUT"
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.jobs) }}
+    name: ${{ matrix.name }} ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # At the same place as when rustlive was built: it takes its runtime part from its sources.
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustlive
+          path: target/release
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && chmod +x target/release/rustlive
+      - name: Measure
+        run: python3 projects/run.py --part ${{ matrix.part }} ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.name }}-${{ strategy.job-index }}
+          path: target/projects/results
