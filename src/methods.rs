@@ -169,6 +169,7 @@ impl In {
             },
             V::Range(rg) if m == M::contains => { let x = self.d(a.remove(0)); let lo = matches!(rg.0, V::Unit) || self.cmp(&rg.0, &x)?.is_le(); let hi = matches!(rg.1, V::Unit) || { let o = self.cmp(&x, &rg.1)?; o.is_lt() || rg.2 && o.is_eq() }; Some(V::Bool(lo && hi)) }
             V::Range(rg) if matches!(&**name, "start" | "end") => Some(if &**name == "start" { rg.0.clone() } else { rg.1.clone() }),
+            V::Range(rg) if m == M::is_empty => Some(V::Bool({ let o = self.cmp(&rg.0, &rg.1)?; !(o.is_lt() || rg.2 && o.is_eq()) })),
             V::Range(rg) if m == M::len => { let (V::Int(a, _), V::Int(b, _)) = (&rg.0, &rg.1) else { return un("len") }; Some(us((b - a + rg.2 as i64).max(0) as usize)) }
             _ => None,
         };
@@ -178,6 +179,8 @@ impl In {
         if !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }
         // Compiled code got it as `impl AsRef<OsStr>`, and we still have the text.
         if let (V::Str(_) | V::S(_), true) = (&r0, m == M::Other && host.knows(name)) { let s = str_of(&r0).unwrap(); for v in [crate::rt::Of::own(std::ffi::OsString::from(&*s)), crate::rt::Of::own(std::path::PathBuf::from(&*s))] { if let Some(r) = host.method(self, &v, name, &mut a, h) { return r; } } }
+        // `impl<T: Text> AsText for T`
+        if let Some(f) = self.p.for_all(name) { let mut a = a; a.insert(0, me); return self.call(f, a); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.

@@ -987,6 +987,11 @@ impl Prog {
             t == arg || matches!((t.as_str(), arg), ("str", "String") | ("String", "str")) || self.resolve_ty(&f.module, &t).map_or(false, |i| self.types[i as usize].key == arg)
         })
     }
+    /// The method of an `impl` for every `T` there is, if only one has it.
+    pub fn for_all(&self, name: &str) -> Option<u32> {
+        let mut l = self.fns.iter().enumerate().filter(|(_, f)| f.key.rsplit("::").next() == Some(name) && f.imp.as_ref().map_or(false, |i| matches!(&i.0, Type::Path(t) if t.path.get_ident().map_or(false, |t| i.2.type_params().any(|p| p.ident == *t)))));
+        match (l.next(), l.next()) { (Some((i, _)), None) => Some(i as u32), _ => None }
+    }
     pub fn method(&self, ty: &str, name: &str) -> Option<u32> {
         if let Some(i) = self.kin_names.get(ty) {
             let own = self.kin_impls.get(i).and_then(|l| l.iter().find_map(|k| self.method(k, name)));

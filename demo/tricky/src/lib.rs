@@ -4,6 +4,7 @@ pub mod generic;
 pub mod points;
 pub mod results;
 mod asked;
+mod hooks;
 mod into;
 mod kept;
 mod left_out;

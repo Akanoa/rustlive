@@ -112,7 +112,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -153,7 +153,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f);
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
@@ -184,7 +184,7 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     Code { small, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: Default::default(), muts: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -417,7 +417,9 @@ impl<'p> Lw<'p> {
                 // Alternatives of an or-pattern share the slot of the first one.
                 if let Some(l) = self.scopes.last().unwrap().iter().find(|l| l.name == n && self.in_or > 0) { return P::Bind(l.slot, l.byref.clone(), sub); }
                 let s = self.slot();
-                P::Bind(s, self.bind(&n, s, false), sub)
+                let r = self.bind(&n, s, false);
+                let at = i.ident.span().start(); if self.muts.contains(&(at.line, at.column + 1)) { r.set(true); }
+                P::Bind(s, r, sub)
             }
             Pat::Lit(l) => match self.lit(&l.lit, None) { N::Const(v) => P::Lit(v), _ => P::Bad },
             Pat::Reference(r) => self.pat(&r.pat),
@@ -869,6 +871,8 @@ impl<'p> Lw<'p> {
         let name = m.method.to_string();
         let place = { let s = m.method.span().start(); (s.line, s.column + 1) };
         if let Some(u) = self.only(&m.method, (place, (0, 0))) { if !(has_method("iter_method", &name) && self.made_here(&m.receiver)) { return u; } }
+        // Two iterators, not two values.
+        if let (Some(s), [o]) = (self.known.get(&(place, (0, 0))), &m.args.iter().collect::<Vec<_>>()[..]) { if s.path.contains(" as std::iter::Iterator>::") { if let Some(b) = ["iter_eq", "iter_ne", "iter_lt", "iter_le", "iter_gt", "iter_ge", "iter_cmp", "iter_partial_cmp"].into_iter().find(|b| b[5..] == name) { let a = vec![self.raw(&m.receiver), self.raw(o)]; return N::Builtin(b, a, None); } } }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
         let tf: Option<Type> = m.turbofish.as_ref().and_then(|t| t.args.iter().find_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }));
         let k = crate::eval::M::of(&name);

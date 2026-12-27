@@ -507,7 +507,7 @@ fn shape_vt(t: &Type) -> String {
             (format!("|x| tuple(vec![{}])", l(&|i, t| see(t, &format!("(&x.{i})"), "false") + ", ")), format!("|x, v| {{ let f = rt::tup_from::<{n}>(v.clone())?; let mut c = false; {} Some(c) }}", l(&|i, t| format!("c |= {}; ", put_v(t, &format!("&mut x.{i}"), &format!("&f[{i}]"))))))
         }
         Type::Array(s) => (list(&s.elem), format!("|x, v| {{ let V::A(a) = v else {{ return None }}; let _ = a; rt::Of::put_row(x, v, |x| {}, {}) }}", see(&s.elem, "x", "false"), from_or_none(&s.elem))),
-        Type::Reference(r) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; (list(&s.elem), "|_, _| None".into()) }
+        Type::Reference(r) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; (list(&s.elem), "|_, _| Some(false)".into()) }
         _ => {
             let x = &a[0];
             let (sx, fx) = (see(x, "x", "false"), from_or_none(x));

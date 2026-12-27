@@ -190,7 +190,7 @@ fn read(b: &Block) -> Code {
 
 /// What we know about a function as it is now.
 #[derive(Default)]
-pub struct Known { /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type> }
+pub struct Known { /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At> }
 
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
@@ -199,7 +199,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known::default();
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } }
-        for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2).filter(is_num) { k.nums.insert(v.1, t); } } }
+        for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
         return k;
     }
@@ -207,6 +207,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     let mut c = Cx { p, f, same: false, book: &book, facts: &facts, was, now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default() };
     c.run()
 }
+fn is_mut(t: &Type) -> bool { matches!(t, Type::Reference(r) if r.mutability.is_some() && (is_num(&r.elem) || matches!(ty_name(&r.elem).as_str(), "bool" | "char"))) }
 fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || i == "f64" || i == "f32")) }
 /// The fields of types that are not ours.
 fn theirs(p: &Prog, f: &FnE, book: &Book, facts: &Facts, now: Code, k: &mut Known) {
@@ -249,6 +250,10 @@ impl Facts {
         let has = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.iter().any(|g| g == w));
         self.calls.values().flatten().filter(|s| s.kind == 'w' && !s.path.starts_with('<') && has(&s.ret) && !s.params.iter().any(|p| has(p)) && !["std::vec::", "std::collections::HashMap", "std::collections::HashSet", "std::collections::BTree", "std::collections::VecDeque", "std::option::", "std::boxed::"].iter().any(|c| s.path.starts_with(c))).map(|s| s.path.as_str()).collect()
     }
+    /// Methods of ours that compiled code has for some type with parameters: what we made of that type may not be one of those.
+    pub fn on_made(&self, p: &Prog) -> Vec<(u32, String)> {
+        self.calls.values().flatten().filter(|s| s.kind == 'w' && s.path.starts_with('<')).filter_map(|s| { let t = behind(&parse(s.params.first()?)?).clone(); if generic(&t, 0).is_none() { return None; } Some((p.said(&t)?, last(&s.path).to_string())) }).collect()
+    }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.
     pub fn on_own(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.
@@ -290,7 +295,7 @@ impl Cx<'_> {
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
         for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end })); } }
         self.fields(&mut k);
-        for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i).filter(is_num) { k.nums.insert(d.at, t); } }
+        for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } } }
         k
     }
     fn fields(&self, k: &mut Known) {

@@ -448,7 +448,9 @@ fn held(g: u64) -> Option<String> {
     }
     last.1.clone()
 }
-struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: Rc<Prog>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+// A tree as deep as the code, which may be too deep for what the thread has left.
+impl Drop for Live { fn drop(&mut self) { let p = unsafe { std::mem::ManuallyDrop::take(&mut self.prog) }; roomy(move || drop(p)); } }
 thread_local! {
     static LIVE: RefCell<Vec<Option<Live>>> = const { RefCell::new(vec![]) };
     static REG: RefCell<Vec<Option<(usize, Rc<Reg>)>>> = const { RefCell::new(vec![]) };
@@ -633,7 +635,7 @@ fn start() -> Live {
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
-    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: Rc::new(p), seen: HashMap::new(), text, broken: BTreeMap::new() }
+    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -723,7 +725,7 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
 fn crates() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(app().setup.base), PathBuf::from) }
 fn base() -> PathBuf { crates().join(app().setup.at).join("src") }
 /// The program as of now.
-pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = mine(&mut l).get_or_insert_with(start); sync(l); l.prog.clone() } Err(_) => panic!("rustlive is still loading") }) }
+pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = mine(&mut l); if l.as_ref().map_or(false, |l| l.gen == GEN.load(Relaxed)) || room() { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) } else { /* It is read here, and that takes more than a thread may have. */ roomy(|| { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) }).expect("stack overflow") } } Err(_) => panic!("rustlive is still loading") }) }
 /// Asked by every compiled function on entry. Costs one atomic load until something is edited.
 #[inline]
 pub fn live(me: &'static Me, key: &'static str) -> bool { GEN.load(Relaxed) != 0 && is_live(me, key) }
@@ -788,7 +790,7 @@ pub fn roomy<R>(f: impl FnOnce() -> R) -> Option<R> {
     if TAKEN.with(|t| t.get()) >= 24 { return None; }
     struct Back(Option<DefaultStack>, (usize, usize));
     impl Drop for Back { fn drop(&mut self) { WITHIN.with(|w| w.set(self.1)); TAKEN.with(|t| t.set(t.get() - 1)); let s = self.0.take().unwrap(); let _ = FREE.try_with(|f| { let mut f = f.borrow_mut(); if f.len() < 2 { f.push(s); } }); } }
-    let s = FREE.with(|f| f.borrow_mut().pop()).or_else(|| DefaultStack::new(STACK).ok())?;
+    let s = FREE.try_with(|f| f.borrow_mut().pop()).ok().flatten().or_else(|| DefaultStack::new(STACK).ok())?;
     let at = (s.limit().get(), s.base().get());
     TAKEN.with(|t| t.set(t.get() + 1));
     let mut b = Back(Some(s), WITHIN.with(|w| w.replace(at)));
@@ -1126,6 +1128,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     todo.extend(first.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
     while let (Some(body), None) = (todo.pop(), &bad) {
     let mut more = vec![];
+    let mut makes: Vec<u32> = vec![];
     walk(&body, &mut |n| {
         if bad.is_some() { return; }
         match n {
@@ -1146,6 +1149,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             // No type of ours has one of that name.
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
+            N::Struct(t, ..) | N::Data(t, ..) if !makes.contains(t) && { makes.push(*t); false } => {}
             N::Struct(t, ..) | N::Data(t, ..) if closed(t) => bad = Some(format!("makes a `{}`, which cannot be looked into", p.types[*t as usize].key)),
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && own_has(name) => {}
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
@@ -1155,6 +1159,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             _ => {}
         }
     });
+    if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
     todo.extend(more.into_iter().map(|g| crate::lower::lower_global(p, &p.globals[g as usize]).0));
     }
     bad.map_or(Ok(()), Err)

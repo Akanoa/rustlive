@@ -189,7 +189,7 @@ impl<'a, X> Shape for &'a mut [X] {
     const TABLE: &'static Vt = <Self as Look>::LOOK;
 }
 impl<'a, X> Look for &'a mut [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) } }
-impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(_: &mut Self, _: &V) -> Option<bool> { None } }
+impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } /** Nobody writes there. */ fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.
 macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*> Shape for $t { fn from_v(v: V) -> Option<$t> { Of::or_whole(v, |v| { let $v = plain_it(v); $from }) } } } }

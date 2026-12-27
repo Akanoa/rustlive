@@ -972,6 +972,12 @@ impl In {
             "take" => { let now = self.d(a[0].clone()); let e = match &now { V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.write(&a[0], e)?; old }
             "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.write(&a[0], v)?; old }
             "swap" => { let x = self.detach(&a[0]); let y = self.detach(&a[1]); self.write(&a[0], y)?; self.write(&a[1], x)?; V::Unit }
+            "iter_eq" | "iter_ne" | "iter_lt" | "iter_le" | "iter_gt" | "iter_ge" | "iter_cmp" | "iter_partial_cmp" => {
+                let (y, x) = (a.pop().unwrap(), a.pop().unwrap()); let (mut x, mut y) = (self.to_it(x, false)?, self.to_it(y, false)?);
+                if matches!(b, "iter_eq" | "iter_ne") { let same = loop { match (self.next(&mut x)?, self.next(&mut y)?) { (None, None) => break true, (Some(a), Some(b)) => { let (a, b) = (self.strip(a), self.strip(b)); if !self.eq(&a, &b)? { break false; } } _ => break false } }; return Ok(V::Bool(same == (b == "iter_eq"))); }
+                let o = loop { match self.next(&mut x)? { None => break if self.next(&mut y)?.is_none() { Ordering::Equal } else { Ordering::Less }, Some(a) => match self.next(&mut y)? { None => break Ordering::Greater, Some(b) => { let (a, b) = (self.strip(a), self.strip(b)); let o = self.cmp(&a, &b)?; if o.is_ne() { break o; } } } } };
+                match b { "iter_cmp" => ord(o), "iter_partial_cmp" => some(ord(o)), "iter_lt" => V::Bool(o.is_lt()), "iter_le" => V::Bool(o.is_le()), "iter_gt" => V::Bool(o.is_gt()), _ => V::Bool(o.is_ge()) }
+            }
             "max" | "min" => { let (x, y) = (self.strip(a[0].clone()), self.strip(a[1].clone())); let o = self.cmp(&x, &y)?; if (b == "max") == o.is_gt() { x } else { y } }
             "now" => V::F(crate::t0().elapsed().as_secs_f64()),
             "exit" => { let c = if let V::Int(c, _) = a[0] { c as i32 } else { 0 }; return Err(Box::new(Ctl::Exit(c))); }
