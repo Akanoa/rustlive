@@ -37,7 +37,7 @@ impl Book {
     pub fn read(f: &std::path::Path) -> Option<Book> { Some(Self::of(std::fs::read_to_string(f).ok()?)) }
     pub fn of(text: String) -> Book {
         let mut at = HashMap::new(); let (mut i, mut open): (usize, Option<(String, usize)>) = (0, None);
-        for l in text.split_inclusive('\n') { if let Some(k) = l.strip_prefix('#') { if let Some((k, s)) = open.take() { at.insert(k, (s, i)); } open = Some((k.trim_end().into(), i + l.len())); } i += l.len(); }
+        for l in text.split_inclusive('\n') { if let Some((a, b)) = l.strip_prefix("=\t").and_then(|l| l.trim_end().split_once('\t')) { ALSO.write().unwrap_or_else(|e| e.into_inner()).insert((a.into(), b.into())); } if let Some(k) = l.strip_prefix('#') { if let Some((k, s)) = open.take() { at.insert(k, (s, i)); } open = Some((k.trim_end().into(), i + l.len())); } i += l.len(); }
         if let Some((k, s)) = open { at.insert(k, (s, i)); }
         Book { text, at, uses: OnceCell::new(), facts: Default::default() }
     }
@@ -85,6 +85,9 @@ pub fn flat(s: &str) -> String {
 }
 /// A type that comes out, together with what goes in: which wrapper rustc meant.
 pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let mut t: TypeBareFn = parse_quote!(extern #l fn() -> _); /* Not every type can stand there as it is written: `dyn A + B`. */ if let (Some(o), ReturnType::Type(_, t)) = (out, &mut t.output) { **t = o; } Type::BareFn(t) }
+/// `pub use Colour as Color`: rustc says the one, and the wrapper has the other.
+static ALSO: std::sync::RwLock<std::collections::BTreeSet<(String, String)>> = std::sync::RwLock::new(std::collections::BTreeSet::new());
+fn also(a: &Ident, b: &Ident) -> bool { let l = ALSO.read().unwrap_or_else(|e| e.into_inner()); !l.is_empty() && { let k = (a.to_string(), b.to_string()); l.contains(&k) || l.contains(&(k.1, k.0)) } }
 /// Can a wrapper that takes these be the one that rustc means? It says so by the types, unless
 /// one of them has a name that only the function around it knows, or none at all.
 pub fn could(want: &str, have: &str) -> bool {
@@ -105,7 +108,7 @@ pub fn could(want: &str, have: &str) -> bool {
             (Type::Path(a), Type::Path(b)) => {
                 let (a, b) = (a.path.segments.last().unwrap(), b.path.segments.last().unwrap());
                 let args = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
-                a.ident == b.ident && args(a).iter().zip(&args(b)).all(|(a, b)| same(a, b))
+                (a.ident == b.ident || also(&a.ident, &b.ident)) && args(a).iter().zip(&args(b)).all(|(a, b)| same(a, b))
             }
             (Type::Ptr(_), Type::Ptr(_)) => true,
             _ => false,

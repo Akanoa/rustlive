@@ -116,7 +116,7 @@ impl In {
         if self.live && !direct && f.scope != f.module && f.native.get().is_some() && self.p.globals.iter().any(|g| g.fixed && g.module == f.scope) {
             let n = f.native.get().unwrap();
             let mut back = vec![];
-            let a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect();
+            let mut a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect(); written_back(&mut a);
             let key = f.key.clone();
             self.host.note(&key); if aliased() { settle_aliases(&a); }
             crate::again::did(); let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
@@ -133,7 +133,7 @@ impl In {
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             let had = self.stack.split_off(nb); let mut back = vec![];
-            let a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect();
+            let mut a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect(); written_back(&mut a);
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
             let loud = crate::again::calls_ours(&self.p, id, &a);
             let r = crate::rt::at_home(|| n(a.clone())); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }

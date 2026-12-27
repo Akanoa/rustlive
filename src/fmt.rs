@@ -23,8 +23,8 @@ impl fmt::Debug for Dbg<'_> {
                 if var.tuple { let mut b = f.debug_tuple(&var.name); for v in fs.iter() { b.field(&Dbg(v, p)); } b.finish() } else { let mut b = f.debug_struct(&var.name); for (n, v) in var.fields.iter().zip(fs.iter()) { b.field(n, &Dbg(v, p)); } b.finish() }
             }
             V::Range(r) => { if !matches!(r.0, V::Unit) { Dbg(&r.0, p).fmt(f)?; } f.write_str(if r.2 { "..=" } else { ".." })?; if !matches!(r.1, V::Unit) { Dbg(&r.1, p).fmt(f)?; } Ok(()) }
-            V::Ext(x) => match x.shown(true) { Some(s) => fmt::Display::fmt(&s, f), None => write!(f, "<{}>", x.vt.rust()) },
-            _ => f.write_str("<value>"),
+            V::Ext(x) => match x.shown(true) { Some(s) => fmt::Display::fmt(&s, f), None => { crate::value::unseen(); write!(f, "<{}>", x.vt.rust()) } },
+            _ => { crate::value::unseen(); f.write_str("<value>") }
         }
     }
 }

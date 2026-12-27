@@ -20,7 +20,8 @@ pub trait Of: Sized {
     fn copied(v: V) -> Option<Self> {
         if let Some(g) = copy_as(&v, Self::PLAIN.is_some(), id_of::<Self>()) { return unsafe { g.get() }; }
         if let Some(p) = Self::PLAIN { return (p.from)(look(v)); }
-        (Self::MINE?.copy)(v)
+        let Some(m) = Self::MINE else { return miss::<Self, Self>(&v) };
+        let r = (m.copy)(v.clone()); if r.is_none() { note_miss(&v, std::any::type_name::<Self>()); } r
     }
     fn arg(v: V, mutable: bool) -> Option<Arg<Self>> {
         if let Some(p) = Self::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
@@ -95,7 +96,7 @@ pub trait Of: Sized {
     /// For `&Vec<T>`, `&mut Option<T>` and the like.
     fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Self) -> V) -> Option<Arg<Self>> {
         if let Some(p) = <Self as Of>::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
-        match from(v.clone()) { Some(x) => Some(Arg::Own(Some(x), v, Back::By(to))), None => None }
+        match from(v.clone()) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(Arg::Own(Some(x), v, back)) } None => None }
     }
     /// For `&[T]`.
     fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Vec<Self>) -> V) -> Option<List<Self>> {
@@ -103,19 +104,29 @@ pub trait Of: Sized {
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { return Some(List::Vec(Arg::Ptr(p, v, mutable))); }
         if let Some(p) = <&'static mut [Self] as Of>::ptr_to(&v) { return Some(List::Part(unsafe { &mut **p as *mut [Self] }, Touch(if mutable { Some(v) } else { None }))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
-        match Of::vec_from(v.clone(), from) { Some(x) => Some(List::Vec(Arg::Own(Some(x), v, if mutable { Back::By(to) } else { Back::No }))), None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
+        // What was moved into it for the call comes back afterwards, also from behind a `&`.
+        match Of::vec_from(v.clone(), from) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
     }
     /// An argument the result may borrow from: `tied` keeps it alive.
     fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
         if let Arg::Ptr(p, v, m) = &mut a { *m = false; return Some((*p, Touch(if mutable { Some(v.clone()) } else { None }))); }
         // Built for this call, so nobody would keep it, or see what changes in it.
-        if mutable { None } else { Some((&mut **Box::leak(Box::new(a)) as *mut Self, Touch(None))) }
+        if mutable { None } else { Some((Of::left(a), Touch(None))) }
     }
     fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
         match a { List::Part(p, t) => Some((p, t)), List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
     /// `&T` out of an argument, for good.
-    fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } &mut **Box::leak(Box::new(a)) }
+    fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
+    /// It stays there for good, and what was moved into it is seen in there from now on.
+    #[allow(unused_variables)]
+    fn left(a: Arg<Self>) -> *mut Self {
+        let v = if let Arg::Own(_, v, _) = &a { Some(v.clone()) } else { None };
+        let p = &mut **Box::leak(Box::new(a)) as *mut Self;
+        #[cfg(feature = "live")]
+        if let Some(v) = v.filter(|v| !intact(v)) { let n = crate::any::Shape::see(unsafe { &*p }, false); let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
+        p
+    }
     /// `&mut T`: what is written there has to be seen by whoever has it, so a copy would not do.
     fn stay_there(a: Arg<Self>) -> Option<&'static mut Self> where Self: 'static { if let Arg::Ptr(..) = &a { Some(Of::stay(a)) } else { None } }
     unsafe fn unbox(p: *mut ()) { drop(Box::from_raw(p as *mut Self)) }

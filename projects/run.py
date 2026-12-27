@@ -236,7 +236,12 @@ def main():
         all_ = collections.defaultdict(dict)
         for f in glob.glob(os.path.join(a[a.index('--collect') + 1], '**', '*.json'), recursive=True):
             j = json.load(open(f)); all_[j['name']].update(j['got'])
-        for name, got in all_.items(): save(name, got); print(name, len(got))
+        kinds, total = ('right', 'again', 'refused', 'slow', 'fails'), collections.Counter()
+        print('| project | reached | ' + ' | '.join(kinds) + ' |\n|---|' + '---|' * 6)
+        for name in [n for n in known if n in all_]:
+            count = collections.Counter(all_[name].values()); total += count; save(name, all_[name])
+            print(f'| {name} | {sum(count.values())} | ' + ' | '.join(str(count[k]) for k in kinds) + ' |')
+        print(f'| **all** | {sum(total.values())} | ' + ' | '.join(str(total[k]) for k in kinds) + ' |')
         return
     part, only, keep, names = (1, 1), None, False, []
     while a:

@@ -64,6 +64,14 @@ mod inside { use log::{info, warn}; pub fn work(n: u32) -> u32 { if n > 2 { warn
 // ---- what others print, in the way they were asked to ----
 fn printed(d: std::time::Duration, p: &Path, q: &Quiet, a: std::net::Ipv4Addr) -> String { format!("[{:>8?}] [{:<6.1?}] [{:>5}] [{:*^9}] [{:?}] [{:#?}] [{:>12}] [{:<4}]", d, d, p.display(), a, p, Some(d), q, 7) }
 
+/// `Colour` and `Color` are the same there, and rustc says the one that is not written here.
+fn painted(s: &str, loud: bool) -> String { use ansi_term::{Color::*, Style}; let mut t = Style::new().fg(Cyan).on(Fixed(7)); if loud { t = t.fg(Red).bold(); } t.paint(s).to_string() }
+fn color(n: u8) -> ansi_term::Color { if n == 0 { ansi_term::Color::Red } else { ansi_term::Colour::Fixed(n) } }
+
+/// Types and traits of other crates in a box, in a map of yet another one.
+type Things = dashmap::DashMap<u8, Box<dyn std::fmt::Debug>>;
+fn things(n: u8) -> Things { let mut m = Things::new(); m.insert(n, Box::new(ansi_term::Style::new().bold())); m.insert(2, Box::new(ansi_term::Color::Red) as Box<dyn std::fmt::Debug>); m.extend((7..9).map(|i| (i, if i == 7 { Box::new(log::Level::Warn) as Box<dyn std::fmt::Debug> } else { Box::new(i) }))); m }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,4 +84,6 @@ mod tests {
     #[test] fn errors() { assert_eq!(["7", "", "x", "301", "300"].iter().map(|s| shown(s)).collect::<Vec<_>>(), ["7", "quiet 3", "not a number: x: invalid digit found in string", "too much", /* Rust 1.101 says it in other words. */ &format!("300 is over 255: {}", u8::try_from(300).unwrap_err())]); }
     #[test] fn ways_to_print() { assert_eq!(printed(std::time::Duration::from_millis(1500), Path::new("a/b"), &Quiet { code: 1 }, [1, 2, 3, 4].into()), "[    1.5s] [1.5s  ] [  a/b] [*1.2.3.4*] [\"a/b\"] [Some(\n    1.5s,\n)] [code 1] [7   ]"); }
     #[test] fn logged() { log::set_logger(&Keep).unwrap(); log::set_max_level(log::LevelFilter::Info); assert_eq!(inside::work(3), 4); assert_eq!(*LINES.lock().unwrap(), ["WARN others::inside: 3 is a lot", "INFO mine: n = 3"]); }
+    #[test] fn colors() { assert_eq!((painted("a", false), painted("b", true)), ("\u{1b}[48;5;7;36ma\u{1b}[0m".into(), "\u{1b}[1;48;5;7;31mb\u{1b}[0m".into())); assert_eq!((color(0), color(9)), (ansi_term::Color::Red, ansi_term::Color::Fixed(9))); }
+    #[test] fn boxed() { let m = things(1); let said = |i: u8| format!("{:?}", m.get(&i).unwrap().value()); assert_eq!((said(1), said(2), said(7), said(8), m.len()), ("Style { bold }".into(), "Red".into(), "Warn".into(), "8".into(), 4)); }
 }

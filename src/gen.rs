@@ -343,6 +343,8 @@ fn iter_item<'a>(l: impl IntoIterator<Item = &'a syn::TypeParamBound>) -> Option
     l.into_iter().find_map(|b| { let syn::TypeParamBound::Trait(t) = b else { return None }; let s = t.path.segments.last()?; if !matches!(s.ident.to_string().as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator") { return None; } let syn::PathArguments::AngleBracketed(a) = &s.arguments else { return None }; a.args.iter().find_map(|a| if let syn::GenericArgument::AssocType(a) = a { (a.ident == "Item").then(|| a.ty.clone()) } else { None }) })
 }
 /// `Box Error Send Sync` for `Box<dyn std::error::Error + Send + Sync>`.
+/// Is there more in it than numbers, texts and what `std` puts around them?
+fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && crate::value::T::parse(i).is_none()) }
 fn box_key(t: &Type) -> String {
     let mut s = ty_name(t);
     if let Some(Type::TraitObject(o)) = args(t).first() { for b in &o.bounds { if let syn::TypeParamBound::Trait(t) = b { s.push(' '); s += &t.path.segments.last().unwrap().ident.to_string(); } } }
@@ -641,10 +643,11 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if let (Type::Reference(x), false) = (e, mu) { if x.mutability.is_none() && matches!(ty_name(e).as_str(), "Path" | "OsStr") { let (s, x) = arg(e, i, v, long)?; return Some((s, if long == For::Call { format!("&{x}") } else { format!("&*Box::leak(Box::new({x}))") })); } }
     let m = if mu { "mut " } else { "" };
     if txt(e) == "str" { return Some(if long != For::Call { (format!("let a{i} = rt::leak(&{v})?;"), format!("a{i}")) } else { (format!("let a{i} = rt::str_arg(&{v})?;"), format!("&*a{i}")) }); }
-    let back = |t: &Type| if mu { format!("|x| {}", to_v(t, "x")) } else { "|x| { let _ = x; V::Unit }".into() };
+    // Also from behind a `&`, if something in there is not copied but moved into the argument.
+    let back = |t: &Type| if mu || moves(t) { format!("|x| {}", to_v(t, "x")) } else { "|x| { let _ = x; V::Unit }".into() };
     if open(t) && matches!(e, Type::Slice(_)) { return if mu { None } else { Some((format!("let a{i} = <{} as ::rustlive::any::Shape>::from_v({v})?;", txt(t)), format!("a{i}"))) }; }
     if let Type::Slice(s) = e {
-        let get = format!("let mut a{i} = rt::Of::list_arg({v}, {mu}, |v| {}, {})?;", by_ref(from_v(&s.elem, "v")?), if mu { format!("|x| {}", list_v("x", &to_v(&s.elem, "x"))) } else { "|x| { let _ = x; V::Unit }".into() });
+        let get = format!("let mut a{i} = rt::Of::list_arg({v}, {mu}, |v| {}, {})?;", by_ref(from_v(&s.elem, "v")?), if mu || moves(&s.elem) { format!("|x| {}", list_v("x", &to_v(&s.elem, "x"))) } else { "|x| { let _ = x; V::Unit }".into() });
         return Some(if long == For::Call { (get, format!("&{m}a{i}[..]")) } else { (format!("{get} let (a{i}, t{i}) = rt::Of::hold_list(a{i}, {mu})?;"), format!("unsafe {{ &{m}*a{i} }}")) });
     }
     if open(t) && !dynamic(e) || hashed(e) {
@@ -1361,7 +1364,7 @@ impl Gen {
             let made = names.iter().zip(&tys).map(|(n, t)| Some(format!("{n}: {}?, ", from_v(t, "f.next()?")?))).collect::<Option<String>>();
             let _ = write!(from, "{cfg}{i} => {}, ", made.map_or("None".into(), |fs| format!("Some({v} {{ {fs} }})")));
         }
-        let copy = by_ref(from.clone()).replace("::rustlive::any::Shape::from_v(", "rt::Of::copied(");
+        let copy = by_ref(from.clone()).replace("::rustlive::any::Shape::from_v(", "::rustlive::any::copied(");
         let head = if any { format!("<{}>", g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(format!("{}: 'static{}", mine(&t.ident), t.bounds.iter().map(|b| format!(" + {}", fixed_text(&renamed(b.to_token_stream(), &with)))).collect::<String>())), GenericParam::Const(c) => Some(format!("const {}: {}", mine(&c.ident), txt(&c.ty))), _ => None }).collect::<Vec<_>>().join(", ")) } else { String::new() };
         let bounds = if any { g.where_clause.as_ref().map(|w| fixed_text(&renamed(w.to_token_stream(), &with))).unwrap_or_default() } else { String::new() };
         Some(Line { id: if any { format!("any {key}") } else if inst.is_some() { format!("inst {key} {whole}") } else { format!("type {key}") }, code: format!("impl{head} rt::App for {whole} {bounds} {{ const KEY: &'static str = {key:?}; fn me() -> &'static rt::Me {{ &crate::__live::ME }} fn view(&self) -> V {{ let me = <Self as rt::App>::me(); match self {{ {view} }} }} fn store(&mut self, v: &V) -> Option<bool> {{ let mut c = false; let Some((k, f)) = rt::fields(<Self as rt::App>::me(), {key:?}, v) else {{ return rt::Of::renew(self, v, <Self as rt::App>::build); }}; match (&mut *self, k) {{ {store} _ => return rt::Of::renew(self, v, <Self as rt::App>::build) }} Some(c) }} fn build(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {from} _ => None }} }} fn copy(v: V) -> Option<Self> {{ let (k, mut f) = rt::parts(<Self as rt::App>::me(), {key:?}, v)?; match k {{ {copy} _ => None }} }} }}"), alt: None })
@@ -2123,7 +2126,10 @@ impl Gen {
         for v in &self.vars { put(&v.file, (v.line, v.col), format!("v\t{}\t{}\t{}\t{}", v.line, v.col, v.name, one(&v.ty))); }
         let mut s = String::new();
         for (k, l) in out { let _ = writeln!(s, "#{k}"); for x in l { s += &x; s.push('\n'); } }
-        s
+        // `pub use Colour as Color`: rustc has the one here, and the wrappers the other.
+        let two: BTreeSet<(&str, &str)> = self.alias.iter().map(|((_, a), b)| (last_seg(a), last_seg(b))).filter(|(a, b)| a != b && *a != "*" && s.contains(&format!("::{a}"))).collect();
+        let two: String = two.iter().map(|(a, b)| format!("=\t{a}\t{b}\n")).collect();
+        two + &s
     }
     fn write(&mut self, ws: &Ws, u: &Unit, app: &Path, bad: &HashSet<String>) -> Res<Summary> {
         let app = &u.code_in(app);

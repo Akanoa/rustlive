@@ -211,7 +211,7 @@ thread_local!(static MISS: RefCell<String> = const { RefCell::new(String::new())
 /// Remembers the innermost value that could not be converted, for the message.
 pub(crate) fn miss<X, Y>(v: &V) -> Option<Y> { note_miss(v, std::any::type_name::<X>()); None }
 pub fn note_miss(v: &V, x: &str) {
-    MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = format!("{:?}", crate::eval::Dbg(v, &current())); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({x} from {s})"); } });
+    MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = glance(|| format!("{:?}", crate::eval::Dbg(v, &current()))); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({x} from {s})"); } });
 }
 /// If nobody has said more.
 fn note_was(s: &str) { MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { *m = format!(": {s}"); } }) }
@@ -222,7 +222,7 @@ pub fn is_there(v: &V, p: *const ()) -> bool { matches!(v, V::Ext(x) if x.addr()
 pub(crate) fn gone(v: &V) -> bool { matches!(v, V::Ext(x) if x.addr().is_null()) }
 pub fn is<X>(v: &V) -> bool { <X as Of>::is_whole(v) }
 /// Compiled code has taken nothing out of it.
-pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.borrow().iter().all(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().values().all(intact), _ => true } }
+pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.borrow().iter().all(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)), _ => true } }
 pub(crate) fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }
 pub(crate) enum Before { Done(Option<bool>), Vacant, Look }
 pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
@@ -245,6 +245,15 @@ pub use crate::eval::{pen, tell, told};
 /// `&dyn Debug`: whatever it is, the interpreter can print it.
 pub fn printed(v: V) -> &'static Dyn { Box::leak(Box::new(Dyn(v, cur()))) }
 pub fn prints(v: &V, debug: bool) -> bool { match v { V::Clo(_) | V::FnP(_) | V::Ctor(..) => false, V::Ext(x) => x.opens() || x.shown(debug).is_some(), _ => true } }
+/// `Box Shape Send` for a `Box<dyn Shape + Send>`, as the generator calls the ways to make one.
+pub fn boxed_dyn(t: &str) -> Option<String> {
+    let (k, r) = [("Box", "alloc::boxed::Box<dyn "), ("Rc", "alloc::rc::Rc<dyn "), ("Arc", "alloc::sync::Arc<dyn ")].iter().find_map(|(k, p)| Some((*k, t.strip_prefix(p)?.strip_suffix('>')?)))?;
+    let (mut s, mut deep, mut at) = (k.to_string(), 0, 0); let r = r.trim_end_matches(", alloc::alloc::Global");
+    let mut one = |b: &str| { let b = b.trim(); let b = b.strip_prefix("for<").and_then(|b| b.split_once("> ")).map_or(b, |b| b.1); let b = b.split(['<', '(']).next().unwrap(); if !b.starts_with('\'') { s.push(' '); s += b.rsplit("::").next().unwrap(); } };
+    for (i, c) in r.char_indices() { match c { '<' | '(' => deep += 1, '>' if !r[..i].ends_with('-') => deep -= 1, ')' => deep -= 1, '+' if deep == 0 => { one(&r[at..i]); at = i + 1; } _ => {} } }
+    one(&r[at..]); Some(s)
+}
+pub fn boxes(name: &str) -> bool { let has = |g: &Reg| g.boxes.iter().any(|b| b.0 == name); local().map_or(false, |l| has(&l)) || has(&reg()) }
 pub fn dyn_ok(name: &str, v: &V) -> bool {
     // Rustc saw one of these become that.
     let seen = || reg().dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some());
@@ -333,7 +342,7 @@ macro_rules! lent { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::
 #[macro_export]
 macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::any::Shape>::from_v($v) } }
 #[macro_export]
-macro_rules! copied { ($t:ty; $v:expr) => { <$t as $crate::rt::Of>::copied($v) } }
+macro_rules! copied { ($t:ty; $v:expr) => { $crate::any::copied::<$t>($v) } }
 #[macro_export]
 macro_rules! arg { ($t:ty; $v:expr) => { $crate::arg!($t; $v, false) }; ($t:ty; $v:expr, $m:expr) => { <$t as $crate::rt::Of>::arg($v, $m) } }
 #[macro_export]
@@ -1052,7 +1061,7 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
-        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; let loud = crate::again::calls_ours(&current(), id, a); written_back(a); let r = at_home(|| (s.call)(a.to_vec())); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+        let find = |g: &Reg| { let l = g.gens.get(key)?; let s = l.iter().find(|s| s.n == a.len() && (s.fits)(a))?; let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = at_home(|| (s.call)(b)); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
     fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
@@ -1091,7 +1100,7 @@ impl Auto {
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
         let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
-        let r = { let _on = Active::new(i); let a = std::mem::take(a); written_back(&a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); let mut a = std::mem::take(a); written_back(&mut a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1102,7 +1111,7 @@ impl Auto {
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         let loud = crate::again::calls(name, s.args, &all);
-        let r = { let _on = Active::new(i); written_back(&all); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); written_back(&mut all); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }

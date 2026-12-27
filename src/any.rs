@@ -27,12 +27,15 @@ pub trait Shape: Sized {
 impl<X> Shape for X {
     default fn to_v(x: X) -> V { Of::own(x) }
     default fn see(x: &X, sh: bool) -> V { Of::lend(x, sh) }
-    default fn from_v(v: V) -> Option<X> { Of::take(v) }
+    default fn from_v(v: V) -> Option<X> {
+        if let Some(k) = crate::rt::boxed_dyn(std::any::type_name::<X>()) { return Of::box_from(&k, v); }
+        Of::take(v)
+    }
     default const TABLE: &'static Vt = X::VT;
     default fn fits(v: &V, by_ref: bool) -> bool {
         // Of a list or a map only the whole of it is one of a kind.
         if X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v { V::Ext(e) => e.vt.id == X::VT.id, V::A(_) | V::M(_) | V::D(_) => true, _ => false }; }
-        <X as Of>::fits(v, by_ref)
+        <X as Of>::fits(v, by_ref) || !by_ref && crate::rt::boxed_dyn(std::any::type_name::<X>()).map_or(false, |k| crate::rt::boxes(&k))
     }
     /// What the interpreter made is only good for that if nothing in it lives elsewhere: that
     /// would be taken away from there.
@@ -58,6 +61,11 @@ trait Look: Sized {
 fn there<X: Look>(x: &X, sh: bool) -> V { Ext::lend(x as *const X as *const (), X::LOOK, sh) }
 fn see<X>(x: &X) -> V { Shape::see(x, false) }
 fn from<X>(v: V) -> Option<X> { Shape::from_v(v) }
+/// One like it. The value itself stays with the interpreter.
+pub fn copied<X>(v: V) -> Option<X> {
+    if !matches!(v, V::Ext(_)) && X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v.twin() { Some(v) => Shape::from_v(v), None => { note_miss(&v, std::any::type_name::<X>()); None } }; }
+    Of::copied(v)
+}
 fn list<'a, X: 'a>(l: impl Iterator<Item = &'a X>, sh: bool) -> V { let mut o = vals(); for x in l { o.push(Shape::see(x, sh)); } arr(o) }
 fn own<X>(l: impl Iterator<Item = X>) -> V { let mut o = vals(); for x in l { o.push(Shape::to_v(x)); } arr(o) }
 

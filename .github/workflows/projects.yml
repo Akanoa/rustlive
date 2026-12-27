@@ -60,3 +60,17 @@ jobs:
         with:
           name: result-${{ matrix.name }}-${{ strategy.job-index }}
           path: target/projects/results
+  # All of them together. What is printed here is what `projects/results` should say.
+  together:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: results
+      - run: |
+          python3 projects/run.py --collect results | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in projects/results/*.txt; do echo "== $f"; cat "$f"; done
