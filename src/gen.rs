@@ -555,7 +555,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Result", [x, y]) => format!("rt::Of::res_from({v}, |v| {}, |v| {})", from_v(x, "v")?, from_v(y, "v")?),
         ("Vec", [x]) => format!("rt::Of::vec_from({v}, |v| {})", from_v(x, "v")?),
         ("PathBuf" | "OsString", []) => format!("<{} as rt::Of>::path_from({v})", fixed(t)),
-        ("IntoIter" | "Iter", [_]) | ("Chars" | "CharIndices", []) | ("Peekable" | "Rev", [_]) => format!("<{} as ::rustlive::any::Shape>::from_v({v})", fixed(t)),
+        ("IntoIter" | "Iter", [_]) | ("Chars" | "CharIndices", []) | ("Peekable" | "Rev" | "Enumerate" | "Skip" | "Take" | "Cloned" | "Copied", [_]) | ("Zip" | "Chain", [_, _]) => format!("<{} as ::rustlive::any::Shape>::from_v({v})", fixed(t)),
         ("Box", [Type::TraitObject(o)]) if iter_item(&o.bounds).is_some() => { let x = iter_item(&o.bounds)?; if matches!(&x, Type::Reference(r) if r.mutability.is_some()) { return None; }
             format!("rt::Of::or_whole({v}, |v| rt::Lazy::new(\"an iterator\", v, |v| {}).map(|i| ::std::boxed::Box::new(i) as {}))", from_v(&x, "v")?, elided(&shadow_item(t))) }
         ("Box", [o]) if dyn_name(o) == "Error" => format!("{{ let v = {v}; match rt::str_arg(&v) {{ Some(s) if !matches!(&v, V::Ext(_)) => Some(<{} as ::std::convert::From<::std::string::String>>::from(s.to_string())), _ => rt::Of::box_from({:?}, v) }} }}", fixed(t), box_key(t)),
@@ -850,7 +850,14 @@ impl Gen {
             if !g.is_empty() { scopes.entry((*x.file).clone()).or_default().push((extent(x).0, extent(x).1, g)); }
         }
         let (lib, mut wide) = (u.lib, BTreeMap::new());
-        for (file, text) in &src { let mut whole = syn::parse_file(text).map_err(|e| e.to_string())?; p.cfgs.prune(&mut whole, false); let items = whole.items; let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(&items, *file == root.join(&u.top), all, uses, &mut l); ways.push(l); } wide.insert(file.clone(), ways); }
+        let mut files = vec![];
+        for (file, text) in &src { let mut whole = syn::parse_file(text).map_err(|e| e.to_string())?; p.cfgs.prune(&mut whole, false); files.push((file, whole.items)); }
+        // Of which name there are several, and into which modules somebody looks with a `use m::*`.
+        fn names<'a>(l: &'a [Item], at: &str, out: &mut HashMap<String, HashSet<String>>) { for i in l { if let Some((n, _)) = item_name(i) { out.entry(n).or_default().insert(at.into()); } if let Item::Mod(syn::ItemMod { content: Some((_, l)), ident, .. }) = i { names(l, &format!("{at}::{ident}"), out); } } }
+        let mut all_names = HashMap::new(); for (f, l) in &files { names(l, &module(root, f), &mut all_names); }
+        let seen: HashSet<&str> = p.globs.values().flatten().filter_map(|g| g.rsplit("::").next()).collect();
+        let clashes = |at: &str, n: &str| at.rsplit("::").next().map_or(false, |m| seen.contains(m)) && (PRELUDE.contains(&n) || crate::value::T::parse(n).is_some() || all_names.get(n).map_or(false, |l| l.len() > 1));
+        for (file, items) in &files { let at = module(root, file); let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(items, &at, **file == root.join(&u.top), all, uses, &clashes, &mut l); ways.push(l); } ways.push(vec![]); wide.insert((*file).clone(), ways); }
         Ok(Gen { inner: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     /// Where a file of the crate is, which rustc calls `src/a.rs`.
@@ -919,7 +926,9 @@ impl Gen {
             // A raw pointer into what we keep would point to a copy of it. And formats like `{:x}` of
             // a type that is not a number, or `{:p}`, need the type itself.
             let shapes = c.path.starts_with("core::fmt::rt::Argument::") && match fname { "new_pointer" => true, "new_lower_hex" | "new_upper_hex" | "new_binary" | "new_octal" | "new_lower_exp" | "new_upper_exp" => c.params.first().map_or(true, |p| { let mut p = p.as_str(); while let Some(r) = p.strip_prefix('&') { p = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; } p = p.trim_start_matches("mut "); !matches!(p, "f32" | "f64") && crate::value::T::parse(p).is_none() }), _ => false };
-            if shapes || c.ret.starts_with("*const ") || c.ret.starts_with("*mut ") { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
+            // And these change a list behind its back.
+            let unseen = c.path.starts_with("std::vec::Vec::<") && matches!(fname, "set_len" | "spare_capacity_mut" | "from_raw_parts") || matches!(fname, "as_mut_vec" | "as_bytes_mut" | "from_raw_parts_mut" | "get_unchecked_mut");
+            if unseen || shapes || c.ret.starts_with("*const ") || c.ret.starts_with("*mut ") { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
             let at = if looped { Some((fname.to_string(), true)) } else { ident_at(src, c.line, c.col) }.filter(|x| x.0.rsplit("::").next() == Some(fname));
             // Our own types have a function for it, which can be interpreted.
@@ -928,7 +937,7 @@ impl Gen {
             if mine { note('f', &self.own_key(&c.path).unwrap_or_default()); } else if !sign && builtin(c, fname, method_like(&at), &self.types) { note('i', ""); }
             let (id, method) = match at { Some(x) => x, None if sign => (fname.to_string(), true), None => continue };
             // A generic function of ours, with types that have names: compiled code for those.
-            if self.is_app(&c.path) && !self.vague(c, &n.generics) && Self::told(c) { if let Some(k) = self.own_generic(&c.path) { let l = self.shim(c, &n, &format!("fn {k}"), method); self.notes.borrow_mut()[at_].local = Some(l.as_ref().map_or(String::new(), |l| l.id.clone())); if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } } else if self.is_app(&c.path) && self.own_generic(&c.path).is_some() && self.notes.borrow()[at_].local.is_none() { self.notes.borrow_mut()[at_].local = Some(String::new()); }
+            if self.is_app(&c.path) && !self.vague(c, &n.generics) && Self::told(c) { if let Some(k) = self.own_generic(&c.path) { /* An `impl Iterator` of ours has a `next` of ours, which would run interpreted. */ let l = if c.ret.starts_with("impl std::iter::") { None } else { self.shim(c, &n, &format!("fn {k}"), method) }; self.notes.borrow_mut()[at_].local = Some(l.as_ref().map_or(String::new(), |l| l.id.clone())); if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } } else if self.is_app(&c.path) && self.own_generic(&c.path).is_some() && self.notes.borrow()[at_].local.is_none() { self.notes.borrow_mut()[at_].local = Some(String::new()); }
             // Any iterator of another crate that we go over ourselves: what comes out, rustc knows.
             if c.path.contains(" as std::iter::Iterator>::") && !self.vague(c, &n.generics) {
                 let mut first = false;
@@ -2216,8 +2225,10 @@ fn strip(k: &str) -> String { k.trim_start_matches("lib::").trim_start_matches("
 /// Private modules and types become visible to the generated module.
 /// The wrappers are in other modules than the types they name. With a library, a
 /// patch names them from another crate even.
-fn widen(l: &[Item], top: bool, all: bool, uses: bool, out: &mut Vec<(usize, String)>) {
+/// Not if it `clashes`: `use parse::*` would bring a `Result` along that was private until now.
+fn widen(l: &[Item], at: &str, top: bool, all: bool, uses: bool, clashes: &dyn Fn(&str, &str) -> bool, out: &mut Vec<(usize, String)>) {
     for i in l {
+        if let Some((n, true)) = item_name(i) { if clashes(at, &n) { continue; } }
         // A function that is compiled again, outside of the app, uses what its module has.
         if all {
             let mut open = |v: &Visibility, at: usize| if matches!(v, Visibility::Inherited) { out.push((at, "pub ".into())); } else if let Visibility::Restricted(r) = v { out.push((r.pub_token.span.byte_range().start, "pub /*".into())); out.push((r.paren_token.span.close().byte_range().end, "*/".into())); };
@@ -2232,7 +2243,7 @@ fn widen(l: &[Item], top: bool, all: bool, uses: bool, out: &mut Vec<(usize, Str
                 _ => {}
             }
         }
-        let (v, s) = match i { Item::Mod(m) => { if let Some((_, l)) = &m.content { widen(l, false, all, uses, out); } (&m.vis, m.mod_token.span) } Item::Struct(s) => (&s.vis, s.struct_token.span), Item::Enum(s) => (&s.vis, s.enum_token.span), Item::Type(s) => (&s.vis, s.type_token.span), Item::Const(s) => (&s.vis, s.const_token.span), Item::Trait(s) if s.unsafety.is_none() => (&s.vis, s.trait_token.span), _ => continue };
+        let (v, s) = match i { Item::Mod(m) => { if let Some((_, l)) = &m.content { widen(l, &format!("{at}::{}", m.ident), false, all, uses, clashes, out); } (&m.vis, m.mod_token.span) } Item::Struct(s) => (&s.vis, s.struct_token.span), Item::Enum(s) => (&s.vis, s.enum_token.span), Item::Type(s) => (&s.vis, s.type_token.span), Item::Const(s) => (&s.vis, s.const_token.span), Item::Trait(s) if s.unsafety.is_none() => (&s.vis, s.trait_token.span), _ => continue };
         match v {
             Visibility::Inherited => out.push((s.byte_range().start, if all { "pub " } else { "pub(crate) " }.into())),
             Visibility::Restricted(r) if all => { out.push((r.pub_token.span.byte_range().start, "pub /*".into())); out.push((r.paren_token.span.close().byte_range().end, "*/".into())); }
@@ -2240,6 +2251,13 @@ fn widen(l: &[Item], top: bool, all: bool, uses: bool, out: &mut Vec<(usize, Str
         }
     }
 }
+/// What it is called, and if only its own module sees it.
+fn item_name(i: &Item) -> Option<(String, bool)> {
+    let (n, v) = match i { Item::Mod(m) if m.content.is_none() => (&m.ident, &m.vis), Item::Struct(s) => (&s.ident, &s.vis), Item::Enum(s) => (&s.ident, &s.vis), Item::Type(s) => (&s.ident, &s.vis), Item::Const(s) => (&s.ident, &s.vis), Item::Static(s) => (&s.ident, &s.vis), Item::Trait(s) => (&s.ident, &s.vis), Item::Fn(s) => (&s.sig.ident, &s.vis), _ => return None };
+    Some((n.to_string(), matches!(v, Visibility::Inherited)))
+}
+/// Names that are there without a `use`.
+const PRELUDE: [&str; 40] = ["Result", "Option", "Some", "None", "Ok", "Err", "Vec", "String", "Box", "ToString", "ToOwned", "Clone", "Copy", "Send", "Sync", "Sized", "Drop", "Fn", "FnMut", "FnOnce", "drop", "AsRef", "AsMut", "Into", "From", "Default", "Iterator", "Extend", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Eq", "PartialEq", "Ord", "PartialOrd", "TryFrom", "TryInto", "FromIterator", "str", "char"];
 /// Our names in generated code get an ending that yours do not have: it sits next to your
 /// code, and you may well have a `Store`, or a function `ok`, of your own.
 fn mangled(s: &str) -> String { mangled_but(s, &[]) }
@@ -2444,7 +2462,7 @@ fn outside(s: &str, lib: &str) -> String {
     let to = format!("::{lib}::");
     s.split_inclusive('\n').map(|l| { let (id, code) = if l.starts_with("/*L:") { l.split_at(l.find("*/").map_or(0, |i| i + 2)) } else { ("", l) }; format!("{id}{}", code.replace("crate ::", "crate::").replace("crate::", &to).replace(&format!("{to}__live::ME"), "crate::__live::ME")) }).collect()
 }
-const NARROW: [&str; 2] = ["!public imports", "!everything public"];
+const NARROW: [&str; 3] = ["!public imports", "!everything public", "!anything more visible"];
 /// With `build`, the app is built as well.
 /// `base` is the name of the folder for a copy of the source as it was built.
 pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary> {
@@ -2530,7 +2548,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         // Making everything public can give errors of its own, also in crates that use
         // this one. Patches can do less without.
         if let Some((k, text)) = first.iter().next() {
-            for i in (0..=*k).rev().filter(|i| ws.units[*i].lib) { if let Some(x) = NARROW.iter().find(|x| !parts[i].bad.contains(**x)) { if verbose { eprintln!("{x} does not work in {}: {text}", ws.units[i].name); } parts[i].bad.insert(x.to_string()); parts[i].stale = true; news = true; break; } }
+            for i in (0..=*k).rev(){ if let Some(x) = NARROW.iter().find(|x| !parts[i].bad.contains(**x)) { if verbose { eprintln!("{x} does not work in {}: {text}", ws.units[i].name); } parts[i].bad.insert(x.to_string()); parts[i].stale = true; news = true; break; } }
         }
         if !news { return Err(format!("generated code does not compile:\n{}", first.into_values().next().unwrap_or_else(|| String::from_utf8_lossy(&r.stderr).into_owned()))); }
     }

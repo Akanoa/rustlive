@@ -221,6 +221,18 @@ goes!(['a, X] std::slice::Iter<'a, X>, |v| { let V::It(i) = &v else { return Non
 goes!(['a] std::str::Chars<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Chars(s, k) = &*i else { return None }; leak(&sstr(&s[*k..])).map(|s| s.chars()) });
 goes!(['a] std::str::CharIndices<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Indices(s, k) = &*i else { return None }; let mut c = leak(&sstr(&**s))?.char_indices(); while c.offset() < *k { c.next(); } Some(c) });
 goes!([X: Iterator] std::iter::Peekable<X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Peek(i, None) = &*i else { return None }; from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))).map(|i| i.peekable()) });
+// The parts of these, put together again.
+fn part_of<X>(i: &It) -> Option<X> { from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))) }
+macro_rules! made { ($([$($g:tt)*] $t:ty, $p:pat => $e:expr;)*) => { $(goes!([$($g)*] $t, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let $p = &*i else { return None }; $e });)* } }
+made! {
+    [X: Iterator] std::iter::Enumerate<X>, It::Enumerate(i, 0) => Some(part_of::<X>(i)?.enumerate());
+    [X: Iterator] std::iter::Skip<X>, It::Skip(i, n) => Some(part_of::<X>(i)?.skip(*n));
+    [X: Iterator] std::iter::Take<X>, It::Take(i, n) => Some(part_of::<X>(i)?.take(*n));
+    [X: Iterator, Y: Iterator] std::iter::Zip<X, Y>, It::Zip(a, b) => Some(part_of::<X>(a)?.zip(part_of::<Y>(b)?));
+    [X: Iterator, Y: Iterator<Item = X::Item>] std::iter::Chain<X, Y>, It::Chain(a, b, false) => Some(part_of::<X>(a)?.chain(part_of::<Y>(b)?));
+    ['a, T: Clone + 'a, X: Iterator<Item = &'a T>] std::iter::Cloned<X>, It::Cloned(i) => Some(part_of::<X>(i)?.cloned());
+    ['a, T: Copy + 'a, X: Iterator<Item = &'a T>] std::iter::Copied<X>, It::Cloned(i) => Some(part_of::<X>(i)?.copied());
+}
 macro_rules! revs { ($($n:ty)*) => { $(goes!([] std::iter::Rev<std::ops::Range<$n>>, |v| { let V::It(i) = &v else { return None }; let It::RevRange(a, b, t) = &*i.borrow() else { return None }; Some((from::<$n>(V::Int(*a, *t))?..from::<$n>(V::Int(*b, *t))?).rev()) });)* } }
 revs!(usize u8 u16 u32 u64 isize i8 i16 i32 i64);
 /// A place for it that stays.

@@ -672,6 +672,8 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         _ => unlike(),
     }
 }
+/// It went on with something that may be wrong: whoever looks next stops.
+pub fn doubt() { ODD.with(|o| o.set((true, o.get().1, true))); }
 fn unlike() -> Ordering { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
 fn cmp_s(a: &[V], b: &[V]) -> Ordering {
     for (x, y) in a.iter().zip(b) { let o = cmp_v(x, y); if o != Ordering::Equal { return o; } }

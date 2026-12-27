@@ -170,6 +170,10 @@ fn read(b: &Block) -> Code {
         }
         fn visit_expr_binary(&mut self, b: &'a ExprBinary) { if let Some(o) = sign(&b.op) { self.node('o', o.into(), start(b), finish(b), Expr::Binary(b.clone())); } visit::visit_expr_binary(self, b); }
         fn visit_expr_index(&mut self, i: &'a ExprIndex) { let (a, b) = brackets(i); self.node('o', "index".into(), a, b, Expr::Index(i.clone())); visit::visit_expr_index(self, i); }
+        // Rust calls the `deref` of a type of yours for `*x`, and for `&x` where a `&str` is wanted.
+        fn visit_expr_unary(&mut self, u: &'a ExprUnary) { if let UnOp::Deref(_) = u.op { self.node('d', "deref".into(), start(u), finish(u), Expr::Unary(u.clone())); } visit::visit_expr_unary(self, u); }
+        fn visit_expr_reference(&mut self, r: &'a ExprReference) { self.node('d', "deref".into(), start(r), finish(r), Expr::Reference(r.clone())); visit::visit_expr_reference(self, r); }
+        fn visit_expr_path(&mut self, p: &'a ExprPath) { if p.path.get_ident().is_some() { self.node('d', "deref".into(), start(p), finish(p), Expr::Path(p.clone())); } visit::visit_expr_path(self, p); }
         fn visit_expr_field(&mut self, f: &'a ExprField) { self.node('.', f.member.to_token_stream().to_string(), start(f), finish(f), Expr::Field(f.clone())); visit::visit_expr_field(self, f); }
         fn visit_expr_try(&mut self, t: &'a ExprTry) { let s = t.question_token.spans[0].start(); self.node('?', "?".into(), (s.line, s.column + 1), (s.line, s.column + 2), Expr::Try(t.clone())); visit::visit_expr_try(self, t); }
         fn visit_expr_await(&mut self, t: &'a ExprAwait) { self.node('a', "await".into(), start(t), finish(t), Expr::Await(t.clone())); visit::visit_expr_await(self, t); }
@@ -262,7 +266,7 @@ impl Facts {
     pub fn implied(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && matches!(last(&s.path).split('@').next().unwrap(), "next" | "into_iter" | "from_iter" | "deref" | "deref_mut" | "index" | "index_mut" | "eq" | "ne" | "cmp" | "partial_cmp" | "add" | "sub" | "mul" | "div" | "rem" | "neg" | "not" | "add_assign" | "sub_assign" | "mul_assign" | "div_assign")).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     fn at(&self, n: &Node) -> Option<Rc<Site>> {
         let l = self.calls.get(&n.at)?;
-        match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
+        match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
     }
 }
 struct Cx<'a> {

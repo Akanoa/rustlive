@@ -500,7 +500,7 @@ impl<'p> Lw<'p> {
                 N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }))
             }
             Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = bx(self.raw(&i.expr)); N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
-            Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) => N::Deref(bx(self.raw(expr))),
+            Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x]), None => N::Deref(bx(x)) } }
             _ => self.e(e, None),
         }
     }
@@ -528,6 +528,8 @@ impl<'p> Lw<'p> {
     }
     /// Lowers something that may have one of those in it.
     fn within(&mut self, f: impl FnOnce(&mut Self) -> N) -> N { let had = std::mem::replace(&mut self.part, false); let n = f(self); if std::mem::replace(&mut self.part, had) { self.parts += 1; N::Within(bx(n)) } else { n } }
+    /// The `deref` of ours that rustc has put there.
+    fn derefs(&self, from: (usize, usize), to: (usize, usize)) -> Option<u32> { let s = self.known.get(&(from, to)).filter(|s| s.kind == 'f' && matches!(crate::sure::last(&s.path), "deref" | "deref_mut"))?; self.p.fnames.get(&s.path).copied() }
     fn is_part(e: &Expr) -> bool { match e { Expr::Paren(p) => Self::is_part(&p.expr), Expr::Reference(r) if r.mutability.is_some() => matches!(&*r.expr, Expr::Index(i) if matches!(&*i.index, Expr::Range(_))), _ => false } }
     fn args(&mut self, a: &Punctuated<Expr, Token![,]>, tys: &[Option<Type>]) -> Vec<N> { a.iter().enumerate().map(|(i, e)| if Self::is_part(e) { self.part_of(e).unwrap() } else { self.e(e, tys.get(i).and_then(|t| t.as_ref())) }).collect() }
 
@@ -537,6 +539,7 @@ impl<'p> Lw<'p> {
             Expr::Paren(p) => self.e(&p.expr, h),
             Expr::Group(p) => self.e(&p.expr, h),
             Expr::Path(p) => {
+                if let Some(f) = p.path.get_ident().and_then(|_| self.derefs(crate::sure::start(p), crate::sure::finish(p))) { let x = self.raw(x); return N::Call(f, vec![x]); }
                 if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let n = N::Local(l.slot); return if l.owned { N::Copy(bx(n)) } else { n }; }
                 self.path(&p.path)
             }
@@ -547,6 +550,7 @@ impl<'p> Lw<'p> {
                 UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
                 _ => N::Unsupported("operator".into()),
             },
+            Expr::Reference(r) if r.mutability.is_none() && self.derefs(crate::sure::start(r), crate::sure::finish(r)).is_some() => { let x = self.raw(&r.expr); N::Call(self.derefs(crate::sure::start(r), crate::sure::finish(r)).unwrap(), vec![x]) }
             Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } N::RefMut(self.place(&r.expr)) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
@@ -839,6 +843,8 @@ impl<'p> Lw<'p> {
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace"));
+        // `Ord::cmp(a, b)` is `a.cmp(b)`.
+        if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Cell::new((u32::MAX, 0))); } }
         // A function in an `Rc<dyn Fn()>` is that function.
         if let ("Rc" | "Arc" | "Box", "new", [N::Closure(..) | N::Const(V::Clo(_) | V::FnP(_) | V::Ctor(..))]) = (t, f, a.as_slice()) { return a.remove(0); }
         // Somebody has a wrapper to put a closure or something else into a box. We need none.

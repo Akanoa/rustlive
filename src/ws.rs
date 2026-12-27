@@ -371,13 +371,26 @@ fn plain_paths(t: &str, at: &str) -> String {
     out + rest
 }
 pub fn rustc_version() -> String { Command::new("rustc").arg("-V").output().map(|o| text(&o.stdout).trim().to_string()).unwrap_or_default() }
+/// Generated code sits in the crate and uses `std`, so `#![no_std]` says something else in the copy.
+/// It is just as long, so everything stays where it was.
+fn with_std(mut s: Vec<u8>, p: &Path) -> Vec<u8> {
+    if p.extension().map_or(true, |x| x != "rs") { return s; }
+    let (what, find) = (b"no_std", |s: &[u8], from: usize| s[from..].windows(6).position(|w| w == b"no_std").map(|i| i + from));
+    let mut from = 0;
+    while let Some(i) = find(&s, from) {
+        let own = s[..i].windows(3).rposition(|w| w == b"#![").map_or(false, |b| !s[b..i].contains(&b']') && !s[..b].iter().rev().take_while(|c| **c != b'\n').any(|c| *c == b'/'));
+        if own && !s.get(i + 6).map_or(false, |c| c.is_ascii_alphanumeric() || *c == b'_') { s[i..i + 6].copy_from_slice(b"warn()"); }
+        from = i + what.len();
+    }
+    s
+}
 /// Makes `to` the same as `from`, and leaves alone what is the same already: cargo
 /// goes by the time of a file. Only files that `which` wants.
 pub fn follow(from: &Path, to: &Path, which: impl Fn(&Path) -> bool + Copy) -> Res<()> {
     io(std::fs::create_dir_all(to), to)?;
     for e in io(std::fs::read_dir(from), from)?.flatten() {
         let (p, q) = (e.path(), to.join(e.file_name()));
-        if p.is_dir() { follow(&p, &q, which)?; } else if which(&p) { let new = io(std::fs::read(&p), &p)?; if std::fs::read(&q).ok().as_ref() != Some(&new) { io(std::fs::write(&q, new), &q)?; } }
+        if p.is_dir() { follow(&p, &q, which)?; } else if which(&p) { let new = with_std(io(std::fs::read(&p), &p)?, &p); if std::fs::read(&q).ok().as_ref() != Some(&new) { io(std::fs::write(&q, new), &q)?; } }
     }
     for e in io(std::fs::read_dir(to), to)?.flatten() { if e.file_name() != "__live" && !from.join(e.file_name()).exists() { let p = e.path(); let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; } }
     Ok(())

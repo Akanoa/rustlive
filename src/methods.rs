@@ -276,7 +276,7 @@ impl In {
                 _ => {}
             }
         }
-        for v in a.iter_mut() { if v.is_ptr() { *v = self.d(v.clone()); } }
+        for v in a.iter_mut() { if v.is_ptr() { *v = self.d(v.clone()); } if let V::Ext(_) = v { if let Some(s) = crate::rt::str_arg(v) { *v = V::Str(s); } } }
         let s = str_of(r).unwrap();
         let strs = |v: Vec<&str>| it(It::Own(v.into_iter().map(sstr).collect()));
         Ok(Some(match m {
@@ -325,7 +325,7 @@ impl In {
     fn elem(&self, a: &Rc<Arr>, i: usize, mutp: bool) -> V { let v = a.v.borrow(); match v.get(i) { None => none(), Some(x) if mutp && !x.is_obj() && !x.is_ptr() => some(V::PIdx(a.clone(), i as u32)), Some(x) => some(x.clone()) } }
     fn array(&mut self, v: &Rc<Arr>, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, at: Home) -> R<Option<V>> {
         let len = v.v.borrow().len();
-        let n = |x: &V| if let V::Int(n, _) = x { *n as usize } else { 0 };
+        let n = |x: &V| if let V::Int(n, _) = crate::rt::look(x.clone()) { n as usize } else { crate::value::doubt(); 0 };
         let first = a.first().and_then(|x| home(&self.strip(x.clone())));
         if !matches!(m, M::push | M::push_back | M::push_front) { for x in a.iter_mut() { *x = if matches!(m, M::insert | M::resize | M::fill) { self.strip(x.clone()) } else { self.d(x.clone()) }; } }
         Ok(Some(match m {
@@ -348,15 +348,28 @@ impl In {
                 let mut e = None;
                 if matches!(m, M::sort_by_key | M::sort_unstable_by_key) {
                     let mut ks = vec![]; for x in xs { ks.push((self.call_v(&a[0], vec![x.clone()])?, x)); }
-                    ks.sort_by(|x, y| self.cmp(&x.0, &y.0).unwrap_or(Ordering::Equal)); xs = ks.into_iter().map(|k| k.1).collect();
+                    ks.sort_by(|x, y| self.cmp(&x.0, &y.0).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); xs = ks.into_iter().map(|k| k.1).collect();
                 } else if a.is_empty() { xs.sort_by(|x, y| self.cmp(x, y).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
                 else { xs.sort_by(|x, y| self.call_v(&a[0], vec![x.clone(), y.clone()]).and_then(|o| self.ordering(&o)).unwrap_or_else(|x| { e = Some(x); Ordering::Equal })); }
                 *v.v.borrow_mut() = xs; if let Some(e) = e { return Err(e); } V::Unit
             }
             M::dedup => { let l = std::mem::take(&mut *v.v.borrow_mut()); let mut o: Vec<V> = vec![]; for x in l { let twice = match o.last() { Some(y) => self.eq(&x, y)?, None => false }; if twice { over(x, at); } else { o.push(x); } } *v.v.borrow_mut() = o; V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
             M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }
-            M::join => { let sep = self.txt(&a[0])?; let xs = v.v.borrow(); let p: Vec<Rc<str>> = xs.iter().filter_map(str_of).collect(); string(p.join(&sep)) }
-            M::concat => { let xs = v.v.borrow(); if xs.iter().all(|x| str_of(x).is_some()) { string(xs.iter().filter_map(str_of).map(|s| s.to_string()).collect::<String>()) } else { arr(xs.iter().flat_map(|x| if let V::A(a) = x { a.v.borrow().clone() } else { vec![] }).collect()) } }
+            M::join => {
+                let xs = v.v.borrow().clone(); let sep = self.d(a[0].clone());
+                // Lists of lists: with something, or with a few of those, in between.
+                if matches!(xs.first().map(|x| self.d(x.clone())), Some(V::A(_))) || xs.is_empty() && !matches!(sep, V::Str(_) | V::S(_)) {
+                    let mid = if let V::A(l) = &sep { l.v.borrow().clone() } else { vec![sep] }; let mut o = vec![];
+                    for (i, x) in xs.into_iter().enumerate() { if i > 0 { o.extend(mid.iter().map(V::deep)); } let V::A(l) = self.d(x) else { return un("join") }; o.extend(l.v.borrow().iter().map(V::deep)); }
+                    arr(o)
+                } else { let sep = self.txt(&sep)?; let p: Vec<Rc<str>> = xs.iter().map(|x| self.txt(&self.d(x.clone()))).collect::<R<_>>()?; string(p.join(&sep)) }
+            }
+            M::concat => {
+                let xs: Vec<V> = v.v.borrow().iter().map(|x| self.d(x.clone())).collect();
+                if matches!(xs.first(), Some(V::A(_))) { let mut o = vec![]; for x in xs { let V::A(l) = x else { return un("concat") }; o.extend(l.v.borrow().iter().map(V::deep)); } arr(o) }
+                else if xs.is_empty() { match h.map(|h| self.wanted(h)).as_deref() { Some("String") => string(""), Some("Vec") => arr(vec![]), _ => return un("concat() of nothing") } }
+                else { let mut o = String::new(); for x in &xs { o.push_str(&self.txt(x)?); } string(o) }
+            }
             M::windows => { let k = n(&a[0]); it(It::Own(v.v.borrow().windows(k).map(|w| arr(w.to_vec())).collect())) } M::chunks => { let k = n(&a[0]); it(It::Own(v.v.borrow().chunks(k).map(|w| arr(w.to_vec())).collect())) }
             // In a lock, say. The other lists do not get this far.
             M::len => us(len),
