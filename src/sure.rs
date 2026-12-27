@@ -93,8 +93,10 @@ pub fn could(want: &str, have: &str) -> bool {
     let k = (want.to_string(), have.to_string());
     if let Some(b) = KNOWN.with(|l| l.borrow().get(&k).copied()) { return b; }
     fn open(t: &Type) -> bool { match t { Type::Infer(_) | Type::ImplTrait(_) | Type::TraitObject(_) | Type::Verbatim(_) | Type::BareFn(_) => true, Type::Path(p) => p.qself.is_some() || p.path.segments.len() == 1 && { let i = p.path.segments[0].ident.to_string(); i.ends_with("__") || i == "Dyn" || i == "Self" || i.starts_with("Impl") || i.len() < 3 && i.starts_with(|c: char| c.is_uppercase()) || i.chars().all(|c| c.is_uppercase() || c == '_') }, _ => false } }
+    // `args(list.iter().map(|x| ..))`: nobody can write that type down, so the wrapper is the one for any iterator.
+    fn nameless(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.segments.len() > 2 && p.path.segments[1].ident == "iter") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "Dyn") }
     fn same(a: &Type, b: &Type) -> bool {
-        if open(a) || open(b) { return true; }
+        if open(a) || open(b) || nameless(a) { return true; }
         match (a, b) {
             (Type::Paren(a), b) => same(&a.elem, b), (a, Type::Paren(b)) => same(a, &b.elem),
             (Type::Reference(a), Type::Reference(b)) => a.mutability.is_some() == b.mutability.is_some() && same(&a.elem, &b.elem),

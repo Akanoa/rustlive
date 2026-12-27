@@ -909,6 +909,18 @@ impl Gen {
             let local = self.local(c, src); let has = local.is_some(); let lid = local.as_ref().map(|(k, l)| format!("local {k} {}", l.id)); self.notes.borrow_mut()[at_].local = lid.clone();
             if let Some((key, l)) = local { if seen.insert(format!("{key} {}", l.id)) { self.locals.borrow_mut().entry(key).or_default().push(l); } }
             if fname == "from_residual" { if let Some(l) = self.attempt(c, &n) { if seen.insert(l.id.clone()) { out.push(l); } } continue; }
+            // `l.iter().flat_map(|c| escape_default(*c))`: an iterator of somebody else in one of ours, which will ask it for the next one.
+            if c.path.ends_with('>') && matches!(fname, "flat_map" | "zip" | "chain" | "extend" | "from_iter") && (c.path.contains(" as std::iter::") || c.path.starts_with("std::")) {
+                let of = &c.path[c.path.len() - last_generics(&c.path)..];
+                for t in split(&of[1..of.len() - 1], ',') {
+                    if t.starts_with(['&', '{', '[', '(', '<', '\'']) || !t.contains("::") || ["std::vec::", "std::ops::", "std::option::", "std::result::", "std::string::", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "impl ", "std::boxed::Box<dyn"].iter().any(|s| t.starts_with(s)) || t.contains("{closure@") || we_make(&t) || self.is_app(&t) || n.generics.iter().any(|g| t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == g)) { continue; }
+                    let Some(t) = clean(&t, &n, false) else { continue };
+                    let id = format!("next of {}", no_lifetimes(&t));
+                    let test = test_of(&format!("::rustlive::any::fits::<{t}>(&a[0], true)"));
+                    if seen.insert(id.clone()) { out.push(Line { id: id.clone(), code: format!("r.method(Shim {{ name: \"next\", args: {:?}, ret: \"\", full: \"\", n: 1, loose: false, fits: {test}, call: {} }});", format!("& mut {t}"), native(&format!("let mut a = a.into_iter(); let mut a0 = ::rustlive::any::arg::<{t}>(a.next()?, true)?; Some(match ::std::iter::Iterator::next(&mut *a0) {{ Some(x) => some(::rustlive::any::Shape::to_v(x)), None => none() }})"))), alt: None }); }
+                    self.notes.borrow_mut()[at_].local = Some(id);
+                }
+            }
             // What only rustc knows the type of, at this very place.
             let ours = |p: &str| matches!(p, "Vec::new" | "String::new" | "HashMap::new" | "BTreeMap::new" | "HashSet::new" | "BTreeSet::new" | "VecDeque::new");
             let default = fname == "unwrap_or_default" || fname == "or_default";
@@ -2078,7 +2090,7 @@ impl Gen {
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             // In a generic function, its own wrapper is what counts.
-            let kind = match &n.local { Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
+            let kind = match &n.local { Some(l) if l.starts_with("next of ") && bad.contains(l) => 'g', Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
             // `let x: T = 0.into()`, with a `T` that only the caller knows.
             let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
             // `impl From<A> for B` may be in a macro, and then only rustc has it.

@@ -119,5 +119,7 @@ for i,l in files.items():
         s+=f'    t.one("c{i}::{nm}", || {{ {pre}let r = format!("{{:?}}", {{ {(wrap or '%s') % (nm+'('+", ".join(call)+')')} }}); r{" + &"+after.strip() if after else ""} }});\n'
     s+='}\n'
     open(f'{D}/src/c{i}.rs','w').write(s)
-open(D+'/src/lib.rs','w').write('pub mod kinds;\n'+''.join(f'pub mod c{i};\n' for i in files)+'pub fn all(t: &mut kinds::Told) { '+' '.join(f'c{i}::run(t);' for i in files)+' }\n')
+# `open.py` writes these.
+l=[f'c{i}' for i in files]+(['g0'] if os.path.exists(D+'/src/g0.rs') else [])
+open(D+'/src/lib.rs','w').write('pub mod kinds;\n'+''.join(f'pub mod {i};\n' for i in l)+'pub fn all(t: &mut kinds::Told) { '+' '.join(f'{i}::run(t);' for i in l)+' }\n')
 print(kept,'functions in',len(files),'files')

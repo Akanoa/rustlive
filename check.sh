@@ -37,16 +37,18 @@ all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/ot
 # What it prints, alone: tests that run at the same time write into the middle of each other's lines.
 for m in "" all; do LIVE=$m $R hybrid tricky test printing -- --nocapture --test-threads=1 > $T/tricky.p 2>&1; grep -q "hello a b$" $T/tricky.p && grep -q "^done" $T/tricky.p || { wrong "what tricky prints"; tail -20 $T/tricky.p; }; done
 # The methods of `std` in daily use, for values of many kinds: a thousand small functions, which
-# have to give the same interpreted. `matrix/make.py` writes them, and eight times as many if asked.
+# have to give the same interpreted. `matrix/make.py` writes them, and ten times as many if asked.
+# Those of `matrix/open.py` have type parameters.
 rm -f matrix/target/rustlive/crates/*/rejected.txt; $R hybrid matrix build > $T/mx.b 2>&1; B=matrix/target/rustlive/target/debug/matrix; [ -x $B ] || tail -20 $T/mx.b
-$B > $T/mx.n; S=$(LIVE_LIST=1 $B 2>/dev/null | grep "kinds::" | paste -sd,),all,lib::all,$(seq -f c%g::run -s, 0 20); LIVE_SKIP=$S LIVE_ERRORS=$T/mx.e LIVE=all $B > $T/mx.r 2> $T/mx.t; touch $T/mx.e
+$B > $T/mx.n; S=$(LIVE_LIST=1 $B 2>/dev/null | grep "kinds::" | paste -sd,),all,lib::all,$(seq -f c%g::run -s, 0 20),g0::run; LIVE_SKIP=$S LIVE_ERRORS=$T/mx.e LIVE=all $B > $T/mx.r 2> $T/mx.t; touch $T/mx.e
 n=$(grep -c . $T/mx.n); again=$(grep -c "^again: " $T/mx.e); diff $T/mx.n $T/mx.r > $T/mx.d && [ $n -gt 1000 ] && [ $((again*50)) -lt $n ] && echo "$n functions of std: same" || { wrong "$n functions of std ($again started over)"; head -20 $T/mx.d; }
 # Without a change, nothing is compiled again.
 $R hybrid tricky build > /dev/null 2>&1; touch $T/then; sleep 1; $R hybrid tricky build > /dev/null 2>&1
 [ -z "$(find tricky/target/rustlive/target/debug/deps -name '*tricky*' -newer $T/then)" ] && echo "built once: ok" || wrong "nothing changed, but it was built again"
-# These have to be refused, with a message: never a wrong result without one.
-all $R hybrid tricky test -- --ignored > $T/refused.r 2>&1
-[ "$(grep -c "^rustlive: .* not supported" $T/refused.r)" = 3 ] && ! grep -q "left:" $T/refused.r && echo "refused: ok" || { wrong refused; tail -40 $T/refused.r; }
+# What the interpreter only finds out on the way that it cannot do. Nobody noticed that it tried, so
+# these run again from the start, compiled: never a wrong result, and never half of one.
+LIVE_ERRORS=$T/over.e all $R hybrid tricky test -- --ignored > $T/over.r 2>&1; result "started over" $T/over.r
+[ "$(grep -c "^again: " $T/over.e)" -ge 2 ] || { wrong "started over, but it says nothing"; cat $T/over.e; }
 # A workspace: three crates that use the same names for different things.
 $R hybrid many test > $T/many.r 2>&1; result many $T/many.r
 export LIVE_SKIP=app::same,app::code; all $R hybrid many test > $T/many.i 2>&1; result "many, interpreted" $T/many.i; unset LIVE_SKIP

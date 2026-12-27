@@ -32,7 +32,7 @@ impl Told {
         print!("{name}\t"); let _ = std::io::Write::flush(&mut std::io::stdout());
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| format!("PANIC {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()));
         // Nobody knows the order of these.
-        let r = if ["hmap", "hset", "kmap"].iter().any(|k| name.contains(k)) { let mut l: Vec<&str> = r.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); l.sort(); l.join(" ") } else { r };
+        let r = if ["hmap", "hset", "kmap", "cellmap"].iter().any(|k| name.contains(k)) { let mut l: Vec<&str> = r.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); l.sort(); l.join(" ") } else { r };
         println!("{}", r.replace('\n', "\\n"));
     }
 }

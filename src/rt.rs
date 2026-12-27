@@ -1118,7 +1118,13 @@ fn lends_plain(t: &syn::ReturnType) -> bool {
     impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (T::parse(&n).is_some() || matches!(n.as_str(), "bool" | "char" | "f64" | "f32")); syn::visit::visit_type_reference(self, r); } }
     let mut l = L(false); syn::visit::Visit::visit_return_type(&mut l, t); l.0
 }
-fn only_one(p: &Prog, name: &str) -> Option<usize> { let mut l = p.fns.iter().enumerate().filter(|f| f.1.key.rsplit("::").next() == Some(name)).map(|f| f.0); match (l.next(), l.next()) { (Some(i), None) => Some(i), _ => None } }
+/// Everything of ours that `x.name()` may mean.
+fn all_named(p: &Prog, name: &str) -> Vec<usize> {
+    thread_local!(static ALL: RefCell<((usize, usize), HashMap<String, Vec<usize>>)> = RefCell::default());
+    ALL.with(|a| { let mut a = a.borrow_mut(); let now = (p as *const Prog as usize, p.fns.len());
+        if a.0 != now { let mut m: HashMap<String, Vec<usize>> = HashMap::new(); for (i, f) in p.fns.iter().enumerate() { let k = f.key.rsplit("::").next().unwrap().split(['@', '#']).next().unwrap(); if matches!(f.sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { m.entry(k.to_string()).or_default().push(i); } } *a = (now, m); }
+        a.1.get(name).cloned().unwrap_or_default() })
+}
 fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> { check_for(p, id, g, seen, false) }
 /// `ours`: whatever its type parameters stand for here is of a type of ours, whose methods we have.
 /// Our maps are in the order of what is in the keys.
@@ -1185,8 +1191,13 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             // `opt(double)`: a function as a value is not a call of it.
             N::Host(path, a, _) => if !has(path, g) && !own_has(last_two(named(path).0)) || missing(last_two(named(path).0)) || a.is_empty() && !path.starts_with("static ") && { let n = last_two(named(path).0); g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(&**path) } { bad = Some(format!("uses `{}`{NEW}", said(path))); },
             N::Method(_, _, name, ..) if name.contains('@') => {}
-            // The only one of that name, and there is no compiled version to call: a default method, say.
-            N::Method(_, m, name, ..) if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && only_one(p, name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[i].key)) && !seen.contains(&i)) => { let i = only_one(p, name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
+            // The trait of somebody else, for a `T` that may be of any type.
+            N::Method(_, _, name, _, _, w) if w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
+            // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
+                if bad.is_some() || p.fns[i].native.get().is_some() || g.gens.contains_key(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }
+                if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); }
+            },
             N::Method(_, _, name, ..) if not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
             // No type of ours has one of that name.

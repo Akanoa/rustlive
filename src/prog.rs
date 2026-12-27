@@ -240,7 +240,7 @@ pub struct Prog {
     /// Where the traits are, by name: there can be several with the same one.
     trait_mods: HashMap<String, Vec<String>>,
     /// Which traits have a method of this name.
-    trait_fns: HashMap<String, Vec<String>>,
+    pub trait_fns: HashMap<String, Vec<String>>,
     /// The traits that a type has: the module of the `impl`, and how the trait is written there.
     impls: HashMap<u32, Vec<(String, String)>>,
     imp: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>,

@@ -68,9 +68,9 @@ mod tests {
     #[test] fn t_twice() { assert_eq!(twice(), (2, 6, 8)); }
     #[test] fn t_times() { assert_eq!(times(), 5); }
     #[test] fn t_cloned() { assert_eq!(cloned(), 4); }
-    #[test] #[ignore = "refused: nothing says that there is an own order"] fn t_unseen() { assert_eq!(unseen(&[1, 3, 2]), [3, 2, 1]); }
-    #[test] #[ignore = "refused: the map or the number would be asked, not the type"] fn t_nan() { assert_eq!(nan(), (false, false, true, true)); }
-    #[test] #[ignore = "refused: the map or the number would be asked, not the type"] fn t_set() { assert_eq!(set(), 1); }
+    #[test] #[ignore = "starts over: nothing says that there is an own order"] fn t_unseen() { assert_eq!(unseen(&[1, 3, 2]), [3, 2, 1]); }
+    #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_nan() { assert_eq!(nan(), (false, false, true, true)); }
+    #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_set() { assert_eq!(set(), 1); }
     #[test] fn t_dedup() { assert_eq!(dedup(), 1); }
     #[test] fn t_starts() { assert!(starts()); }
     #[test] fn t_find() { assert_eq!(find(), Some(1)); }
