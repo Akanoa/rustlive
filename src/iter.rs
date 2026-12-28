@@ -41,7 +41,7 @@ impl In {
         Ok(match i {
             It::Range(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
             It::RevRange(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
-            It::Arr(a, k, m) => { let v = a.v.borrow(); if *k < v.len() { let x = v[*k].clone(); *k += 1; Some(if *m && !x.is_obj() && !x.is_ptr() { V::PIdx(a.clone(), *k as u32 - 1) } else { x }) } else { None } }
+            It::Arr(a, k, m) => { if let Some(x) = a.v.get(*k) { *k += 1; Some(if *m && !x.is_obj() && !x.is_ptr() { V::PIdx(a.clone(), *k as u32 - 1) } else { x }) } else { None } }
             It::Own(q) => q.pop_front(),
             It::Chars(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(V::Char(c)) } None => None },
             It::Indices(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(tuple(vec![V::Int((*k - c.len_utf8()) as i64, T::Usize), V::Char(c)])) } None => None },
@@ -80,7 +80,7 @@ impl In {
     /// How many are left, of one that knows.
     pub fn left(i: &It) -> Option<usize> {
         Some(match i {
-            It::Range(a, b, _) | It::RevRange(a, b, _) => (b - a).max(0) as usize, It::Own(q) => q.len(), It::Arr(a, k, _) => a.v.borrow().len().saturating_sub(*k),
+            It::Range(a, b, _) | It::RevRange(a, b, _) => (b - a).max(0) as usize, It::Own(q) => q.len(), It::Arr(a, k, _) => a.v.len().saturating_sub(*k),
             It::Map(i, _) | It::Inspect(i, _) | It::Enumerate(i, _) | It::Cloned(i) => Self::left(i)?, It::Zip(a, b) => Self::left(a)?.min(Self::left(b)?),
             It::Take(i, n) => Self::left(i)?.min(*n), It::Skip(i, n) => Self::left(i)?.saturating_sub(*n), It::Peek(i, p) => Self::left(i)? + matches!(p, Some(Some(_))) as usize,
             It::StepBy(i, n, first) => { let l = Self::left(i)?; if *first { l.div_ceil(*n) } else { l / n } } It::Dyn(V::It(i)) => Self::left(&i.borrow())?, _ => return None,

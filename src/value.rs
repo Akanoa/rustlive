@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
+pub use crate::list::Items;
 
 /// Integer types. `Lit` is an integer literal whose type is not pinned down yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,6 +128,8 @@ pub struct Vt {
     pub prim: Option<Open>,
     /// Look inside: fields as they are in memory, not copies.
     pub open: Option<Open>,
+    /// It is a list.
+    pub row: Option<crate::list::Row>,
     pub store: Option<Store>,
     /// A new one, from a value of ours, where there is none.
     pub make: Option<unsafe fn(*mut (), V) -> bool>,
@@ -156,6 +159,10 @@ pub struct Ext {
     ptr: Cell<*mut ()>,
     mem: Option<Rc<Mem>>,
     seen: RefCell<Option<V>>,
+    /// The list that is this one, if somebody has it. It keeps us, and not the other way round, as
+    /// long as it has nothing itself. With its elements that somebody has.
+    arr: RefCell<Weak<Arr>>,
+    pub(crate) kids: RefCell<crate::list::Kids>,
     /// Its fields that somebody asked for, if only compiled code can look into it.
     parts: RefCell<Vec<Rc<Ext>>>,
     /// The value this one is a part of, and itself.
@@ -183,6 +190,8 @@ pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X { let _
 pub struct Lent(Option<Ctx>);
 impl Drop for Lent { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
 pub fn lend_to(owner: Option<Rc<Vec<V>>>) -> Lent { Lent(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() })))) }
+/// `LIVE_LISTS=copied`: as it was before, to find out what a difference comes from.
+fn lists() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("LIVE_LISTS").is_none()) }
 thread_local! {
     /// There have been values here for which it matters when they are dropped.
     pub static HELD: Cell<bool> = const { Cell::new(false) };
@@ -215,8 +224,8 @@ impl V { fn hold(&self) { if let V::Ext(x) = self { ALIASES.with(|l| l.borrow_mu
 /// Does somebody else have what is in it, or a part of that?
 fn used(v: &V) -> bool { match v { V::A(x) => Rc::strong_count(x) > 1, V::D(x) => Rc::strong_count(x) > 1 || x.f.borrow().iter().any(|v| !matches!(v, V::Ext(_)) && used(v)), V::M(x) => Rc::strong_count(x) > 1, V::S(x) => Rc::strong_count(x) > 1, _ => false } }
 /// The same, also of what is in the parts of it: the text in the second pair of a list.
-fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.borrow().iter().any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.borrow().values().any(in_use), _ => used(v) } }
-fn busy_in(x: &Ext) -> bool { x.seen.borrow().as_ref().map_or(false, in_use) }
+fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.borrow().values().any(in_use), _ => used(v) } }
+fn busy_in(x: &Ext) -> bool { x.arr.borrow().strong_count() > 0 || x.kids.borrow().any(in_use) || x.seen.borrow().as_ref().map_or(false, in_use) }
 fn settling() -> bool { SETTLING.with(|s| !s.borrow().is_empty()) }
 /// Everything that was changed through one goes to memory, and whoever it was borrowed from sees it.
 /// `now`: these are used again, so that nobody can use what was borrowed from them any more.
@@ -227,15 +236,16 @@ pub fn settle_aliases(now: &[V]) {
     let _done = SETTLING.with(|s| { let mut s = s.borrow_mut(); let n = s.len(); s.extend(l.iter().map(Rc::downgrade)); Done(n) });
     for x in l {
         // Whoever it is a part of does that.
-        let part = x.root.upgrade().map_or(false, |r| r.seen.borrow().is_some());
+        let part = x.root.upgrade().map_or(false, |r| r.knows());
         if !part && x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
         let over = x.owner.iter().flat_map(|o| o.iter()).any(|o| if let V::Ext(o) = o { now.iter().any(|n| match n { V::Ext(n) => Rc::ptr_eq(n, o) || n.at(o.addr(), o.vt.id), n => same_one(n) != 0 && o.is_view(same_one(n)) }) } else { false });
         if over { x.close(); continue; }
         if part { stay.push(x); continue; }
         // Parts of it that somebody has go on without it.
-        if !x.seen.borrow().as_ref().map_or(false, used) {
+        if !x.seen.borrow().as_ref().map_or(false, used) && x.arr.borrow().strong_count() == 0 {
             let seen = x.seen.borrow_mut().take();
-            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if !x.shared && x.opens() && (Rc::strong_count(x) > 1 || busy_in(x)) { out.push(x.clone()); } }; match v { V::A(a) => a.v.borrow().iter().for_each(&mut one), V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
+            for (_, k) in x.kids.take().all() { if let V::Ext(k) = k { if !k.shared && k.opens() && (Rc::strong_count(&k) > 1 || busy_in(&k)) { stay.push(k); } } }
+            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if !x.shared && x.opens() && (Rc::strong_count(x) > 1 || busy_in(x)) { out.push(x.clone()); } }; match v { V::A(a) => { a.v.any(|v| { one(v); false }); } V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
             if let Some(v) = &seen { parts(v, &mut stay); }
             if Rc::strong_count(&x) == 1 { continue; }
         }
@@ -280,15 +290,15 @@ pub fn in_here<A>(v: &V) -> Option<*const A> {
     Some(x.addr() as *const A)
 }
 /// Nobody else has it, or a part of it.
-fn lone(v: &V) -> bool {
+pub(crate) fn lone(v: &V) -> bool {
     match v {
-        V::A(a) => Rc::strong_count(a) == 1 && a.v.borrow().iter().all(lone), V::D(d) => Rc::strong_count(d) == 1 && d.f.borrow().iter().all(lone), V::M(m) => Rc::strong_count(m) == 1 && m.m.borrow().values().all(lone), V::S(s) => Rc::strong_count(s) == 1,
-        V::Ext(x) => x.shared || x.far.get() || Rc::strong_count(x) == 1 && x.parts.borrow().iter().all(lone_part) && x.seen.borrow().as_ref().map_or(true, lone),
+        V::A(a) => Rc::strong_count(a) == 1 && a.v.lone(), V::D(d) => Rc::strong_count(d) == 1 && d.f.borrow().iter().all(lone), V::M(m) => Rc::strong_count(m) == 1 && m.m.borrow().values().all(lone), V::S(s) => Rc::strong_count(s) == 1,
+        V::Ext(x) => x.shared || x.far.get() || lone_part(x),
         _ => true,
     }
 }
 /// The same for one that a list has.
-fn lone_part(x: &Rc<Ext>) -> bool { Rc::strong_count(x) == 1 && x.parts.borrow().iter().all(lone_part) && x.seen.borrow().as_ref().map_or(true, lone) }
+pub(crate) fn lone_part(x: &Rc<Ext>) -> bool { Rc::strong_count(x) == 1 && x.lone_in() }
 /// It was taken out of where it was: it gets a place of its own.
 pub fn out(v: V, home: Option<Home>) -> V { if at_home(&v, home) { if let V::Ext(x) = &v { if x.vt.drops { if let Some(n) = x.ended() { return n; } } } } v }
 /// The same for a key of a set. While it is in there, nobody can change it.
@@ -312,11 +322,11 @@ pub fn far(v: V) -> V {
 }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
-impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self.home())); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && !self.has_root() && !OLD.with(|o| o.get()) && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() {
+impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self.home())); return; } } if !self.shared && self.knows() && !self.has_root() && !OLD.with(|o| o.get()) && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() {
         // Its parts go with it, and what they were changed to is in memory then.
         let _e = Ending(ENDING.with(|e| e.replace(self.me.as_ptr())));
         if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } }
-        drop((self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut())));
+        drop((self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take()));
     }
     // A `Splice` changes the list that it borrows when it goes.
     if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared && borrows(self.vt), std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { let _ = self.owners_first(); m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
@@ -326,10 +336,13 @@ thread_local!(/** What is dropped now was replaced by what is in memory, and has
 struct Older(bool);
 impl Drop for Older { fn drop(&mut self) { OLD.with(|o| o.set(self.0)); } }
 impl Drop for Ending { fn drop(&mut self) { ENDING.with(|e| e.set(self.0)); } }
+/// Until it was read again, that was the last time that something was written.
+pub(crate) struct Stored((u64, u64));
+impl Drop for Stored { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
 impl Ext {
     /// It is a part of something that is still there, maybe for the last time.
     fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
-    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
+    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
     pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
@@ -348,13 +361,30 @@ impl Ext {
         let me = same_one(&v);
         PLACES.with(|p| { let mut p = p.borrow_mut();
             if p.len() > 64 { p.retain(|_, x| x.strong_count() > 0); }
-            if let Some(old) = p.insert(me, self.me.clone()).and_then(|x| x.upgrade()) { if !std::ptr::eq(&*old, self) && old.is_view(me) { *old.seen.borrow_mut() = None; } }
+            if let Some(old) = p.insert(me, self.me.clone()).and_then(|x| x.upgrade()) { if !std::ptr::eq(&*old, self) && old.is_view(me) { *old.seen.borrow_mut() = None; *old.arr.borrow_mut() = Weak::new(); } }
         });
-        *self.seen.borrow_mut() = Some(v);
+        self.sees(v);
     }
     /// Two places for one value of ours.
-    pub fn sees_same(&self, o: &Ext) -> bool { self.now().map_or(false, |n| n.sees_same(o)) || o.seen.borrow().as_ref().map_or(false, |v| same_one(v) != 0 && self.is_view(same_one(v))) }
-    fn is_view(&self, of: usize) -> bool { self.seen.borrow().as_ref().map_or(false, |v| same_one(v) == of) }
+    /// `v` is a part of it, where it was from the start.
+    pub fn has(&self, v: &V) -> bool { at_home(v, Some(self.home())) }
+    pub fn sees_same(&self, o: &Ext) -> bool { self.now().map_or(false, |n| n.sees_same(o)) || o.seen().map_or(false, |v| same_one(&v) != 0 && self.is_view(same_one(&v))) }
+    fn is_view(&self, of: usize) -> bool { self.seen().map_or(false, |v| same_one(&v) == of) }
+    fn seen(&self) -> Option<V> { self.seen.borrow().clone().or_else(|| self.arr.borrow().upgrade().map(V::A)) }
+    /// From now on, that is what the interpreter sees of it.
+    fn sees(&self, v: V) {
+        let old = if let V::A(a) = &v { if a.v.views(self) { *self.arr.borrow_mut() = Rc::downgrade(a); self.seen.borrow_mut().take() } else { *self.arr.borrow_mut() = Weak::new(); self.seen.replace(Some(v)) } } else { self.seen.replace(Some(v)) };
+        drop(old);
+    }
+    /// The list that is this one has its elements itself now.
+    pub fn asks(&self, l: &Items) {
+        if let Some(a) = self.arr.borrow().upgrade() { if std::ptr::eq(&a.v, l) { let k = self.kids.take(); *self.seen.borrow_mut() = Some(V::A(a)); drop(k); } else { return; } } else { return; }
+        *self.arr.borrow_mut() = Weak::new();
+    }
+    /// The interpreter knows something that is in there, or knew it a moment ago.
+    fn knows(&self) -> bool { self.seen.borrow().is_some() || !self.parts.borrow().is_empty() || !self.kids.borrow().is_empty() }
+    /// Nobody has anything that is in there.
+    fn lone_in(&self) -> bool { self.arr.borrow().strong_count() == 0 && self.parts.borrow().iter().all(lone_part) && !self.kids.borrow().any(|k| !lone(k)) && self.seen.borrow().as_ref().map_or(true, lone) }
     pub fn within<X>(&self, f: impl FnOnce() -> X) -> X {
         let root = if self.has_root() { self.root.clone() } else { self.me.clone() };
         struct Back(Option<Ctx>);
@@ -407,7 +437,7 @@ impl Ext {
         if self.vt.copy || !self.vt.drops { return Got::Read(p); }
         if let (Some(c), true) = (self.vt.clone, !self.whole()) { return Got::Boxed(unsafe { c(p) }); }
         if self.shared { return Got::No; }
-        self.ptr.set(std::ptr::null_mut()); self.taken.set(FLUSH.with(|f| f.get().0));
+        self.leave(); self.ptr.set(std::ptr::null_mut()); self.taken.set(FLUSH.with(|f| f.get().0));
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
             // Out of a `Vec` or the like that has let go of it.
             MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size));
@@ -466,13 +496,25 @@ impl Ext {
     }
     pub fn open(&self) -> Option<V> {
         if let Some(n) = self.now() { return n.open(); }
-        if let Some(v) = &*self.seen.borrow() { return Some(v.clone()); }
+        if let Some(v) = self.seen() { return Some(v); }
         let (p, vt) = self.level()?;
         if !vt.known() { return None; }
-        let v = self.within(|| unsafe { vt.open.unwrap()(p) });
-        *self.seen.borrow_mut() = Some(v.clone());
+        let v = self.fresh(p, vt); self.sees(v.clone());
         Some(v)
     }
+    /// What is in there now. A list is not read, only where it is.
+    fn fresh(&self, p: *const (), vt: &'static Vt) -> V {
+        if let (Some(r), true) = (&vt.row, lists()) { if let Some(me) = self.me.upgrade() { return V::A(Rc::new(Arr { v: Items::of(me), copy: false, part: r.part })); } }
+        self.within(|| unsafe { vt.open.unwrap()(p) })
+    }
+    /// Where the list is that this is, or that it leads to.
+    pub fn row(&self) -> Option<(*const (), crate::list::Row)> { if let Some(n) = self.now() { return n.row(); } let (p, vt) = self.level()?; Some((p, vt.row?)) }
+    /// The same element, which may be somewhere else now.
+    pub fn is_at(&self, n: &Ext) { if self.ptr.get().is_null() { return; } if self.ptr.get() != n.ptr.get() { self.ptr.set(n.ptr.get()); } self.refresh(); }
+    /// Something in here was changed right in memory.
+    pub fn wrote(&self) { if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) { o.touched(); } } } }
+    /// What is here goes, and who still has the list keeps what is in it.
+    fn leave(&self) { let a = self.arr.borrow().upgrade(); if let Some(a) = a { if a.v.views(self) { a.v.all(); } } }
     /// What a guard or smart pointer of another crate points to.
     pub fn inner(&self) -> Option<V> {
         if let Some(n) = self.now() { return n.inner(); }
@@ -494,7 +536,7 @@ impl Ext {
         let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
         // There is nothing left in there that its parts could be compared with.
         if let (false, true, Some(make)) = (whole, emptied(p as usize, self.vt.size), self.vt.make) { let ok = self.within(|| unsafe { make(p, v) }); if ok { vacant_in(p as usize, self.vt.size); } self.refresh(); if ok { self.owners_after(); } return ok; }
-        let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.parts.borrow().iter().all(lone_part) && self.seen.borrow().as_ref().map_or(true, lone) { self.move_out().into_iter().collect() } else { vec![] };
+        let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.lone_in() { self.move_out().into_iter().collect() } else { vec![] };
         // It points into those: `*pos.x() += 1`. They are written first, and read again after that.
         if self.owner.is_some() && self.owners_first().is_none() { std::mem::forget(old); return false; }
         let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| unsafe { s(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
@@ -506,7 +548,8 @@ impl Ext {
     /// Somebody else sees what is written there: it was not made by the function that runs.
     pub fn outside(&self) -> bool {
         if self.far.get() { return true; }
-        if let Some(m) = &self.mem { return m.born <= crate::again::since(); }
+        // Only the reference would be ours, and not what it points to.
+        if let Some(m) = &self.mem { if m.born <= crate::again::since() { return true; } if !self.vt.rust().starts_with("&mut ") { return false; } }
         self.owner.as_ref().map_or(true, |o| o.is_empty() || o.iter().any(|v| match v { V::Ext(x) => std::ptr::eq(&**x, self) || x.outside(), _ => false }))
     }
     /// What it is a part of, or itself.
@@ -514,14 +557,14 @@ impl Ext {
     fn alone(&self) -> bool { self.root.ptr_eq(&Weak::new()) }
     /// What it is a part of, if that is still there and may be changed.
     pub fn top(&self) -> Option<Rc<Ext>> { if self.shared || self.far.get() || self.ptr.get().is_null() { return None; } self.root.upgrade().filter(|r| !r.shared && !r.ptr.get().is_null() && !r.busy.get()) }
-    fn home(&self) -> Home { [self.me.as_ptr(), self.root.as_ptr()] }
+    pub fn home(&self) -> Home { [self.me.as_ptr(), self.root.as_ptr()] }
     /// What is in a value that is about to be overwritten, as far as nobody else has it.
     fn shed(&self) -> Vec<V> {
         if !self.vt.drops || !self.opens() || self.busy.get() || vacant_at(self.ptr.get() as usize, self.vt.size) { return vec![]; }
         let Some(o) = self.open() else { return vec![] };
         let (home, mut l) = (Some(self.home()), vec![]);
         let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(x) = v { if x.vt.drops { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } } };
-        match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => a.v.borrow_mut().iter_mut().for_each(one), V::M(m) => m.m.borrow_mut().values_mut().for_each(one), _ => {} }
+        match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => if let Some(V::Ext(_)) = a.v.first() { a.v.borrow_mut().iter_mut().for_each(one) }, V::M(m) => m.m.borrow_mut().values_mut().for_each(one), _ => {} }
         l.into_iter().filter_map(|x| x.ended()).collect()
     }
     /// All of a value that belongs to us.
@@ -536,8 +579,9 @@ impl Ext {
     fn now(&self) -> Option<Rc<Ext>> { if !self.ptr.get().is_null() { return None; } let n = self.went.borrow().upgrade()?; n.now().or(Some(n)) }
     fn follow(&self, to: &Rc<Ext>) {
         self.ptr.set(std::ptr::null_mut()); *self.went.borrow_mut() = Rc::downgrade(to);
-        let (seen, parts) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()));
+        let (seen, parts, kids) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take());
         if let Some(o) = seen.filter(|o| !lone(o)) { if let Some(n) = to.open() { follow(&o, &n, true); } }
+        if kids.any(|k| !lone(k)) { if let Some(V::A(n)) = to.open() { for (i, k) in kids.all() { if lone(&k) { continue; } if let Some(n) = n.v.get(i) { follow(&k, &n, true); } } } }
         let Some(base) = self.mem.as_ref().map(|m| m.ptr.get() as usize) else { return };
         for p in parts { let d = (p.ptr.get() as usize).wrapping_sub(base); if d >= self.vt.size.max(1) || lone_part(&p) { continue; }
             let root = if to.root.strong_count() > 0 { to.root.clone() } else { to.me.clone() };
@@ -553,17 +597,18 @@ impl Ext {
             match v {
                 V::Ext(x) => if !x.shared && !x.ptr.get().is_null() && x.far.get() || at_home(v, home) { x.ptr.set(std::ptr::null_mut()); x.gone(); },
                 V::D(d) => if let Ok(f) = d.f.try_borrow() { f.iter().for_each(|v| all(v, home)) },
-                V::A(a) => if let Ok(a) = a.v.try_borrow() { a.iter().for_each(|v| all(v, home)) },
+                V::A(a) => { a.v.any(|v| { all(v, home); false }); }
                 V::M(m) => if let Ok(m) = m.m.try_borrow() { m.values().for_each(|v| all(v, home)) },
                 _ => {}
             }
         }
         let (seen, parts) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()));
+        for (_, k) in self.kids.take().all() { all(&k, me); }
         if let Some(v) = seen { all(&v, me); }
         for x in parts { all(&V::Ext(x), me); }
     }
     /// Somebody looked into it, so there can be handles to what is in there.
-    pub fn looked(&self) -> Option<Weak<Ext>> { if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) { Some(self.me.clone()) } else { None } }
+    pub fn looked(&self) -> Option<Weak<Ext>> { if !self.shared && self.knows() { Some(self.me.clone()) } else { None } }
     /// It was moved out of here, and now that is it again.
     fn back(&self, now: &Ext) -> bool {
         let (Some(m), Some(n)) = (&self.mem, &now.mem) else { return false };
@@ -572,6 +617,7 @@ impl Ext {
     }
     /// Drops what is left of a value that a part was moved out of.
     fn rest(&self, home: Option<Home>) {
+        drop(self.kids.take());
         let Some(o) = self.seen.borrow_mut().take() else { return };
         let mut l = vec![];
         let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(_) = v { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } };
@@ -585,33 +631,38 @@ impl Ext {
     fn owners_first(&self) -> Option<()> {
         for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) {
             let now = o.now(); let o = now.as_ref().unwrap_or(o); let top = o.root.upgrade(); let o = top.as_deref().unwrap_or(o); if o.busy.get() || std::ptr::eq(o, self) { continue; }
-            /* In the middle of a `mem::swap` nothing is there. */ if (o.seen.borrow().is_some() || !o.parts.borrow().is_empty()) && !vacant_at(o.ptr.get() as usize, o.vt.size) { o.flush()?; }
+            /* In the middle of a `mem::swap` nothing is there. */ if o.knows() && !vacant_at(o.ptr.get() as usize, o.vt.size) { o.flush()?; }
             // What it was made from is read again as well, see `touched`, though this one may be gone.
             if !o.shared { o.owners_first()?; }
         } } }
         Some(())
     }
-    /// Memory gets what the interpreter changed. `None` if that is not possible.
-    pub fn flush(&self) -> Option<()> {
-        if self.shared || self.busy.get() || crate::again::forgetting() { return Some(()); }
-        for x in self.parts.borrow().iter() { x.flush()?; }
-        let Some(v) = self.seen.borrow().clone() else { return Some(()) };
-        let Some((p, vt)) = self.level() else { return Some(()) };
-        let Some(s) = &vt.store else { return Some(()) };
+    /// While `f` writes something in here. `Some(false)`: it was there already.
+    pub(crate) fn storing(&self, f: impl FnOnce() -> Option<bool>) -> (Option<bool>, Option<Stored>) {
         self.busy.set(true);
-        if self.owners_first().is_none() { self.busy.set(false); return None; }
+        if self.owners_first().is_none() { self.busy.set(false); return (None, None); }
         // That was the end of it.
-        if self.seen.borrow().is_none() { self.busy.set(false); return Some(()); }
+        if !self.knows() { self.busy.set(false); return (Some(false), None); }
         let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() });
         // What goes to where it belongs is moved, whatever we do that for.
         let _l = crate::rt::Looks::set(false);
         let was = FLUSH.with(|f| f.replace((id, 0)));
-        let r = self.within(|| unsafe { s(p as *mut (), &v) });
+        let r = self.within(f);
         FLUSH.with(|f| f.set((was.0, id)));
-        struct End((u64, u64)); impl Drop for End { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
-        let _end = End(was);
         self.busy.set(false);
         if r != Some(false) && self.outside() { crate::again::did(); }
+        (r, Some(Stored(was)))
+    }
+    /// Memory gets what the interpreter changed. `None` if that is not possible.
+    pub fn flush(&self) -> Option<()> {
+        if self.shared || self.busy.get() || crate::again::forgetting() { return Some(()); }
+        for x in self.parts.borrow().iter() { x.flush()?; }
+        if !self.kids.borrow().is_empty() { let l = self.kids.borrow().held(); crate::list::write(self, l)?; }
+        let Some(v) = self.seen.borrow().clone() else { return Some(()) };
+        let Some((p, vt)) = self.level() else { return Some(()) };
+        let Some(s) = &vt.store else { return Some(()) };
+        let (r, _end) = self.storing(|| unsafe { s(p as *mut (), &v) });
+        if let (Some(false), V::A(a), Some(me)) = (r, &v, self.me.upgrade()) { let had = self.seen.borrow_mut().take(); let one = Rc::strong_count(a) <= 2; if if one { a.v.lone() } else { a.v.back(me) } { *self.arr.borrow_mut() = Rc::downgrade(a); drop(had); } else { *self.seen.borrow_mut() = had; } }
         if r? { self.refresh(); if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
     }
@@ -628,12 +679,15 @@ impl Ext {
     /// The interpreter sees what compiled code changed.
     pub fn refresh(&self) {
         for x in self.parts.borrow().iter() { x.refresh(); }
+        crate::list::refresh(self);
         let Some(old) = self.seen.borrow().clone() else { return };
         let Some((p, vt)) = self.level() else { return };
-        graft(&old, self.within(|| unsafe { vt.open.unwrap()(p) }));
+        graft(&old, self.fresh(p, vt));
+        // A list may be nothing but the place where it is again.
+        if matches!(&old, V::A(a) if a.v.views(self)) { self.sees(old); }
     }
     /// The memory behind it is about to go away.
-    pub fn close(&self) { *self.seen.borrow_mut() = None; if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
+    pub fn close(&self) { self.leave(); let k = (self.seen.borrow_mut().take(), self.kids.take()); drop(k); if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
     /// The same for a reference that is over, and for all that is known of what is in there.
     fn end(&self) { if let Ok(p) = self.parts.try_borrow() { for x in p.iter() { x.end(); } } self.close(); }
     /// Compiled code had a `&mut` to it.
@@ -757,7 +811,7 @@ fn follow(old: &V, new: &V, part: bool) {
     let open = if let V::Ext(b) = new { b.open() } else { None };
     match (old, open.as_ref().unwrap_or(new)) {
         (V::D(a), V::D(b)) if a.tid == b.tid && a.var.get() == b.var.get() => for (a, b) in a.f.borrow().iter().zip(b.f.borrow().iter()) { follow(a, b, part); },
-        (V::A(a), V::A(b)) => for (a, b) in a.v.borrow().iter().zip(b.v.borrow().iter()) { follow(a, b, part); },
+        (V::A(a), V::A(b)) => a.v.pairs(&b.v, |a, b| follow(a, b, part)),
         (V::M(a), V::M(b)) => for (k, a) in a.m.borrow().iter() { if let Some(b) = b.m.borrow().get(k) { follow(a, b, part); } },
         _ => {}
     }
@@ -770,6 +824,20 @@ pub fn graft(old: &V, new: V) {
     let _o = Older(OLD.with(|o| o.replace(true)));
     graft_in(old, new)
 }
+// Someone may hold a pointer to this very field: it stays the same pointer.
+pub fn kept_as(o: &V, n: V) -> V {
+    match (o, &n) {
+        (V::Ext(a), V::Ext(b)) if a.at(b.addr(), b.vt.id) => { a.refresh(); o.clone() }
+        // A list that grew when it was written back is somewhere else now, and so is what is in
+        // it. Whoever has one of its elements has to know.
+        (V::Ext(a), V::Ext(b)) if a.vt.id == b.vt.id && !a.addr().is_null() && !a.alone() && a.root.ptr_eq(&b.root) => { a.ptr.set(b.ptr.get()); a.refresh(); o.clone() }
+        // It was lent to compiled code as a part of something, and is back.
+        (V::Ext(a), V::Ext(b)) if a.back(b) => o.clone(),
+        (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) | (V::D(_), V::D(_)) => { graft(o, n); o.clone() }
+        // It went there. Somebody may still look at it, as `sort` does in `l.push(x); l.sort()`.
+        _ => { if matches!((o, &n), (V::Ext(a), V::Ext(_)) if a.ptr.get().is_null()) || matches!((o, &n), (V::S(_) | V::A(_) | V::D(_) | V::M(_), V::Ext(_))) { if !lone(o) { follow(o, &n, false); } } n }
+    }
+}
 fn graft_in(old: &V, new: V) {
     // Compiled code only put them in another order: these are the very same ones.
     fn moved(o: &[V], n: &[V]) -> bool {
@@ -778,31 +846,18 @@ fn graft_in(old: &V, new: V) {
         let had: std::collections::HashSet<usize> = o.iter().map(id).filter(|i| *i != 0).collect();
         n.iter().any(|n| had.contains(&id(n)))
     }
-    // Someone may hold a pointer to this very field: it stays the same pointer.
-    fn keep(o: &V, n: V) -> V {
-        match (o, &n) {
-            (V::Ext(a), V::Ext(b)) if a.at(b.addr(), b.vt.id) => { a.refresh(); o.clone() }
-            // A list that grew when it was written back is somewhere else now, and so is what is in
-            // it. Whoever has one of its elements has to know.
-            (V::Ext(a), V::Ext(b)) if a.vt.id == b.vt.id && !a.addr().is_null() && !a.alone() && a.root.ptr_eq(&b.root) => { a.ptr.set(b.ptr.get()); a.refresh(); o.clone() }
-            // It was lent to compiled code as a part of something, and is back.
-            (V::Ext(a), V::Ext(b)) if a.back(b) => o.clone(),
-            (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) | (V::D(_), V::D(_)) => { graft(o, n); o.clone() }
-            // It went there. Somebody may still look at it, as `sort` does in `l.push(x); l.sort()`.
-            _ => { if matches!((o, &n), (V::Ext(a), V::Ext(_)) if a.ptr.get().is_null()) || matches!((o, &n), (V::S(_) | V::A(_) | V::D(_) | V::M(_), V::Ext(_))) { if !lone(o) { follow(o, &n, false); } } n }
-        }
-    }
     // Built for one call, and now it is taken apart again. By then nobody else may have it, who would write that back.
     let new = match (old, &new) { (V::A(_) | V::M(_) | V::S(_) | V::D(_), V::Ext(b)) if b.whole() => match b.open() { Some(n) if std::mem::discriminant(&n) == std::mem::discriminant(old) => { drop(new); n } _ => new }, _ => new };
-    let list = |a: &RefCell<Vec<V>>, b: &RefCell<Vec<V>>| { let o = std::mem::take(&mut *a.borrow_mut()); let n = std::mem::take(&mut *b.borrow_mut()); if moved(&o, &n) { *a.borrow_mut() = n; return; } let r = n.into_iter().enumerate().map(|(i, n)| match o.get(i) { Some(o) => keep(o, n), None => n }).collect(); *a.borrow_mut() = r; };
+    let mix = |o: Vec<V>, n: Vec<V>| -> Vec<V> { if moved(&o, &n) { return n; } n.into_iter().enumerate().map(|(i, n)| match o.get(i) { Some(o) => kept_as(o, n), None => n }).collect() };
+    let list = |a: &RefCell<Vec<V>>, b: &RefCell<Vec<V>>| { let r = mix(a.take(), b.take()); *a.borrow_mut() = r; };
     match (old, &new) {
         (V::D(a), V::D(b)) if Rc::ptr_eq(a, b) => {}
         (V::D(a), V::D(b)) => { if a.var.get() == b.var.get() { list(&a.f, &b.f) } else { a.var.set(b.var.get()); a.f.swap(&b.f) } }
         (V::S(a), V::S(b)) if !Rc::ptr_eq(a, b) => a.swap(b),
-        (V::A(a), V::A(b)) if !Rc::ptr_eq(a, b) => list(&a.v, &b.v),
+        (V::A(a), V::A(b)) if !Rc::ptr_eq(a, b) => if a.v.become_(&b.v) { if let Some(x) = a.v.place() { x.sees(old.clone()); } } else { let r = mix(a.v.take(), b.v.take()); *a.v.borrow_mut() = r; },
         (V::M(a), V::M(b)) if !Rc::ptr_eq(a, b) => {
             let o = std::mem::take(&mut *a.m.borrow_mut()); let n = std::mem::take(&mut *b.m.borrow_mut());
-            let r = n.into_iter().map(|(k, n)| { let v = match o.get(&k) { Some(o) => keep(o, n), None => n }; (k, v) }).collect();
+            let r = n.into_iter().map(|(k, n)| { let v = match o.get(&k) { Some(o) => kept_as(o, n), None => n }; (k, v) }).collect();
             *a.m.borrow_mut() = r;
         }
         (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) => {}
@@ -845,7 +900,7 @@ pub fn same(new: &V, old: &V) -> bool {
         _ => false,
     }
 }
-pub struct Arr { pub v: RefCell<Vec<V>>, pub copy: bool, /** Of a `&mut [T]`, so it stays as long as it is. */ pub part: bool }
+pub struct Arr { pub v: Items, pub copy: bool, /** Of a `&mut [T]`, so it stays as long as it is. */ pub part: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
 pub struct MapV { pub m: RefCell<BTreeMap<K, V>>, pub set: bool }
 pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
@@ -900,7 +955,7 @@ pub fn lends(v: &V) -> bool {
     fn deep(v: &V, n: u32) -> bool {
         match v {
             V::Ext(x) => x.whole() && x.vt.size > 0 && x.vt.prim.is_none() && !["alloc::", "std::path::", "std::ffi::", "std::collections::"].iter().any(|s| x.vt.rust().starts_with(s)),
-            V::D(d) if n > 0 => d.f.borrow().iter().any(|v| deep(v, n - 1)), V::A(a) if n > 0 => a.v.borrow().iter().take(4).any(|v| deep(v, n - 1)), _ => false,
+            V::D(d) if n > 0 => d.f.borrow().iter().any(|v| deep(v, n - 1)), V::A(a) if n > 0 && !a.v.is_view() => a.v.borrow().iter().take(4).any(|v| deep(v, n - 1)), _ => false,
         }
     }
     deep(v, 5)
@@ -921,12 +976,12 @@ fn move_in() {
 pub fn written_back(a: &mut [V]) {
     // `f(&list, &list[0])`: the one argument is in the other, which will be moved into something that is made for this call.
     if a.len() > 1 && a.iter().any(|v| matches!(v, V::A(_) | V::M(_) | V::D(_))) {
-        fn within(x: &Rc<Ext>, v: &V) -> bool { match v { V::Ext(y) => Rc::ptr_eq(x, y), V::A(a) => a.v.borrow().iter().any(|v| within(x, v)), V::D(d) => d.f.borrow().iter().any(|v| within(x, v)), V::M(m) => m.m.borrow().iter().any(|(k, v)| within(x, &k.0) || within(x, v)), _ => false } }
+        fn within(x: &Rc<Ext>, v: &V) -> bool { match v { V::Ext(y) => Rc::ptr_eq(x, y), V::A(a) => a.v.any(|v| within(x, v)), V::D(d) => d.f.borrow().iter().any(|v| within(x, v)), V::M(m) => m.m.borrow().iter().any(|(k, v)| within(x, &k.0) || within(x, v)), _ => false } }
         for i in 0..a.len() { let c = match &a[i] { V::Ext(x) if x.whole() && Rc::strong_count(x) > 1 && a.iter().any(|v| !matches!(v, V::Ext(_)) && within(x, v)) => x.dup(), _ => None }; if let Some(c) = c { a[i] = c; } }
     }
     // One that the interpreter has made may be waiting in that list, too: `l.push(x); l[0].cmp(&l[1])`.
     if a.len() < 2 || !a.iter().any(|v| match v { V::Ext(x) => x.whole(), v => same_one(v) != 0 }) { return; }
-    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, V::D(d) => d.f.borrow().iter().for_each(sync), V::A(a) => { let l = a.v.borrow(); if l.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { l.iter().for_each(sync) } } V::M(m) => m.m.borrow().iter().for_each(|(k, v)| { sync(&k.0); sync(v) }), _ => {} } }
+    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, V::D(d) => d.f.borrow().iter().for_each(sync), V::A(a) => if let Some(x) = a.v.place() { if !x.whole() { x.sync(); } } else { let l = a.v.borrow(); if l.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { l.iter().for_each(sync) } } V::M(m) => m.m.borrow().iter().for_each(|(k, v)| { sync(&k.0); sync(v) }), _ => {} } }
     a.iter().for_each(sync);
     if went_any() { for v in a { *v = here(v.clone()); } }
 }
@@ -984,7 +1039,7 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::Str(x), V::S(y)) => (**x).cmp(y.borrow().as_str()),
         (V::S(x), V::Str(y)) => x.borrow().as_str().cmp(y),
         (V::S(x), V::S(y)) => if Rc::ptr_eq(x, y) { Ordering::Equal } else { x.borrow().cmp(&y.borrow()) },
-        (V::A(x), V::A(y)) => cmp_l(&x.v, &y.v),
+        (V::A(x), V::A(y)) => { let (a, b) = (x.v.borrow().to_vec(), y.v.borrow().to_vec()); cmp_s(&a, &b) },
         // Keys that only have another order: a `HashMap` has none, and for others see `ranked`.
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ) || way(x.tid, crate::prog::ORD) && !asks_same() && !SORTS.with(|s| s.get()) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::NO_ORD) && !asks_same() && !ODD.with(|o| o.replace((o.get().0, o.get().1, true)).2) => cmp_v(a, b),
@@ -1039,20 +1094,22 @@ pub fn tuple(v: Vec<V>) -> V { data(TUPLE, 0, v) }
 pub fn data(tid: u32, var: u32, f: Vec<V>) -> V { V::D(Rc::new(Data { tid, var: Cell::new(var), f: RefCell::new(f) })) }
 pub fn string(s: impl Into<String>) -> V { V::S(Rc::new(RefCell::new(s.into()))) }
 pub fn sstr(s: &str) -> V { V::Str(Rc::from(s)) }
-pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: RefCell::new(v), copy: false, part: false })) }
+pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: Items::new(v), copy: false, part: false })) }
 pub fn us(n: usize) -> V { V::Int(n as i64, T::Usize) }
 pub fn map(m: BTreeMap<K, V>, set: bool) -> V { V::M(Rc::new(MapV { m: RefCell::new(m), set })) }
 pub fn ord(o: Ordering) -> V { data(ORDERING, match o { Ordering::Less => 0, Ordering::Equal => 1, _ => 2 }, vec![]) }
 pub fn it(i: It) -> V { V::It(Rc::new(RefCell::new(i))) }
 
 impl V {
+    /// A number or the like: whoever has it has all of it.
+    pub fn is_plain(&self) -> bool { !self.is_obj() && !matches!(self, V::Ext(_)) }
     pub fn is_ptr(&self) -> bool { matches!(self, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(self, V::Ext(x) if x.vt.prim.is_some() || x.vt.open.is_some()) }
     /// Has its own identity, so `&mut` can just share it.
     pub fn is_obj(&self) -> bool { matches!(self, V::S(_) | V::A(_) | V::D(_) | V::M(_) | V::It(_) | V::Ext(_)) }
     /// The same again, and nothing of it is shared. `None` if something in there has no `clone`.
     pub fn twin(&self) -> Option<V> {
         Some(match self {
-            V::A(a) => { let l = a.v.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?; V::A(Rc::new(Arr { v: RefCell::new(l), copy: a.copy, part: false })) }
+            V::A(a) => { let l = a.v.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?; V::A(Rc::new(Arr { v: Items::new(l), copy: a.copy, part: false })) }
             V::D(d) => data(d.tid, d.var.get(), d.f.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?),
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| Some((K(k.0.twin()?), v.twin()?))).collect::<Option<BTreeMap<K, V>>>()?, m.set),
             V::Ext(x) => match x.dup() { Some(v) => v, None if x.opens() && x.vt.key.is_empty() => x.open()?.twin()?, None => return None },
@@ -1062,7 +1119,7 @@ impl V {
     pub fn deep(&self) -> V {
         match self {
             V::S(s) => string(s.borrow().clone()),
-            V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(V::deep).collect()), copy: a.copy, part: false })),
+            V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().iter().map(V::deep).collect()), copy: a.copy, part: false })),
             V::D(d) => { if way(d.tid, crate::prog::CLONE) { ODD.with(|o| o.set((o.get().0, true, o.get().2))); } data(d.tid, d.var.get(), d.f.borrow().iter().map(V::deep).collect()) }
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| (K(k.0.deep()), v.deep())).collect(), m.set),
             V::It(i) => it(i.borrow().dup()),

@@ -1053,7 +1053,7 @@ impl<'p> Lw<'p> {
             n if m.tokens.is_empty() && OF_CLAP.iter().any(|c| c.0 == n) => N::Host(Rc::from(format!("env {}", OF_CLAP.iter().find(|c| c.0 == n).unwrap().1)), vec![], None),
             "include_bytes" => {
                 let Ok(f) = m.parse_body::<syn::LitStr>() else { return N::Unsupported("include_bytes! of this".into()) };
-                match self.p.dirs.get(self.module).and_then(|d| std::fs::read(d.join(f.value())).ok()) { Some(s) => N::Const(V::A(Rc::new(Arr { v: std::cell::RefCell::new(s.into_iter().map(|b| V::Int(b as i64, T::U8)).collect()), copy: true, part: false }))), None => N::Unsupported("include_bytes! file".into()) }
+                match self.p.dirs.get(self.module).and_then(|d| std::fs::read(d.join(f.value())).ok()) { Some(s) => N::Const(V::A(Rc::new(Arr { v: crate::value::Items::new(s.into_iter().map(|b| V::Int(b as i64, T::U8)).collect()), copy: true, part: false }))), None => N::Unsupported("include_bytes! file".into()) }
             }
             "include_str" => {
                 let Ok(f) = m.parse_body::<LitStr>() else { return bad(&name) };

@@ -265,7 +265,7 @@ impl In {
         match v {
             V::PStack(i) => self.stack[*i as usize].clone(),
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
-            V::PIdx(a, i) => a.v.borrow()[*i as usize].clone(),
+            V::PIdx(a, i) => a.v.get(*i as usize).unwrap_or(V::Unit),
             V::PMap(m) => m.0.m.borrow().get(&K(m.1.clone())).cloned().unwrap_or(V::Unit),
             v => v.clone(),
         }
@@ -274,7 +274,7 @@ impl In {
         loop { v = here(v); v = match &v {
             V::PStack(i) => self.stack[*i as usize].clone(),
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
-            V::PIdx(a, i) => a.v.borrow()[*i as usize].clone(),
+            V::PIdx(a, i) => a.v.get(*i as usize).unwrap_or(V::Unit),
             V::PMap(m) => m.0.m.borrow().get(&K(m.1.clone())).cloned().unwrap_or(V::Unit),
             V::Ext(x) if x.vt.prim.is_some() => return x.prim().unwrap_or(v),
             V::Ext(x) if x.opens() => return x.open().unwrap_or(v),
@@ -305,7 +305,7 @@ impl In {
         match &v {
             V::D(d) if self.p.types[d.tid as usize].copy => data(d.tid, d.var.get(), d.f.borrow().iter().map(|x| self.copy(x.clone())).collect()),
             V::Ext(x) if x.vt.copy => x.prim().or_else(|| x.dup()).unwrap_or(v),
-            V::A(a) if a.copy => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(|x| self.copy(x.clone())).collect()), copy: true, part: false })),
+            V::A(a) if a.copy => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().iter().map(|x| self.copy(x.clone())).collect()), copy: true, part: false })),
             _ => v,
         }
     }
@@ -332,8 +332,8 @@ impl In {
     }
     fn index(&mut self, b: V, i: V) -> R {
         match (&b, &i) {
-            (V::A(a), V::Int(..)) => { let a = a.v.borrow(); let i = self.idx(&i, a.len())?; Ok(a[i].clone()) }
-            (V::A(a), V::Range(r)) => { let v = a.v.borrow(); let (s, e) = self.bounds(r, v.len())?; Ok(arr(v[s..e].to_vec())) }
+            (V::A(a), V::Int(..)) => { let i = self.idx(&i, a.v.len())?; match a.v.get(i) { Some(v) => Ok(v), None => un("an element that is gone") } }
+            (V::A(a), V::Range(r)) => { let (s, e) = self.bounds(r, a.v.len())?; Ok(a.v.slice(s..e, false).unwrap_or_else(|| arr(a.v.some(s..e)))) }
             (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
             (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
@@ -365,7 +365,7 @@ impl In {
             Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } if matches!(b, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&b); } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
             Pl::Index(b, i) => {
                 let me = self.reach(b)?; let i = self.ev(i)?; let i = self.d(i); let me = here(me); if matches!(me, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&me); } let at = home(&me); let b = self.list_mut(me.clone())?;
-                match &b { V::A(a) => { let old = { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; let v = as_was(&a[i], v); std::mem::replace(&mut a[i], v) }; over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
+                match &b { V::A(a) => { let i = self.idx(&i, a.v.len())?; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if a.v.set(i, &v) { return Ok(()); } let old = std::mem::replace(&mut a.v.borrow_mut()[i], v); over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
             }
             Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
             Pl::Wild => {}
@@ -382,7 +382,7 @@ impl In {
             (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.rust())); } }
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } let v = as_was(cur, v); self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => { let x = &mut d.f.borrow_mut()[*i as usize]; *x = as_was(x, v); }
-            (V::PIdx(a, i), _) => { let x = &mut a.v.borrow_mut()[*i as usize]; *x = as_was(x, v); }
+            (V::PIdx(a, i), _) => { let i = *i as usize; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if !a.v.set(i, &v) { a.v.borrow_mut()[i] = v; } }
             (V::S(a), V::Str(b)) => *a.borrow_mut() = b.to_string(),
             (V::PMap(m), _) => { m.0.m.borrow_mut().insert(K(m.1.clone()), v); }
             (V::D(a), V::D(b)) => if !Rc::ptr_eq(a, b) { let f = b.f.borrow().clone(); a.var.set(b.var.get()); *a.f.borrow_mut() = f; },
@@ -412,7 +412,7 @@ impl In {
     }
     /// What changed in parts of lists goes back to where it belongs.
     #[inline(never)]
-    fn settle(&mut self, n: usize) { while self.parts.len() > n { let (to, at, l) = self.parts.pop().unwrap(); let l = l.v.borrow().clone(); let mut to = to.v.borrow_mut(); if let Some(t) = to.get_mut(at..at + l.len()) { t.clone_from_slice(&l); } } }
+    fn settle(&mut self, n: usize) { while self.parts.len() > n { let (to, at, l) = self.parts.pop().unwrap(); let l = l.v.borrow().to_vec(); let mut to = to.v.borrow_mut(); if let Some(t) = to.get_mut(at..at + l.len()) { t.clone_from_slice(&l); } } }
     /// What `*e` changes. A `Box` is what is in it, so for `**x` that may be where `x` points to.
     fn spot(&mut self, e: &N) -> R {
         fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x, _) | N::Field(x, _) => still(x), _ => false } }
@@ -430,7 +430,7 @@ impl In {
         if !self.p.guards && !matches!(n, N::Index(..)) { return self.ev(n); }
         match n {
             N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if v.is_obj() || v.is_ptr() { v } else { V::PField(d, i) }) } Err(b) => self.field_of(b, f) } }
-            N::Index(b, i) => { let me = self.reach(b)?; let i = self.evd(i)?; let me = here(me); let b = self.list_mut(me.clone())?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.borrow().len())?; let c = l.v.borrow()[n].clone(); return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
+            N::Index(b, i) => { let me = self.reach(b)?; let i = self.evd(i)?; let me = here(me); let b = self.list_mut(me.clone())?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.len())?; let Some(c) = l.v.get(n) else { return un("an element that is gone") }; return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
             // `**x`, where `x` is a reference: the inner one only follows that.
             N::Deref(x, _) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
             _ => self.ev(n),
@@ -457,7 +457,7 @@ impl In {
             Pl::Index(b, i) => {
                 let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
                 let V::A(a) = &b else { return self.index_mut(me, b, i) };
-                let n = self.idx(&i, a.v.borrow().len())?; let c = a.v.borrow()[n].clone();
+                let n = self.idx(&i, a.v.len())?; let Some(c) = a.v.get(n) else { return un("an element that is gone") };
                 if c.is_obj() || c.is_ptr() { c } else { V::PIdx(a.clone(), n as u32) }
             }
             Pl::Deref(e, _) => self.spot(e)?,
@@ -499,15 +499,15 @@ impl In {
                         true
                     }
                     V::A(a) => {
-                        let n = a.v.borrow().len();
+                        let n = a.v.len();
                         if rest.is_none() && n != ps.len() || n < ps.len() { return Ok(false); }
                         for (k, p) in ps.iter().enumerate() {
                             let i = if rest.map_or(false, |r| k >= r) { n - ps.len() + k } else { k };
-                            let x = a.v.borrow()[i].clone();
+                            let Some(x) = a.v.get(i) else { return un("an element that is gone") };
                             let x = if matches!(p, P::Bind(_, r, _) if r.get()) && !x.is_obj() && !x.is_ptr() { V::PIdx(a.clone(), i as u32) } else { x };
                             if !self.bind(p, x)? { return Ok(false); }
                         }
-                        if let (Some(s), Some(r)) = (slot, rest) { let x = arr(a.v.borrow()[*r..n - (ps.len() - r)].to_vec()); let i = self.base + *s as usize; self.stack[i] = x; }
+                        if let (Some(s), Some(r)) = (slot, rest) { let to = n - (ps.len() - r); let x = a.v.slice(*r..to, false).unwrap_or_else(|| arr(a.v.some(*r..to))); let i = self.base + *s as usize; self.stack[i] = x; }
                         true
                     }
                     V::Unit if *tup && ps.is_empty() => true,
@@ -571,9 +571,9 @@ impl In {
                 Ok(V::Unit)
             }
             N::Index(b, i) => {
-                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = a.v.borrow().get(*k as usize) { return Ok(v.clone()); } }
+                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = a.v.get(*k as usize) { return Ok(v); } }
                 let b = self.evd(b)?; let i = self.evd(i)?;
-                if let (V::A(a), V::Int(k, _)) = (&b, &i) { if let Some(v) = a.v.borrow().get(*k as usize) { return Ok(v.clone()); } }
+                if let (V::A(a), V::Int(k, _)) = (&b, &i) { if let Some(v) = a.v.get(*k as usize) { return Ok(v); } }
                 self.index(b, i)
             }
             N::Field(b, f) => {
@@ -583,7 +583,7 @@ impl In {
             }
             N::Assign(Pl::Index(b, i), e) => {
                 let v = self.ev(e)?;
-                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(t) = a.v.borrow_mut().get_mut(*k as usize) { *t = as_was(t, v); return Ok(V::Unit); } }
+                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { let k = *k as usize; if let Some(o) = a.v.get(k) { let v = as_was(&o, v); if !a.v.set(k, &v) { a.v.borrow_mut()[k] = v; } return Ok(V::Unit); } }
                 let N::Assign(p, _) = n else { unreachable!() };
                 self.store(p, v)?; Ok(V::Unit)
             }
@@ -672,8 +672,9 @@ impl In {
             N::Part(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
                 let (V::A(a), V::Range(r)) = (&b, &i) else { return if let V::Range(_) = &i { un("a `&mut` to a part of something that is not a list") } else { self.index(b, i) } };
-                let (s, e) = self.bounds(r, a.v.borrow().len())?;
-                let l = Rc::new(Arr { v: RefCell::new(a.v.borrow()[s..e].to_vec()), copy: false, part: true });
+                let (s, e) = self.bounds(r, a.v.len())?;
+                if let Some(v) = a.v.slice(s..e, true) { return Ok(v); }
+                let l = Rc::new(Arr { v: Items::new(a.v.some(s..e)), copy: false, part: true });
                 self.parts.push((a.clone(), s, l.clone())); V::A(l)
             }
             N::Within(x) => {
@@ -760,12 +761,12 @@ impl In {
                 }
                 data(*t, *v, f)
             }
-            N::Array(a, c) => { let mut f = Vec::with_capacity(a.len()); for x in a { f.push(self.ev(x)?); } V::A(Rc::new(Arr { v: RefCell::new(f), copy: *c, part: false })) }
+            N::Array(a, c) => { let mut f = Vec::with_capacity(a.len()); for x in a { f.push(self.ev(x)?); } V::A(Rc::new(Arr { v: Items::new(f), copy: *c, part: false })) }
             N::Repeat(e, k, c) => {
                 let v = self.ev(e)?;
                 let V::Int(k, _) = self.evd(k)? else { return un("array length") };
                 let f = if v.is_obj() { let mut l = vec![]; for _ in 1..k { l.push(self.cloned(&v)?); } if k > 0 { l.push(v); } l } else { vec![v; k as usize] };
-                V::A(Rc::new(Arr { v: RefCell::new(f), copy: *c, part: false }))
+                V::A(Rc::new(Arr { v: Items::new(f), copy: *c, part: false }))
             }
             N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
             N::Range(a, b, i) => { let a = match a { Some(a) => self.evd(a)?, None => V::Unit }; let b = match b { Some(b) => self.evd(b)?, None => V::Unit }; V::Range(Rc::new((a, b, *i))) }
@@ -796,7 +797,7 @@ impl In {
                     FK::Print | FK::Println => { crate::again::did(); if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { crate::again::did(); eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
-                    FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if !l.part && l.v.borrow().first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
+                    FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if !l.part && l.v.first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
             N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
@@ -916,7 +917,7 @@ impl In {
                 if self.p.way(d.tid, crate::prog::CLONE) { return un(format!("cloning a {key}, which has its own way")); }
                 let f = d.f.borrow().clone(); data(d.tid, d.var.get(), self.copy_all(&f)?)
             }
-            V::A(a) => { let l = a.v.borrow().clone(); V::A(Rc::new(Arr { v: RefCell::new(self.copy_all(&l)?), copy: a.copy, part: false })) }
+            V::A(a) => { let l = a.v.borrow().to_vec(); V::A(Rc::new(Arr { v: Items::new(self.copy_all(&l)?), copy: a.copy, part: false })) }
             _ => return un(format!("cloning a {} with something in it that has its own way", self.type_name(v))),
         })
     }
@@ -1053,10 +1054,10 @@ impl In {
             }
         })
     }
-    fn empty_like(&mut self, v: &V) -> R { Ok(match v { V::Char(_) => V::Char('\0'), V::A(a) if a.copy => { let l = { let l = a.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } o }; V::A(Rc::new(Arr { v: RefCell::new(l), copy: true, part: false })) } V::D(d) if d.tid == TUPLE => { let l = d.f.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } tuple(o) }, V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); return self.default(&t); } V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
+    fn empty_like(&mut self, v: &V) -> R { Ok(match v { V::Char(_) => V::Char('\0'), V::A(a) if a.copy => { let l = { let l = a.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } o }; V::A(Rc::new(Arr { v: Items::new(l), copy: true, part: false })) } V::D(d) if d.tid == TUPLE => { let l = d.f.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } tuple(o) }, V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); return self.default(&t); } V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
     /// Current value of `*r`, detached so that writing through `r` cannot change it.
     fn detach(&self, r: &V) -> V {
-        match self.strip(r.clone()) { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().clone()), copy: a.copy, part: false })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }
+        match self.strip(r.clone()) { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().to_vec()), copy: a.copy, part: false })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }
     }
     /// Something goes where `old` was taken from. If it cannot, that is put back: nobody
     /// must find a hole in memory of others.
@@ -1069,7 +1070,7 @@ impl In {
         if matches!(b, "take" | "swap" | "replace") && matches!(self.d(a[0].clone()), V::Ext(_)) { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("mem::{b}\nstd::mem::{b}"), &mut a, None) { return r; } }
         Ok(match b {
             // Compiled code that gets this takes it, and whoever lent it still has it.
-            "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.borrow().iter().any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); if ours(&v) { v.twin().unwrap_or(v) } else { v } }
+            "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); if ours(&v) { v.twin().unwrap_or(v) } else { v } }
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
             "take" => { let now = self.d(a[0].clone()); let fixed = matches!(self.strip(a[0].clone()), V::Ext(x) if x.vt.rust().starts_with('[')); let e = match &now { V::A(l) if fixed => { let l = l.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } arr(o) } V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.fill(&a[0], e, &old)?; old }
             "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.fill(&a[0], v, &old)?; old }

@@ -129,7 +129,7 @@ pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> {
 /// What an iterator from compiled code gives.
 pub fn items(l: Vec<V>) -> V { it(It::Own(l.into())) }
 /// An array: whoever gets one has a copy.
-pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: RefCell::new(a.v.take()), copy: true, part: false })); } v }
+pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: Items::new(a.v.take()), copy: true, part: false })); } v }
 pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }
 pub fn range_ok(v: &V, inclusive: bool, f: impl Fn(&V) -> bool) -> bool { matches!(v, V::Range(r) if r.2 == inclusive && f(&r.0) && f(&r.1)) }
 pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
@@ -154,7 +154,7 @@ pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && 
 /// So many of them?
 pub fn many(v: &V, n: usize) -> bool { list_of(v.clone()).map_or(false, |l| l.len() == n) }
 pub fn grows(v: &V) -> bool { match v { V::A(a) => !a.part, V::Ext(x) => !matches!(x.open(), Some(V::A(a)) if a.part), _ => true } }
-pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { let x = a.v.borrow().first().cloned(); x.as_ref().map_or(true, f) } else { false } }
+pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { let x = a.v.first(); x.as_ref().map_or(true, f) } else { false } }
 pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v) else { return None }; if d.tid != TUPLE { return None; } let f = d.f.borrow().clone(); f.try_into().ok() }
 pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow().clone(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
 pub fn vals() -> Vec<V> { vec![] }
@@ -247,7 +247,7 @@ pub(crate) struct Looks(bool);
 impl Looks { pub(crate) fn set(on: bool) -> Looks { Looks(LENT.with(|l| l.replace(on))) } }
 impl Drop for Looks { fn drop(&mut self) { LENT.with(|l| l.set(self.0)); } }
 /// Compiled code has taken nothing out of it.
-pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.borrow().iter().all(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)), _ => true } }
+pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.every(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)), _ => true } }
 pub(crate) fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }
 pub(crate) enum Before { Done(Option<bool>), Vacant, Look }
 pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
@@ -302,7 +302,7 @@ pub trait Known: Sized {
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, make: None, assign: None, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, make: None, assign: None, source: None, deref: None, row: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.
@@ -340,10 +340,10 @@ pub(crate) fn pointing(vt: &'static Vt, next: fn() -> &'static Vt) -> &'static V
 /// The table of a type whose shape we know, but whose parts may be anything: `Vec`,
 /// `Option`, tuples...
 #[macro_export]
-macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr) => {{
+macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr $(; $row:expr)?) => {{
     fn open($x: &$t) -> $crate::value::V { $open }
     fn store($y: &mut $t, $v: &$crate::value::V) -> Option<bool> { $store }
-    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), ..<$t as $crate::rt::Known>::SHAPED };
+    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), $(row: Some($row),)? ..<$t as $crate::rt::Known>::SHAPED };
     S
 }} }
 /// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to
@@ -935,12 +935,17 @@ impl Entry {
             f.live.set(false); let same = f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body);
             self.again(why, if same { "compiled" } else { "as it was before the edit" });
             if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
-            self.had = true;
+            self.had = true; self.undo(&a);
             return give(old, a);
         };
         self.again(why, "compiled");
-        self.had = true;
+        self.had = true; self.undo(&a);
         give(n, a)
+    }
+    /// What it changed right in memory is as it was before.
+    fn undo(&self, a: &[V]) {
+        let Some(r) = self.run.as_ref().filter(|r| r.changed()) else { return };
+        let _f = crate::again::Forget::new(); r.undo(); for v in a { if let V::Ext(x) = v { x.close(); } }
     }
     fn again(&self, why: &str, how: &str) {
         say_once(&format!("{}: not supported: {why}. It runs from the start, {how}", full(self.key)), "");
@@ -1088,7 +1093,7 @@ impl Host for Auto {
         fn unclear(v: &V, p: &Prog, deep: u32) -> bool {
             match v {
                 V::D(d) => p.types.get(d.tid as usize).map_or(false, |t| match &t.src { Some(syn::Item::Struct(s)) => s.generics.type_params().next().is_some(), Some(syn::Item::Enum(s)) => s.generics.type_params().next().is_some(), _ => false }) || deep < 4 && d.f.borrow().iter().any(|v| unclear(v, p, deep + 1)),
-                V::A(a) => deep < 4 && a.v.borrow().iter().take(3).any(|v| unclear(v, p, deep + 1)),
+                V::A(a) => deep < 4 && (0..3).any(|i| a.v.get(i).map_or(false, |v| unclear(&v, p, deep + 1))),
                 V::M(m) => deep < 4 && m.m.borrow().iter().take(3).any(|(_, v)| unclear(v, p, deep + 1)),
                 _ => false,
             }

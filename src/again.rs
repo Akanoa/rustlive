@@ -17,19 +17,39 @@ thread_local! {
     /// What the interpreter changed and has not written to memory yet is not worth anything.
     static FORGET: Cell<bool> = const { Cell::new(false) };
 }
-pub fn did() { DID.with(|d| d.set(true)); }
+pub fn did() { DID.with(|d| d.set(true)); UNDO.with(|u| u.borrow_mut().clear()); }
+/// How to take back what was changed right in memory.
+enum Undo { Bytes(*mut (), usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Push(*mut (), unsafe fn(*mut (), V) -> bool, V) }
+thread_local!(static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(vec![]) });
+fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
+/// Something plain of that size is written there.
+pub fn writes(p: *mut (), n: usize) { if n > 16 { return did(); } let mut b = [0; 16]; unsafe { std::ptr::copy_nonoverlapping(p as *const u8, b.as_mut_ptr(), n) }; note(Undo::Bytes(p, n, b)); }
+/// Anything that could be taken back? Then nothing may move.
+pub fn waits() -> bool { UNDO.with(|u| !u.borrow().is_empty()) }
+/// This list gets longer, or shorter by this one.
+pub fn grows(p: *mut (), cut: unsafe fn(*mut (), usize), n: usize) { note(Undo::Cut(p, cut, n)); }
+pub fn shrinks(p: *mut (), push: unsafe fn(*mut (), V) -> bool, v: &V) { note(Undo::Push(p, push, v.clone())); }
 pub fn born() -> u64 { BORN.with(|b| { b.set(b.get() + 1); b.get() }) }
 pub fn since() -> u64 { SINCE.with(|s| s.get()) }
 #[inline(always)]
 pub fn forgetting() -> bool { FORGET.with(|f| f.get()) }
 
 /// While one function runs. What it did counts for the one that called it as well.
-pub struct Try(bool, u64);
+pub struct Try(bool, u64, usize);
 impl Try {
-    pub fn new() -> Try { Try(DID.with(|d| d.replace(false)), SINCE.with(|s| s.replace(BORN.with(|b| b.get())))) }
+    pub fn new() -> Try { Try(DID.with(|d| d.replace(false)), SINCE.with(|s| s.replace(BORN.with(|b| b.get()))), UNDO.with(|u| u.borrow().len())) }
+    /// Memory is as it was when it began.
+    pub fn undo(&self) {
+        loop {
+            let Some(u) = UNDO.with(|u| { let mut u = u.borrow_mut(); if u.len() > self.2 { u.pop() } else { None } }) else { break };
+            unsafe { match u { Undo::Bytes(p, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Push(p, f, v) => { f(p, v); } } }
+        }
+    }
+    pub fn changed(&self) -> bool { UNDO.with(|u| u.borrow().len()) > self.2 }
     pub fn clean(&self) -> bool { !DID.with(|d| d.get()) }
 }
-impl Drop for Try { fn drop(&mut self) { if self.0 { did(); } SINCE.with(|s| s.set(self.1)); } }
+// Who called it may be compiled code, and where that was changed is gone soon: from here on it cannot be taken back.
+impl Drop for Try { fn drop(&mut self) { if self.0 || UNDO.with(|u| u.borrow().len()) > self.2 { did(); } SINCE.with(|s| s.set(self.1)); } }
 /// While this lives, changes are not written back.
 pub struct Forget;
 impl Forget { pub fn new() -> Forget { FORGET.with(|f| f.set(true)); Forget } }
@@ -39,15 +59,15 @@ impl Drop for Forget { fn drop(&mut self) { FORGET.with(|f| f.set(false)); } }
 pub fn kept(v: &V) -> V {
     match v {
         V::S(s) => V::S(Rc::new(RefCell::new(s.borrow().clone()))),
-        V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy, part: false })),
+        V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy, part: false })),
         V::D(d) => V::D(Rc::new(Data { tid: d.tid, var: Cell::new(d.var.get()), f: RefCell::new(d.f.borrow().iter().map(kept).collect()) })),
         V::M(m) => V::M(Rc::new(MapV { m: RefCell::new(m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), kept(v))).collect()), set: m.set })),
         v => v.clone(),
     }
 }
 /// Can it be kept like that? Iterators and closures go on where they were.
-pub fn keeps(v: &V) -> bool { match v { V::It(_) | V::Clo(_) | V::PStack(_) => false, V::A(a) => a.v.borrow().iter().all(keeps), V::D(d) => d.f.borrow().iter().all(keeps), V::M(m) => m.m.borrow().values().all(keeps), _ => true } }
-fn outside(v: &V) -> bool { match v { V::Ext(x) => x.outside(), V::A(a) => a.v.borrow().iter().any(outside), V::D(d) => d.f.borrow().iter().any(outside), V::M(m) => m.m.borrow().values().any(outside), V::It(_) | V::Clo(_) => true, _ => false } }
+pub fn keeps(v: &V) -> bool { match v { V::It(_) | V::Clo(_) | V::PStack(_) => false, V::A(a) => a.v.every(keeps), V::D(d) => d.f.borrow().iter().all(keeps), V::M(m) => m.m.borrow().values().all(keeps), _ => true } }
+fn outside(v: &V) -> bool { match v { V::Ext(x) => x.outside(), V::A(a) => a.v.place().map_or_else(|| a.v.any(outside), |x| x.outside()), V::D(d) => d.f.borrow().iter().any(outside), V::M(m) => m.m.borrow().values().any(outside), V::It(_) | V::Clo(_) => true, _ => false } }
 
 /// Compiled code with this name (`fs::write`, or a method of what comes first) gets these.
 /// `args` are the types that it takes.

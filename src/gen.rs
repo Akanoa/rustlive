@@ -438,7 +438,7 @@ fn to_v(t: &Type, e: &str) -> String {
     let a = args(t);
     match t {
         Type::Paren(p) => return to_v(&p.elem, e), Type::Group(p) => return to_v(&p.elem, e),
-        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_none() => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return list_v(&format!("{e}.iter()"), &see(&s.elem, "x", "true")); }
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_none() => return format!("Ext::own({e}, {})", shape_vt(t)),
         Type::Reference(r) if r.mutability.is_some() && boxed(&r.elem) => { let (t, e) = unboxed(&r.elem, format!("(&mut *{e})")); return to_v(&syn::parse_quote!(&'static mut #t), &e); }
         // A part of a list that is still there.
         Type::Reference(r) if r.mutability.is_some() && matches!(&*r.elem, Type::Slice(_)) => return format!("::rustlive::any::Shape::to_v({e})"),
@@ -549,7 +549,10 @@ fn shape_vt(t: &Type) -> String {
             }
         }
     };
-    format!("::rustlive::shape!({}; {open}, {store})", fixed(t))
+    // Of a list, each element is looked at by itself.
+    let one = match t { Type::Array(s) => Some((&*s.elem, "false")), Type::Reference(r) => if let Type::Slice(s) = &*r.elem { Some((&*s.elem, "true")) } else { None }, _ if matches!(ty_name(t).as_str(), "Vec" | "VecDeque") => a.first().map(|x| (x, "false")), _ => None };
+    let row = one.map_or(String::new(), |(x, sh)| format!("; ::rustlive::row!({}; |x| {}, |x, v| rt::Of::put(x, v, |x| {}, {}), {})", forever(t), see(x, "x", sh), see(x, "x", "false"), from_or_none(x), from_or_none(x)));
+    format!("::rustlive::shape!({}; {open}, {store}{row})", fixed(t))
 }
 /// Expression of type `Option<t>` from `v: V`.
 fn from_v(t: &Type, v: &str) -> Option<String> {
@@ -1932,7 +1935,7 @@ impl Gen {
                     if matches!(e, Type::TraitObject(_) | Type::ImplTrait(_)) { return None; }
                     if matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr") { if mu { return None; } a.push(ref_v(e, &n)); continue; }
                     if let (Type::Slice(s), true) = (e, mu) { a.push(format!("::rustlive::any::Shape::to_v(unsafe {{ rt::Of::recast::<&'static mut [{}]>(&mut *{n}) }})", fixed(&s.elem))); continue; }
-                    if let Type::Slice(s) = e { a.push(format!("arr(unsafe {{ rt::Of::recast::<{}>({n}) }}.iter().map(|x| {}).collect())", forever(&t), see(&s.elem, "x", "true"))); continue; }
+                    if let Type::Slice(_) = e { a.push(format!("Ext::own(unsafe {{ rt::Of::recast::<{}>({n}) }}, {})", forever(&t), shape_vt(&t))); continue; }
                     let (e, n) = if mu && boxed(e) { unboxed(e, format!("(&mut *{n})")) } else { (e.clone(), n) }; let e = &e;
                     // The value outlives this call; only the name of its lifetime is hidden.
                     let p = format!("unsafe {{ &*rt::erase::<_, {}>({} as *const _) }}", fixed(e), if mu { format!("(&mut *{n})") } else { n.clone() });

@@ -3,7 +3,7 @@
 #![cfg_attr(feature = "live", feature(specialization), allow(incomplete_features))]
 #[cfg(feature = "live")] pub mod any;
 #[cfg(feature = "live")] mod ask;
-pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
+pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; #[macro_use] pub mod list; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 

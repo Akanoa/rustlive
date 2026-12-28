@@ -59,6 +59,8 @@ macro_rules! backwards { ($t:ident) => {
 #[derive(Clone, PartialEq, Eq, Debug)] struct Unseen(u32);
 backwards!(Unseen);
 fn unseen(l: &[u32]) -> Vec<u32> { let mut v: Vec<(Unseen, u32)> = l.iter().map(|n| (Unseen(*n), *n)).collect(); v.sort(); v.into_iter().map(|x| x.1).collect() }
+/// It changes what it was given, and only then something comes up that cannot be interpreted.
+fn changed(l: &mut Vec<u32>, m: &mut [u8]) -> Vec<u32> { l[0] += 1; l.push(9); l.pop(); l.pop(); l.push(7); m[1] += 5; for x in m[1..].iter_mut() { *x *= 2; } let mut v: Vec<(Unseen, u32)> = l.iter().map(|n| (Unseen(*n), *n)).collect(); v.sort(); l.push(1); v.into_iter().map(|x| x.1).collect() }
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +71,7 @@ mod tests {
     #[test] fn t_times() { assert_eq!(times(), 5); }
     #[test] fn t_cloned() { assert_eq!(cloned(), 4); }
     #[test] #[ignore = "starts over: nothing says that there is an own order"] fn t_unseen() { assert_eq!(unseen(&[1, 3, 2]), [3, 2, 1]); }
+    #[test] #[ignore = "starts over: what it was given has to be as it was before"] fn t_changed() { let (mut l, mut m) = (vec![1, 3, 2], [1, 2, 3]); assert_eq!(changed(&mut l, &mut m), [7, 3, 2]); assert_eq!((l, m), (vec![2, 3, 7, 1], [1, 14, 6])); }
     #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_nan() { assert_eq!(nan(), (false, false, true, true)); }
     #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_set() { assert_eq!(set(), 1); }
     #[test] fn t_dedup() { assert_eq!(dedup(), 1); }
