@@ -26,6 +26,48 @@ pub mod reps {
     pub fn all<R: Rep>(mut r: R, n: usize) -> String { let mut s = String::new(); r.app(n, &mut s); if let Some(p) = r.plain() { s.push('='); s.push_str(&p); } s }
     pub fn every() -> Vec<String> { let c: Cow<str> = Cow::Owned("c$".to_string()); vec![all("a", 2), all(Cow::Borrowed("b"), 1), all(&c, 2), all(&"d".to_string(), 1)] }
 }
+/// Two halves of a list, both to be changed.
+pub mod split { use super::{Bare, Own};
+    pub fn sort(a: &mut [i32]) { let n = a.len(); if n < 2 { return; } let (l, r) = a.split_at_mut(n / 2); sort(l); sort(r); let (mut x, mut i, mut j) = (Vec::with_capacity(n), 0, 0); while i < l.len() || j < r.len() { if j == r.len() || i < l.len() && l[i] <= r[j] { x.push(l[i]); i += 1; } else { x.push(r[j]); j += 1; } } a.copy_from_slice(&x); }
+    pub fn trade(a: &mut Vec<Own>, b: &mut [Bare]) { { let (l, r) = a.split_at_mut(2); std::mem::swap(&mut l[0], &mut r[1]); l[1].n += r[0].n; for x in r.iter_mut() { x.s.push('r'); } } a[0].n = 9; let (x, y) = b.split_at_mut(1); std::mem::swap(&mut x[0], &mut y[0]); y[1].0.push('?'); }
+    pub fn ends(a: &mut [u8]) -> Option<u8> { if let Some((f, r)) = a.split_first_mut() { *f += 1; r[0] = *f; if let Some((l, _)) = r.split_last_mut() { *l = 0; } } a.first().copied() }
+    pub fn quick(a: &mut [i32]) { if a.len() < 2 { return; } let p = part(a); let (l, r) = a.split_at_mut(p); quick(l); quick(&mut r[1..]); }
+    fn part(a: &mut [i32]) -> usize { let e = a.len() - 1; let mut i = 0; for j in 0..e { if a[j] < a[e] { a.swap(i, j); i += 1; } } a.swap(i, e); i }
+}
+/// Something of `std` that writes into what we have, for as long as it lives.
+pub mod into { use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write}; use std::fmt::Write as _;
+    pub struct Log<'a> { to: BufWriter<&'a mut Vec<u8>>, n: usize }
+    impl<'a> Log<'a> { pub fn new(to: &'a mut Vec<u8>) -> Self { Log { to: BufWriter::new(to), n: 0 } } pub fn line(&mut self, s: &str) -> std::io::Result<()> { self.n += 1; writeln!(self.to, "{} {s}", self.n) } }
+    pub fn logs(l: &[&str]) -> (Vec<u8>, usize) { let mut b = vec![b'>']; let mut g = Log::new(&mut b); for s in l { g.line(s).unwrap(); } g.to.flush().unwrap(); let n = g.n; drop(g); b.push(b'.'); (b, n) }
+    pub fn fill(b: &mut [u8], n: u8) -> u64 { let mut c = Cursor::new(b); for i in 0..n { c.write_all(&[i, i]).unwrap(); } c.seek(SeekFrom::Start(1)).unwrap(); c.write_all(b"z").unwrap(); c.position() }
+    pub fn both(n: usize) -> (Vec<u8>, String, Vec<u8>) { let mut v = Vec::new(); { let mut w = BufWriter::with_capacity(4, &mut v); for i in 0..n { write!(w, "{i},").unwrap(); } } let k = v.len(); let mut c = Cursor::new(&mut v); c.set_position(k as u64); c.write_all(b"end").unwrap(); let mut s = String::new(); c.set_position(1); c.read_to_string(&mut s).unwrap(); let mut two = [0; 2]; (&v[..]).read_exact(&mut two).unwrap(); (v, s, two.to_vec()) }
+    pub fn text(l: &[u32]) -> String { let mut s = String::from("["); { let r = &mut s; for x in l { write!(r, "{x};").unwrap(); } } s.push(']'); s }
+    pub fn lines(s: &mut String, l: &[&str]) -> usize { let at = s.len(); s.extend(l.iter().map(|x| x.to_uppercase())); let d: String = s.drain(..at).collect(); s.push_str(&d); d.len() }
+    pub fn drained(v: &mut Vec<u8>, s: &mut String) -> (Vec<u8>, String) { let a = v.drain(1..3).map(|x| x * 2).collect(); let t = s.drain(..1).rev().collect(); v.push(9); s.push('!'); (a, t) }
+}
+/// The parts of a pattern, where the same ones next to each other become one.
+pub mod runs { #[derive(Debug, Clone, PartialEq)] pub enum Ex { Empty, Lit(String), Any { nl: bool }, All(Vec<Ex>), Rep { child: Box<Ex>, lo: usize, hi: usize } }
+    pub struct Info<'a> { pub ex: &'a Ex, pub kids: Vec<Info<'a>> }
+    pub fn info(ex: &Ex) -> Info<'_> { let kids = match ex { Ex::All(l) => l.iter().map(info).collect(), Ex::Rep { child, .. } => vec![info(child)], _ => vec![] }; Info { ex, kids } }
+    pub fn seek(i: &Info, deep: usize) -> Ex { match i.ex { Ex::All(_) => { let mut l = Vec::new(); for k in &i.kids { l.push(seek(k, deep + 1)); } Ex::All(l) } Ex::Rep { lo, hi, .. } => rep(seek(&i.kids[0], deep + 1), *lo, *hi), Ex::Any { .. } if deep > 5 => Ex::Empty, _ => i.ex.clone() } }
+    pub fn rep(e: Ex, lo: usize, hi: usize) -> Ex { Ex::Rep { child: Box::new(e), lo, hi } }
+    fn simple(e: &Ex) -> bool { matches!(e, Ex::Lit(..) | Ex::Any { .. }) }
+    fn join(prev: &mut Ex, b: &Ex) -> bool { let (la, ha) = match prev { Ex::Rep { child, lo, hi } if simple(child) => (*lo, *hi), _ => return false }; let (atom, lb, hb) = match b { Ex::Rep { child, lo, hi } if simple(child) => (child.as_ref(), *lo, *hi), _ => return false };
+        let same = match prev { Ex::Rep { child, .. } => child.as_ref() == atom, _ => false }; if !same { return false; } if let Ex::Rep { lo, hi, .. } = prev { *lo = la + lb; *hi = ha.max(hb); } true }
+    pub fn runs(l: &mut Vec<Ex>) { let mut out: Vec<Ex> = Vec::with_capacity(l.len()); for e in l.drain(..) { if let Some(p) = out.last_mut() { if join(p, &e) { continue; } } out.push(e); } *l = out; }
+    fn flat(e: Ex, out: &mut Vec<Ex>) { match e { Ex::Empty => {} Ex::All(l) => for x in l { flat(x, out); }, other => out.push(other) } }
+    pub fn norm(e: Ex) -> Ex { match e { Ex::All(l) => { let mut f = Vec::with_capacity(l.len()); for x in l { flat(norm(x), &mut f); } runs(&mut f); f.retain(|x| *x != Ex::Empty); match f.len() { 0 => Ex::Empty, 1 => f.pop().unwrap(), _ => Ex::All(f) } } Ex::Rep { child, lo, hi } => match norm(*child) { Ex::Empty => Ex::Empty, c => rep(c, lo, hi) }, o => o } }
+    pub fn all(e: &Ex) -> Ex { norm(seek(&info(e), 0)) }
+    pub fn same(a: &Ex, b: &Ex) -> Option<bool> { let (Ex::Rep { child: x, .. }, Ex::Rep { child: y, .. }) = (a, b) else { return None }; Some(x == y && x.as_ref() == y.as_ref() && simple(x)) }
+}
+/// `impl Write` that is a list, and one that is not.
+pub mod bytes { use std::io::{self, Write};
+    fn int(n: u64, or: u8, w: &mut impl Write) -> io::Result<()> { match n { 0..=0x17 => w.write_all(&[n as u8 | or])?, 0x18..=0xff => w.write_all(&[0x18 | or, n as u8])?, _ => { w.write_all(&[0x1b | or])?; w.write_all(&n.to_be_bytes())? } } Ok(()) }
+    pub struct Name { pub s: String, pub n: Vec<u64> }
+    impl Name { pub fn put(&self, w: &mut impl Write) -> io::Result<usize> { int(self.s.len() as u64, 0x60, w)?; let k = w.write(self.s.as_bytes())?; for n in &self.n { int(*n, 0, w)?; } w.flush()?; Ok(k) } }
+    pub fn list(l: &[Name]) -> io::Result<Vec<u8>> { let mut b = vec![]; for n in l { n.put(&mut b)?; } Ok(b) }
+    pub fn slice(l: &Name, b: &mut [u8]) -> (bool, usize) { let mut w = &mut *b; let r = l.put(&mut w).is_ok(); let left = w.len(); (r, left) }
+}
 /// What is behind a pointer has fields.
 pub mod behind { use super::Own; use std::{cell::{Ref, RefCell}, rc::Rc, sync::{Arc, Mutex, MutexGuard, RwLock}};
     #[derive(Debug, PartialEq)] pub struct Tree { pub v: Own, pub l: Option<Box<Tree>>, pub r: Option<Box<Tree>> }
@@ -49,6 +91,14 @@ pub mod behind { use super::Own; use std::{cell::{Ref, RefCell}, rc::Rc, sync::{
         let (a, b, c) = (Rc::new(RefCell::new(own(1, "a"))), Mutex::new(own(2, "b")), RwLock::new(own(3, "c"))); assert_eq!(cells(&a, &b, &c), 10); assert_eq!((&*b.lock().unwrap(), c.read().unwrap().n), (&own(4, "bm"), 4));
         assert_eq!(guards(a.borrow(), b.lock().unwrap(), &Mine(own(1, ""))), 7); assert_eq!(b.lock().unwrap().n, 6);
         assert_eq!(list(vec![Box::new(own(1, "x")), Box::new(own(2, "y"))], &[Rc::new(own(5, "")), Rc::new(own(9, "z"))]), (8, "xy".into())); }
+    #[test] fn t_split() { use split::*; let mut a = [3, 1, 2, 5, 4]; sort(&mut a); assert_eq!(a, [1, 2, 3, 4, 5]); let mut a = vec![3, 1, 2, 5, 4, 1]; quick(&mut a); assert_eq!(a, [1, 1, 2, 3, 4, 5]);
+        let mut a: Vec<Own> = (1..5).map(|i| own(i, "x")).collect(); let mut b = ["a", "b", "c"].map(|s| Bare(s.into())); trade(&mut a, &mut b); assert_eq!(a, [own(9, "x"), own(5, "x"), own(3, "xr"), own(1, "xr")]); assert_eq!(b, ["b", "a", "c?"].map(|s| Bare(s.into())));
+        let mut a = [1u8, 2, 3]; assert_eq!(ends(&mut a), Some(2)); assert_eq!(a, [2, 2, 0]); }
+    #[test] fn t_into() { use into::*; assert_eq!(logs(&["a", "b"]), (b">1 a\n2 b\n.".to_vec(), 2)); let mut b = [9u8; 5]; assert_eq!(fill(&mut b, 2), 2); assert_eq!(b, [0, b'z', 1, 1, 9]); assert_eq!(both(3), (b"0,1,2,end".to_vec(), ",1,2,end".into(), b"0,".to_vec())); assert_eq!(text(&[1, 2]), "[1;2;]");
+        let mut s = "ab".to_string(); assert_eq!(lines(&mut s, &["x", "y"]), 2); assert_eq!(s, "XYab"); let mut v = vec![1, 2, 3, 4]; assert_eq!(drained(&mut v, &mut s), (vec![4, 6], "X".into())); assert_eq!((v, &*s), (vec![1, 4, 9], "Yab!")); }
+    #[test] fn t_runs() { use runs::*; let a = || Ex::Lit("a".into()); let e = Ex::All(vec![rep(a(), 1, 2), Ex::Empty, Ex::All(vec![rep(a(), 0, 5), rep(Ex::Any { nl: true }, 1, 1)]), rep(Ex::Any { nl: true }, 2, 3), a()]);
+        assert_eq!(all(&e), Ex::All(vec![rep(a(), 1, 5), rep(Ex::Any { nl: true }, 3, 3), a()])); assert_eq!(all(&Ex::All(vec![Ex::Empty, rep(a(), 0, 1), rep(a(), 0, 1)])), rep(a(), 0, 1)); assert_eq!((same(&rep(a(), 1, 1), &rep(a(), 2, 2)), same(&a(), &e), same(&rep(a(), 1, 1), &rep(Ex::Empty, 1, 1))), (Some(true), None, Some(false))); }
+    #[test] fn t_bytes() { use bytes::*; let n = |s: &str, n: &[u64]| Name { s: s.into(), n: n.to_vec() }; assert_eq!(list(&[n("ab", &[1, 200]), n("", &[1000])]).unwrap(), [0x62, 97, 98, 1, 0x18, 200, 0x60, 0x1b, 0, 0, 0, 0, 0, 0, 3, 232]); let mut b = [7u8; 6]; assert_eq!(slice(&n("ab", &[1]), &mut b), (true, 2)); assert_eq!(b, [0x62, 97, 98, 1, 7, 7]); assert!(!slice(&n("abc", &[1000]), &mut b).0); }
     #[test] fn t_reps() { assert_eq!(reps::every(), ["aa=a", "b=b", "c$c$", "d"]); }
     #[test] fn t_turned() { let mut a = [1, 2, 3, 4, 5]; turned(&mut a); assert_eq!(a, [2, 1, 4, 3, 5]); assert_eq!(turned_here(), [1.0, 3.5, 2.25]); assert_eq!(turned_bare(), ["z", "y", "x"].map(|s| Bare(s.into()))); }
     #[test] fn t_halves() { let mut a = vec![own(1, "a"), own(2, "b"), own(3, "c")]; assert_eq!(halves(&mut a), 3); assert_eq!(a, [own(4, "b!"), own(3, "a"), own(0, "c")]); assert_eq!(sums(&[1, 2, 3, 4]), [6, 102, 3, 104]); }

@@ -220,6 +220,13 @@ impl In {
         if let (V::Str(_) | V::S(_), true) = (&r0, m == M::Other && host.knows(name)) { let s = str_of(&r0).unwrap(); for v in [crate::rt::Of::own(std::ffi::OsString::from(&*s)), crate::rt::Of::own(std::path::PathBuf::from(&*s))] { if let Some(r) = host.method(self, &v, name, &mut a, h) { return r; } } }
         // `impl<T: Text> AsText for T`
         if let Some(f) = self.p.for_all(name).filter(|_| who.to != To::Std) { let mut a = a; a.insert(0, me); return self.call(f, a); }
+        // `impl io::Write for Vec<u8>`, for a `w: &mut impl Write`. A `&mut [u8]` would not grow.
+        if let (V::A(l), "write_all" | "write" | "flush") = (&r0, &**name) {
+            let grows = !l.part;
+            let ours = l.v.borrow().first().map_or(true, |x| matches!(self.d(x.clone()), V::Int(_, T::U8 | T::Lit)));
+            let new = match a.first() { Some(b) => match self.d(b.clone()) { V::A(b) => Some(b.v.borrow().iter().map(|x| self.d(x.clone())).collect::<Vec<_>>()), _ => None }, None => Some(vec![]) };
+            if let (true, true, Some(new)) = (grows, ours, new) { let n = new.len(); l.v.borrow_mut().extend(new); return Ok(ok(if &**name == "write" { us(n) } else { V::Unit })); }
+        }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.

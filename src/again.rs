@@ -39,7 +39,7 @@ impl Drop for Forget { fn drop(&mut self) { FORGET.with(|f| f.set(false)); } }
 pub fn kept(v: &V) -> V {
     match v {
         V::S(s) => V::S(Rc::new(RefCell::new(s.borrow().clone()))),
-        V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy })),
+        V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy, part: false })),
         V::D(d) => V::D(Rc::new(Data { tid: d.tid, var: Cell::new(d.var.get()), f: RefCell::new(d.f.borrow().iter().map(kept).collect()) })),
         V::M(m) => V::M(Rc::new(MapV { m: RefCell::new(m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), kept(v))).collect()), set: m.set })),
         v => v.clone(),

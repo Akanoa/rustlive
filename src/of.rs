@@ -127,6 +127,8 @@ pub trait Of: Sized {
     fn house_list(a: List<Self>) -> Option<(*mut [Self], Touch)> {
         match a { List::Vec(a) => <Vec<Self> as Of>::house(a).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), a => Of::hold_list(a, true) }
     }
+    /// The same as an address.
+    fn stays(a: Arg<Self>) -> *mut Self { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } Of::left(a) }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
     /// It stays there for good, and what was moved into it is seen in there from now on.
@@ -311,7 +313,7 @@ fn housed_in<X: Of>(mut a: Arg<X>) -> Option<(*mut X, Touch)> {
     if let (V::Ext(_), true) = (&v, std::any::type_name::<X>().starts_with("&mut ")) { return Some((Box::into_raw(Box::new(x.take()?)), Touch(Some(v)))); }
     // The address of a function: nothing changes in there, and nobody has to see it.
     if let V::FnP(_) = v { return Some((Box::into_raw(Box::new(x.take()?)), Touch(None))); }
-    if !matches!(v, V::D(_) | V::A(_) | V::M(_)) { return None; }
+    if !matches!(v, V::D(_) | V::A(_) | V::M(_) | V::S(_)) { return None; }
     let e = Ext::own(x.take()?, X::VT);
     let V::Ext(o) = &e else { return None };
     let p = o.addr() as *mut X;

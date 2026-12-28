@@ -440,6 +440,8 @@ fn to_v(t: &Type, e: &str) -> String {
         Type::Paren(p) => return to_v(&p.elem, e), Type::Group(p) => return to_v(&p.elem, e),
         Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_none() => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return list_v(&format!("{e}.iter()"), &see(&s.elem, "x", "true")); }
         Type::Reference(r) if r.mutability.is_some() && boxed(&r.elem) => { let (t, e) = unboxed(&r.elem, format!("(&mut *{e})")); return to_v(&syn::parse_quote!(&'static mut #t), &e); }
+        // A part of a list that is still there.
+        Type::Reference(r) if r.mutability.is_some() && matches!(&*r.elem, Type::Slice(_)) => return format!("::rustlive::any::Shape::to_v({e})"),
         Type::Reference(r) if r.mutability.is_some() && !shape(&r.elem) => return format!("::rustlive::lent!({e}, false)"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") => return ref_v(&r.elem, e),
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) => return format!("::rustlive::own!({e})"),
@@ -507,7 +509,8 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
         Type::Paren(p) => return see(&p.elem, e, sh), Type::Group(p) => return see(&p.elem, e, sh),
         Type::Reference(r) if txt(&r.elem) == "str" => return format!("sstr(&**{e})"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "Path" | "OsStr") => return ref_v(&r.elem, &format!("(*{e})")),
-        Type::Reference(r) if dynamic(&r.elem) || matches!(&*r.elem, Type::ImplTrait(_)) || matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_some() => return format!("::rustlive::lend!({e}, {sh})"),
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_some() => return format!("::rustlive::any::Shape::see({e}, {sh})"),
+        Type::Reference(r) if dynamic(&r.elem) || matches!(&*r.elem, Type::ImplTrait(_)) => return format!("::rustlive::lend!({e}, {sh})"),
         Type::Reference(r) if !matches!(&*r.elem, Type::Slice(_)) => return if r.mutability.is_some() { format!("::rustlive::value::far({})", see(&r.elem, &format!("(&**{e})"), sh)) } else { see(&r.elem, &format!("(&**{e})"), "true") },
         Type::Tuple(p) if p.elems.is_empty() => return format!("{{ let _ = {e}; V::Unit }}"),
         _ => {}
@@ -611,6 +614,8 @@ fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> {
         t if formatter(t) => return Some(format!("rt::formatter_ok({v})")),
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) && matches!(dyn_name(&r.elem).as_str(), "Debug" | "Display") => return Some(format!("rt::prints({v}, {})", dyn_name(&r.elem) == "Debug")),
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) => return Some(format!("(rt::dyn_ok({:?}, {v}) || ::rustlive::fits!({}; {v}, false))", dyn_name(&r.elem), forever(t))),
+        // A `&mut [u8]` is no `&mut Vec<u8>`, though both are a list for us.
+        Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "Vec" && matches!(&*r.elem, Type::Path(_)) => return Some(format!("rt::grows({v}) && {}", fits(&r.elem, v, true)?)),
         Type::Reference(r) => return fits(&r.elem, v, true),
         Type::BareFn(_) => return Some(format!("(rt::fn_ok({v}, {:?}) || ::rustlive::fits!({}; {v}, {by_ref}))", fn_norm(t), fixed(t))),
         Type::Never(_) | Type::ImplTrait(_) | Type::TraitObject(_) => return None,
@@ -1019,7 +1024,7 @@ impl Gen {
                     let theirs = lent.is_some(); let p = lent.unwrap_or(p);
                     if p.starts_with(['&', '{', '[', '(']) || p.contains(['{', '?']) || p.contains("rustlive") || !p.contains("::") || ["std::vec::", "std::ops::", "std::option::Option<", "std::string::", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "impl "].iter().any(|s| p.starts_with(s) && !(theirs && p.starts_with("std::vec::IntoIter"))) || !theirs && we_make(p) { continue; }
                     let Some(t) = clean(p, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { continue };
-                    let l = Line { id: format!("next {}", txt(&t)), code: format!("r.method(Shim {{ name: \"next\", args: {:?}, ret: \"\", full: \"\", n: 1, loose: false, fits: {}, call: {} }});", format!("&mut {}", txt(&t)), test_of(&format!("::rustlive::fits!({}; &a[0], true)", fixed(&t))), native(&format!("let mut a = a.into_iter(); let own = rt::owners(a.as_slice()); let mut a0 = ::rustlive::arg!({}; a.next()?, true)?; let r = ::std::iter::Iterator::next(&mut *a0); let _l = lend_to(own); Some(match r {{ Some(x) => some(::rustlive::any::Shape::to_v(x)), None => none() }})", fixed(&t)))), alt: None };
+                    let l = Self::next_of(&t);
                     if seen.insert(l.id.clone()) { nc += 1; out.push(l); }
                     first |= k == 0;
                 }
@@ -1047,17 +1052,19 @@ impl Gen {
             let ours_only = ours_only || matches!(fname, "sum" | "product") && c.path.contains(" as std::iter::Iterator>::");
             // For us a `&mut` is what it points to, so that would be swapped instead.
             let refs = matches!(fname, "swap" | "replace" | "take") && c.path.contains("mem::") && c.params.first().map_or(false, |p| p.split_once("mut ").map_or(false, |p| p.1.starts_with('&') && p.1.split_once("mut ").map_or(false, |t| p.1[..p.1.len() - t.1.len()].split(' ').count() <= 3 && !t.1.starts_with('['))));
-            // `Cursor::new(&mut buf[..])`: it would keep a list that we have made for the call, and nobody would see what changes in it.
-            let made = ["&mut [", "&mut std::vec::Vec<", "&mut std::string::String"];
-            let kept = !c.path.contains("Iterator") && c.ret.contains('<') && !c.ret.starts_with("std::option::Option<&mut ") && !c.ret.contains("Mut<") && made.iter().any(|o| c.ret.contains(o) && c.params.iter().any(|p| p.strip_prefix("&'").and_then(|p| p.split_once(' ')).map_or(p.starts_with(o), |r| o[1..] == r.1[..(o.len() - 1).min(r.1.len())])));
-            if kept { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             if refs { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             if ours_only { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             let soft = !(c.path.contains("ptr::NonNull") || c.path.contains("mem::MaybeUninit")) && (matches!(fname, "deref" | "as_ref" | "as_mut" | "borrow" | "by_ref") || ours(&two_plain(&c.path)) || two_plain(&c.path) == "Box::new" || c.path.split_once(" as ").map_or(false, |t| self.is_app(t.1)) || has || Self::own_way(c) || looped && c.params.iter().any(|p| p.contains("{closure@")) || M::of(fname) != M::Other && (self.vague(c, &n.generics) || c.path.contains("impl ") || c.params.iter().any(|p| p.contains("impl "))));
             // We would go over it with its `next`, and there is none for a type with a `T` in it.
             let foreign = |p: &str| { let p = behind(p); !p.starts_with(['{', '[', '(', '<']) && p.contains("::") && !["std::vec::", "std::ops::", "std::option::", "std::string::", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "impl ", "std::boxed::Box<dyn"].iter().any(|s| p.starts_with(s)) && !we_make(p) && !self.is_app(p) };
             if soft && c.path.contains(" as std::iter::Iterator>::") && fname != "next" && self.vague(c, &n.generics) && c.params.first().map_or(false, |p| foreign(p)) { place(None); continue; }
-            match self.shim(c, &n, &id, method) {
+            // `for c in l.chunks_mut(2)`: nobody has to write down what it gives.
+            let next = || if fname == "next" && c.path.ends_with(" as std::iter::Iterator>::next") && !self.vague(c, &n.generics) && c.params.first().map_or(false, |p| foreign(p) && !p.contains(['{', '?'])) { clean(behind(&c.params[0]), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map(|t| Self::next_of(&t)) } else { None };
+            let line = match self.shim(c, &n, &id, method) {
+                Some(mut l) => { if let Some(x) = next() { let mut e = &mut l; while e.alt.is_some() { e = e.alt.as_mut().unwrap(); } e.alt = Some(Box::new(x)); } Some(l) }
+                None => next(),
+            };
+            match line {
                 Some(l) => { if !soft { place(Some(&l.id)); } self.notes.borrow_mut()[at_] = Note { kind: 'w', id: l.id.clone(), soft, local: lid.clone() }; if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
                 None => if !soft { place(None); } else if lid.is_some() { self.notes.borrow_mut()[at_] = Note { kind: '?', id: String::new(), soft, local: lid.clone() }; }
             }
@@ -1258,6 +1265,10 @@ impl Gen {
         self.p.outside(&scope, &id.split("::").map(String::from).collect::<Vec<_>>())
     }
     fn is_app(&self, p: &str) -> bool { let h = p.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap(); self.top.contains(h) && !p.starts_with('<') }
+    /// The `next` of an iterator that only compiled code has.
+    fn next_of(t: &Type) -> Line {
+        Line { id: format!("next {}", txt(&t)), code: format!("r.method(Shim {{ name: \"next\", args: {:?}, ret: \"\", full: \"\", n: 1, loose: false, fits: {}, call: {} }});", format!("&mut {}", txt(&t)), test_of(&format!("::rustlive::fits!({}; &a[0], true)", fixed(&t))), native(&format!("let mut a = a.into_iter(); let own = rt::owners(a.as_slice()); let mut a0 = ::rustlive::arg!({}; a.next()?, true)?; let r = ::std::iter::Iterator::next(&mut *a0); let _l = lend_to(own); Some(match r {{ Some(x) => some(::rustlive::any::Shape::to_v(x)), None => none() }})", fixed(&t)))), alt: None }
+    }
     /// The interpreter has its own version of what takes a closure here: iterator adaptors,
     /// and theirs have no name, or a thread.
     fn own_way(c: &Call) -> bool { let name = last_seg(&c.path); c.params.iter().any(|p| p.starts_with("{closure@")) && (name == "spawn" || c.path.contains(" as std::iter::Iterator>::") && M::of(name) != M::Other) }
@@ -2557,7 +2568,7 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
             if m["level"] != "error" { continue; }
             let mut ids = HashSet::new(); blame(&m, Path::new("/"), &mut ids);
             if verbose { for i in &ids { eprintln!("dropped {i}\n  {}", m["rendered"].as_str().unwrap_or("").lines().take(2).collect::<Vec<_>>().join(" ")); } }
-            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().map(|i| format!("!{i}"))); }
+            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
             bad.extend(ids);
         }
         if bad.len() == before {
@@ -2729,7 +2740,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
             if verbose { for i in &ids { if !bad.contains(i) { eprintln!("dropped {i}\n  {}", text.lines().take(if std::env::var("LIVE_LOG").map_or(false, |v| v == "2") { 40 } else { 2 }).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join(" ")); } } }
             let n = bad.len();
             // Other ways to write the call only help against these.
-            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().map(|i| format!("!{i}"))); }
+            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521")) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
             bad.extend(ids);
             if bad.len() != n { parts[k].stale = true; news = true; }
         }

@@ -129,7 +129,7 @@ pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> {
 /// What an iterator from compiled code gives.
 pub fn items(l: Vec<V>) -> V { it(It::Own(l.into())) }
 /// An array: whoever gets one has a copy.
-pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: RefCell::new(a.v.take()), copy: true })); } v }
+pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: RefCell::new(a.v.take()), copy: true, part: false })); } v }
 pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }
 pub fn range_ok(v: &V, inclusive: bool, f: impl Fn(&V) -> bool) -> bool { matches!(v, V::Range(r) if r.2 == inclusive && f(&r.0) && f(&r.1)) }
 pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
@@ -152,6 +152,7 @@ pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); i
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }
 /// So many of them?
 pub fn many(v: &V, n: usize) -> bool { list_of(v.clone()).map_or(false, |l| l.len() == n) }
+pub fn grows(v: &V) -> bool { match v { V::A(a) => !a.part, V::Ext(x) => !matches!(x.open(), Some(V::A(a)) if a.part), _ => true } }
 pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { let x = a.v.borrow().first().cloned(); x.as_ref().map_or(true, f) } else { false } }
 pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { let V::D(d) = &look(v) else { return None }; if d.tid != TUPLE { return None; } let f = d.f.borrow().clone(); f.try_into().ok() }
 pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow().clone(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }

@@ -237,11 +237,11 @@ impl<'a, X> Shape for &'a [X] {
 }
 /// It points into a list of compiled code. What changes in it goes back there.
 impl<'a, X> Shape for &'a mut [X] {
-    fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) }
+    fn to_v(x: Self) -> V { crate::value::lasts(Ext::own(x, <Self as Look>::LOOK)) }
     fn see(x: &Self, sh: bool) -> V { there(x, sh) }
     const TABLE: &'static Vt = <Self as Look>::LOOK;
 }
-impl<'a, X> Look for &'a mut [X] { fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) } }
+impl<'a, X> Look for &'a mut [X] { fn open(x: &Self) -> V { let V::A(l) = list(x.iter(), false) else { unreachable!() }; V::A(std::rc::Rc::new(crate::value::Arr { v: std::cell::RefCell::new(l.v.take()), copy: false, part: true })) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) } }
 impl<'a, X> Look for &'a [X] { fn open(x: &Self) -> V { list(x.iter(), false) } /** Nobody writes there. */ fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.
@@ -275,5 +275,7 @@ fn at<X>(v: V, mutable: bool) -> Option<*mut X> {
     // Made for this. Nobody would see what changes in it. For a `S` that is a `&mut Names` that is only the
     // reference, and what it points to is where it was.
     if mutable && !std::any::type_name::<X>().starts_with("&mut ") { return None; }
+    // Behind a `&` nothing is taken away from us: a `&Box<Expr>` for an `Expr` that we have.
+    if !mutable { return crate::rt::lent(|| match <X as Shape>::arg(v.clone(), false) { Some(a) => Some(<X as Of>::stays(a)), None => { missed(); Some(Box::into_raw(Box::new(from::<X>(v)?))) } }); }
     Some(Box::into_raw(Box::new(from::<X>(v)?)))
 }

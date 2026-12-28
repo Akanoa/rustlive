@@ -300,6 +300,8 @@ pub fn out_key(v: V, home: Option<Home>) -> V {
 pub fn over(v: V, home: Option<Home>) { if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
 /// The same as `out`, for a place that is filled again at once.
 pub fn leave(v: V, home: Option<Home>) -> V { if at_home(&v, home) { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } } v }
+/// A `&mut` that compiled code gave, into something that we have as well. What changes in there is seen at once.
+pub fn lasts(v: V) -> V { if let V::Ext(x) = &v { if x.owner.is_some() && !x.shared { v.hold(); } } v }
 /// What a `&mut` in a value points to.
 ///
 /// It is no part of who has it, and can be taken out of there: `self.next.take()`. So it brings what
@@ -577,7 +579,12 @@ impl Ext {
     /// It points into those, and they are read again when it was changed or is gone. What waits to
     /// be written in there would be forgotten: `ch.text = ..`, next to something made of `&ch.path`.
     fn owners_first(&self) -> Option<()> {
-        for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) { let top = o.root.upgrade(); let o = top.as_deref().unwrap_or(o); /* In the middle of a `mem::swap` nothing is there. */ if (o.seen.borrow().is_some() || !o.parts.borrow().is_empty()) && !vacant_at(o.ptr.get() as usize, o.vt.size) { o.flush()?; } } } }
+        for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) {
+            let now = o.now(); let o = now.as_ref().unwrap_or(o); let top = o.root.upgrade(); let o = top.as_deref().unwrap_or(o); if o.busy.get() || std::ptr::eq(o, self) { continue; }
+            /* In the middle of a `mem::swap` nothing is there. */ if (o.seen.borrow().is_some() || !o.parts.borrow().is_empty()) && !vacant_at(o.ptr.get() as usize, o.vt.size) { o.flush()?; }
+            // What it was made from is read again as well, see `touched`, though this one may be gone.
+            if !o.shared { o.owners_first()?; }
+        } } }
         Some(())
     }
     /// Memory gets what the interpreter changed. `None` if that is not possible.
@@ -820,7 +827,7 @@ pub fn same(new: &V, old: &V) -> bool {
         _ => false,
     }
 }
-pub struct Arr { pub v: RefCell<Vec<V>>, pub copy: bool }
+pub struct Arr { pub v: RefCell<Vec<V>>, pub copy: bool, /** Of a `&mut [T]`, so it stays as long as it is. */ pub part: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
 pub struct MapV { pub m: RefCell<BTreeMap<K, V>>, pub set: bool }
 pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
@@ -1014,7 +1021,7 @@ pub fn tuple(v: Vec<V>) -> V { data(TUPLE, 0, v) }
 pub fn data(tid: u32, var: u32, f: Vec<V>) -> V { V::D(Rc::new(Data { tid, var: Cell::new(var), f: RefCell::new(f) })) }
 pub fn string(s: impl Into<String>) -> V { V::S(Rc::new(RefCell::new(s.into()))) }
 pub fn sstr(s: &str) -> V { V::Str(Rc::from(s)) }
-pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: RefCell::new(v), copy: false })) }
+pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: RefCell::new(v), copy: false, part: false })) }
 pub fn us(n: usize) -> V { V::Int(n as i64, T::Usize) }
 pub fn map(m: BTreeMap<K, V>, set: bool) -> V { V::M(Rc::new(MapV { m: RefCell::new(m), set })) }
 pub fn ord(o: Ordering) -> V { data(ORDERING, match o { Ordering::Less => 0, Ordering::Equal => 1, _ => 2 }, vec![]) }
@@ -1027,7 +1034,7 @@ impl V {
     /// The same again, and nothing of it is shared. `None` if something in there has no `clone`.
     pub fn twin(&self) -> Option<V> {
         Some(match self {
-            V::A(a) => { let l = a.v.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?; V::A(Rc::new(Arr { v: RefCell::new(l), copy: a.copy })) }
+            V::A(a) => { let l = a.v.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?; V::A(Rc::new(Arr { v: RefCell::new(l), copy: a.copy, part: false })) }
             V::D(d) => data(d.tid, d.var.get(), d.f.borrow().iter().map(V::twin).collect::<Option<Vec<V>>>()?),
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| Some((K(k.0.twin()?), v.twin()?))).collect::<Option<BTreeMap<K, V>>>()?, m.set),
             V::Ext(x) => match x.dup() { Some(v) => v, None if x.opens() && x.vt.key.is_empty() => x.open()?.twin()?, None => return None },
@@ -1037,7 +1044,7 @@ impl V {
     pub fn deep(&self) -> V {
         match self {
             V::S(s) => string(s.borrow().clone()),
-            V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(V::deep).collect()), copy: a.copy })),
+            V::A(a) => V::A(Rc::new(Arr { v: RefCell::new(a.v.borrow().iter().map(V::deep).collect()), copy: a.copy, part: false })),
             V::D(d) => { if way(d.tid, crate::prog::CLONE) { ODD.with(|o| o.set((o.get().0, true, o.get().2))); } data(d.tid, d.var.get(), d.f.borrow().iter().map(V::deep).collect()) }
             V::M(m) => map(m.m.borrow().iter().map(|(k, v)| (K(k.0.deep()), v.deep())).collect(), m.set),
             V::It(i) => it(i.borrow().dup()),
