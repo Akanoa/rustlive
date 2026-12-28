@@ -352,6 +352,8 @@ impl Ext {
         });
         *self.seen.borrow_mut() = Some(v);
     }
+    /// Two places for one value of ours.
+    pub fn sees_same(&self, o: &Ext) -> bool { self.now().map_or(false, |n| n.sees_same(o)) || o.seen.borrow().as_ref().map_or(false, |v| same_one(v) != 0 && self.is_view(same_one(v))) }
     fn is_view(&self, of: usize) -> bool { self.seen.borrow().as_ref().map_or(false, |v| same_one(v) == of) }
     pub fn within<X>(&self, f: impl FnOnce() -> X) -> X {
         let root = if self.has_root() { self.root.clone() } else { self.me.clone() };
@@ -510,6 +512,8 @@ impl Ext {
     /// What it is a part of, or itself.
     /// Not a part of anything.
     fn alone(&self) -> bool { self.root.ptr_eq(&Weak::new()) }
+    /// What it is a part of, if that is still there and may be changed.
+    pub fn top(&self) -> Option<Rc<Ext>> { if self.shared || self.far.get() || self.ptr.get().is_null() { return None; } self.root.upgrade().filter(|r| !r.shared && !r.ptr.get().is_null() && !r.busy.get()) }
     fn home(&self) -> Home { [self.me.as_ptr(), self.root.as_ptr()] }
     /// What is in a value that is about to be overwritten, as far as nobody else has it.
     fn shed(&self) -> Vec<V> {

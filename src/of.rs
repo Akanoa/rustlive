@@ -47,6 +47,22 @@ pub trait Of: Sized {
         // Writing back may have moved it.
         Some((f.addr() as *const Self, a.len()))
     }
+    /// An `[X; n]`, whatever the `n`.
+    fn array_at(v: &V) -> Option<*mut [Self]> {
+        let V::Ext(x) = v else { return None }; let size = std::mem::size_of::<Self>();
+        let (name, me) = (x.vt.rust(), std::any::type_name::<Self>());
+        if size == 0 || x.vt.size % size != 0 || x.vt.align != std::mem::align_of::<Self>() { return None; }
+        let n: usize = name.strip_prefix('[')?.strip_prefix(me)?.strip_prefix("; ")?.strip_suffix(']')?.parse().ok()?;
+        if n == 0 || n * size != x.vt.size { return None; }
+        Some(std::ptr::slice_from_raw_parts_mut(x.find_as(x.vt.id)? as *mut Self, n))
+    }
+    /// The same to be changed right there, and what has to look again afterwards.
+    fn row_mut(v: &V) -> Option<(*mut [Self], V)> {
+        let l = look(v.clone()); let V::A(a) = &l else { return None };
+        let top = { let a = a.v.borrow(); let V::Ext(f) = a.first()? else { return None }; let top = f.top()?; if !a.iter().all(|x| matches!(x, V::Ext(e) if e.top().map_or(false, |t| std::rc::Rc::ptr_eq(&t, &top)))) { return None; } top };
+        let (p, n) = <Self as Of>::row_at(&l)?;
+        Some((std::ptr::slice_from_raw_parts_mut(p as *mut Self, n), V::Ext(top)))
+    }
     /// For containers and maps: the value itself, or something we can build it from.
     fn or_whole(v: V, f: impl FnOnce(V) -> Option<Self>) -> Option<Self> { if <Self as Of>::is_whole(&v) { return Of::whole(&v); } f(v) }
     fn opt_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Option<Self>> { if <Option<Self> as Of>::is_whole(&v) { return Of::whole(&v); } if is_var(&v, OPTION, 0).is_some() { return Some(None); } f(is_var(&v, OPTION, 1)?).map(Some) }
@@ -103,7 +119,10 @@ pub trait Of: Sized {
         if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(List::Ref(unsafe { *p }, v)); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { return Some(List::Vec(Arg::Ptr(p, v, mutable))); }
         if let Some(p) = <&'static mut [Self] as Of>::ptr_to(&v) { return Some(List::Part(unsafe { &mut **p as *mut [Self] }, Touch(if mutable { Some(v) } else { None }))); }
+        if let Some(p) = <Box<[Self]> as Of>::ptr_to(&v) { return Some(List::Part(unsafe { &mut **p as *mut [Self] }, Touch(if mutable { Some(v) } else { None }))); }
+        if let Some(p) = <Self as Of>::array_at(&v) { return Some(List::Part(p, Touch(if mutable { Some(v) } else { None }))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
+        else if let Some((r, top)) = <Self as Of>::row_mut(&v) { return Some(List::Part(r, Touch(Some(top)))); }
         // What was moved into it for the call comes back afterwards, also from behind a `&`.
         match Of::vec_from(v.clone(), &from).or_else(|| if mutable && intact(&v) { taking(|| Of::vec_from(v.clone(), &from)) } else { None }) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => { note_miss(&v, std::any::type_name::<[Self]>()); None } }
     }

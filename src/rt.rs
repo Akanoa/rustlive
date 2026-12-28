@@ -145,7 +145,8 @@ pub fn keeps(t: &Touch) { if let Some(V::Ext(x)) = &t.0 { x.keep(); } }
 pub fn housed(own: Option<Rc<Vec<V>>>, t: &Touch) -> Option<Rc<Vec<V>>> {
     let Some(V::Ext(x)) = &t.0 else { return own };
     if own.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if Rc::ptr_eq(o, x))) { return own; }
-    let mut l = own.map_or(vec![], |o| o.to_vec()); l.push(V::Ext(x.clone())); Some(Rc::new(l))
+    // What has the same list in another place gets it at the end, and knows nothing of what changes until then.
+    let mut l = own.map_or(vec![], |o| o.iter().filter(|o| !matches!(o, V::Ext(o) if o.sees_same(x))).cloned().collect()); l.push(V::Ext(x.clone())); Some(Rc::new(l))
 }
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
 pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }

@@ -417,7 +417,13 @@ impl In {
     fn spot(&mut self, e: &N) -> R {
         fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x, _) | N::Field(x, _) => still(x), _ => false } }
         if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim.is_some()) { return Ok(v); } }
-        self.reach(e)
+        // For a `Box<f64>` we have the number, so what is changed is the field that it is in.
+        let there = |v: &V| v.is_obj() || v.is_ptr();
+        match e {
+            N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if there(&v) { v } else { V::PField(d, i) }) } Err(b) => { let v = self.field_of(b.clone(), f)?; if there(&v) { return Ok(v); } match self.field_mut(b, f) { Ok((d, i)) => Ok(V::PField(d, i)), Err(_) => Ok(v) } } } }
+            N::Deref(x, _) if matches!(&**x, N::RefMut(_)) => { let p = self.ev(x)?; let v = self.d(p.clone()); Ok(if there(&v) { v } else { p }) }
+            e => self.reach(e),
+        }
     }
     /// What will be changed: on the way there, everything goes through `DerefMut`.
     fn reach(&mut self, n: &N) -> R {

@@ -45,6 +45,19 @@ pub mod into { use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write}; us
     pub fn lines(s: &mut String, l: &[&str]) -> usize { let at = s.len(); s.extend(l.iter().map(|x| x.to_uppercase())); let d: String = s.drain(..at).collect(); s.push_str(&d); d.len() }
     pub fn drained(v: &mut Vec<u8>, s: &mut String) -> (Vec<u8>, String) { let a = v.drain(1..3).map(|x| x * 2).collect(); let t = s.drain(..1).rev().collect(); v.push(9); s.push('!'); (a, t) }
 }
+/// Values without a `clone` that stay where they are, and what is in a `Box` in a struct.
+pub mod stay { use super::{Bare, Own};
+    pub struct Has<T> { pub x: T, pub n: i32 }
+    pub fn turn(a: &mut [Bare; 4]) { a.chunks_mut(2).for_each(|c| c.reverse()); a.rotate_right(1); }
+    pub fn vecs(a: &mut Vec<Bare>, h: &mut Has<Vec<Bare>>) -> usize { a[1..].rotate_left(1); a.push(Bare("n".into())); h.x.rotate_right(1); h.x[0].0.push('!'); let (l, r) = h.x.split_at_mut(1); std::mem::swap(&mut l[0], &mut r[0]); r[0].0.push('?'); a.swap(0, 1); a[0].0.push('.'); h.n += 1; h.x.iter().map(|x| x.0.len()).sum() }
+    pub fn boxes(a: &mut [Box<Own>; 4], v: &mut Vec<Box<Own>>) -> Vec<Box<Own>> { a.chunks_mut(2).for_each(|c| c.reverse()); for c in v.chunks_mut(3) { c.rotate_left(1); c[0].n += 10; } let mut b = vec![Box::new(Own { n: 1, s: "x".into() }), Box::new(Own { n: 2, s: "y".into() })]; b.chunks_mut(2).for_each(|c| c.reverse()); let (l, r) = b.split_at_mut(1); std::mem::swap(&mut l[0], &mut r[0]); r[0].s.push('!'); l.swap_with_slice(r); b }
+    pub fn d1(g: &mut Has<Box<&'static str>>) { **(&mut g.x) = "a"; }
+    pub fn d2(h: &mut Has<Box<f64>>) -> f64 { std::mem::replace(&mut **(&mut h.x), 1.0) }
+    pub fn d3(h: &mut Has<Box<f64>>) { *h.x += 0.5; *h.x *= 2.0; }
+    pub fn d4(g: &mut Has<Box<&'static str>>) { *g.x = if *g.x == "a" { "b" } else { "c" }; }
+    pub fn d5(mut k: Has<Box<u8>>) -> u8 { *k.x += 1; let r = &mut k.x; **r += 1; let q = &mut *k.x; *q += 1; *k.x }
+    pub fn deep(h: &mut Has<Box<f64>>, g: &mut Has<Box<&'static str>>, k: Has<Box<u8>>) -> f64 { **(&mut g.x) = "a"; let old = std::mem::replace(&mut **(&mut h.x), 1.0); *h.x += 0.5; *g.x = if *g.x == "a" { "b" } else { "c" }; let mut k = k; *k.x += 1; old + *k.x as f64 }
+}
 /// The parts of a pattern, where the same ones next to each other become one.
 pub mod runs { #[derive(Debug, Clone, PartialEq)] pub enum Ex { Empty, Lit(String), Any { nl: bool }, All(Vec<Ex>), Rep { child: Box<Ex>, lo: usize, hi: usize } }
     pub struct Info<'a> { pub ex: &'a Ex, pub kids: Vec<Info<'a>> }
@@ -99,6 +112,10 @@ pub mod behind { use super::Own; use std::{cell::{Ref, RefCell}, rc::Rc, sync::{
     #[test] fn t_runs() { use runs::*; let a = || Ex::Lit("a".into()); let e = Ex::All(vec![rep(a(), 1, 2), Ex::Empty, Ex::All(vec![rep(a(), 0, 5), rep(Ex::Any { nl: true }, 1, 1)]), rep(Ex::Any { nl: true }, 2, 3), a()]);
         assert_eq!(all(&e), Ex::All(vec![rep(a(), 1, 5), rep(Ex::Any { nl: true }, 3, 3), a()])); assert_eq!(all(&Ex::All(vec![Ex::Empty, rep(a(), 0, 1), rep(a(), 0, 1)])), rep(a(), 0, 1)); assert_eq!((same(&rep(a(), 1, 1), &rep(a(), 2, 2)), same(&a(), &e), same(&rep(a(), 1, 1), &rep(Ex::Empty, 1, 1))), (Some(true), None, Some(false))); }
     #[test] fn t_bytes() { use bytes::*; let n = |s: &str, n: &[u64]| Name { s: s.into(), n: n.to_vec() }; assert_eq!(list(&[n("ab", &[1, 200]), n("", &[1000])]).unwrap(), [0x62, 97, 98, 1, 0x18, 200, 0x60, 0x1b, 0, 0, 0, 0, 0, 0, 3, 232]); let mut b = [7u8; 6]; assert_eq!(slice(&n("ab", &[1]), &mut b), (true, 2)); assert_eq!(b, [0x62, 97, 98, 1, 7, 7]); assert!(!slice(&n("abc", &[1000]), &mut b).0); }
+    #[test] fn t_stay() { use stay::*; let b = |s: &str| Bare(s.into()); let mut a = ["a", "b", "c", "d"].map(b); turn(&mut a); assert_eq!(a, ["c", "b", "a", "d"].map(b)); let mut v: Vec<Bare> = ["a", "b", "c"].map(b).into(); let mut h = Has { x: ["x", "y"].map(b).into(), n: 1 }; assert_eq!(vecs(&mut v, &mut h), 4); assert_eq!(v, ["c.", "a", "b", "n"].map(b)); assert_eq!((&h.x[..], h.n), (&["x", "y!?"].map(b)[..], 2));
+        let (mut h, mut g) = (Has { x: Box::new(3.0), n: 0 }, Has { x: Box::new("z"), n: 0 }); assert_eq!(deep(&mut h, &mut g, Has { x: Box::new(1), n: 0 }), 5.0); assert_eq!((*h.x, *g.x), (1.5, "b")); }
+    #[test] fn t_boxed() { use stay::*; let (mut h, mut g) = (Has { x: Box::new(3.0), n: 0 }, Has { x: Box::new("z"), n: 0 }); d1(&mut g); assert_eq!(*g.x, "a"); d4(&mut g); assert_eq!(*g.x, "b"); assert_eq!(d2(&mut h), 3.0); d3(&mut h); assert_eq!(*h.x, 3.0); assert_eq!(d5(Has { x: Box::new(1), n: 0 }), 4); }
+    #[test] fn t_boxes_in_parts() { let b = |n: i64| Box::new(own(n, "")); let mut a = [b(3), b(1), b(2), b(4)]; let mut v = vec![b(1), b(2), b(3), b(4)]; let r = stay::boxes(&mut a, &mut v); assert_eq!(a, [b(1), b(3), b(4), b(2)]); assert_eq!(v, [b(12), b(3), b(1), b(14)]); assert_eq!(r, [Box::new(own(2, "y!")), Box::new(own(1, "x"))]); }
     #[test] fn t_reps() { assert_eq!(reps::every(), ["aa=a", "b=b", "c$c$", "d"]); }
     #[test] fn t_turned() { let mut a = [1, 2, 3, 4, 5]; turned(&mut a); assert_eq!(a, [2, 1, 4, 3, 5]); assert_eq!(turned_here(), [1.0, 3.5, 2.25]); assert_eq!(turned_bare(), ["z", "y", "x"].map(|s| Bare(s.into()))); }
     #[test] fn t_halves() { let mut a = vec![own(1, "a"), own(2, "b"), own(3, "c")]; assert_eq!(halves(&mut a), 3); assert_eq!(a, [own(4, "b!"), own(3, "a"), own(0, "c")]); assert_eq!(sums(&[1, 2, 3, 4]), [6, 102, 3, 104]); }
