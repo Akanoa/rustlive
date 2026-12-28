@@ -522,7 +522,9 @@ impl Ext {
     pub fn whole(&self) -> bool { !self.shared && !self.ptr.get().is_null() && self.alone() && self.mem.as_ref().map_or(false, |m| m.own.get() && m.ptr.get() == self.ptr.get()) }
     /// The same, or it would be, but somebody could have a reference into it. When it is lent as `&mut`,
     /// Rust has made sure that nobody has.
-    pub fn whole_or_kept(&self) -> bool { self.whole() || !self.shared && !self.ptr.get().is_null() && self.alone() && self.mem.as_ref().map_or(false, |m| m.kept.get() && !m.part.get() && m.ptr.get() == self.ptr.get()) }
+    pub fn whole_or_kept(&self) -> bool { self.whole() || self.left_over() || !self.shared && !self.ptr.get().is_null() && self.alone() && self.mem.as_ref().map_or(false, |m| m.kept.get() && !m.part.get() && m.ptr.get() == self.ptr.get()) }
+    /// A list went into memory for a call, and that is over. Only our list has its elements now.
+    fn left_over(&self) -> bool { !self.shared && !self.far.get() && !self.ptr.get().is_null() && !self.alone() && !self.has_root() && self.mem.as_ref().map_or(false, |m| m.own.get() || m.part.get()) }
     /// The one that this went into.
     #[inline]
     fn now(&self) -> Option<Rc<Ext>> { if !self.ptr.get().is_null() { return None; } let n = self.went.borrow().upgrade()?; n.now().or(Some(n)) }

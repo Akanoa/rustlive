@@ -678,7 +678,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if formatter(t) { return Some((format!("let a{i} = {v};"), "f".into())); }
     if dynamic(e) && !mu { return Some((format!("let a{i} = {}?;", from_v(t, v)?), format!("a{i}"))); }
     let path = match ty_name(e).as_str() { "Path" => Some("::std::path::PathBuf"), "OsStr" => Some("::std::ffi::OsString"), _ => None }.filter(|_| !mu);
-    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if let Type::BareFn(_) = e { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, |_| V::Unit)?", fixed(e), from_v(e, "v")?) } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
+    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if let Type::BareFn(_) = e { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, |_| V::Unit)?", fixed(e), from_v(e, "v")?) } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") || ty_name(e) == "Cow" && args(e).first().map_or(false, |x| matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr")) { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
     let get = format!("let mut a{i} = {get};");
     let deref = if path.is_some() { "**" } else { "*" };
     Some(match long {
@@ -692,7 +692,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
 /// has no place that a `&mut` could point to, so it gets one, and that is what is kept.
 fn owned(pre: &str) -> String {
     let mut s = pre.to_string();
-    for i in 0..12 { s = s.replace(&format!("= rt::Of::hold(a{i}, true)?;"), &format!("= rt::Of::house(a{i})?; let own = rt::housed(own, &t{i});")); }
+    for i in 0..12 { s = s.replace(&format!("= rt::Of::hold(a{i}, true)?;"), &format!("= rt::Of::house(a{i})?; let own = rt::housed(own, &t{i});")).replace(&format!("= rt::Of::hold_list(a{i}, true)?;"), &format!("= rt::Of::house_list(a{i})?; let own = rt::housed(own, &t{i});")); }
     format!("let own = rt::owners(a.as_slice()); {s}")
 }
 /// Like `to_v`, for a result that may point into the arguments (`own`).
@@ -1243,7 +1243,10 @@ impl Gen {
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let (id, method) = if looped { (fname.to_string(), true) } else { ident_at(src, c.line, c.col)? };
         if id.rsplit("::").next() != Some(fname) { return None; }
-        let id = if self.is_app(&c.path) && !self.macro_made(&c.path) { if !Self::told(c) { return None; } format!("fn {}", self.own_generic(&c.path)?) } else { if builtin(c, fname, method, &self.types) { return None; } id };
+        let id = if self.is_app(&c.path) && !self.macro_made(&c.path) { if !Self::told(c) { return None; } format!("fn {}", self.own_generic(&c.path)?) }
+            // `<&mut Serializer<W> as serde::Serializer>::serialize_f64`, which is ours as well.
+            else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
+            else { if builtin(c, fname, method, &self.types) { return None; } id };
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         let n = Names { top: self.top.clone(), generics, alias: &self.alias };
         Some((f.key.clone(), self.shim(c, &n, &id, method)?))

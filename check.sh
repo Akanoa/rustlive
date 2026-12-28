@@ -18,7 +18,7 @@ $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
 export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
-alone() { # DIR AT_LEAST
+alone() { # DIR AT_LEAST [ONE_IN: so many may be refused, or 5]
   local B k c n=0 no=0 stops=0
   $R hybrid $1 test --no-run --lib > /dev/null 2> $T/alone.b; B=$(sed -n 's/.*Executable unittests .*(\(.*\))$/\1/p' $T/alone.b | tail -1)
   [ -x "$B" ] || B=$1/$B
@@ -26,11 +26,12 @@ alone() { # DIR AT_LEAST
     n=$((n+1)); LIVE_QUIET=1 LIVE=only:$k $B > $T/alone 2>&1; c=$?
     [ $c = 0 ] || { [ $c = 9 ] && no=$((no+1)) || { stops=$((stops+1)); echo "$k alone:"; grep -m1 -A1 "not supported\|panicked" $T/alone; }; }
   done
-  [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*5)) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
+  [ $n -ge $2 ] && [ $stops = 0 ] && [ $((no*${3:-5})) -lt $n ] && echo "$1, each function alone: ok" || wrong "$1, each function alone ($n, $no refused, $stops wrong)"
 }
 alone tricky 480
 # The same with types and macros of other crates.
-rm -f others/target/rustlive/crates/*/rejected.txt; alone others 20
+rm -f others/target/rustlive/crates/*/rejected.txt; # Every third of these is there because it is hard, see `others/src/known.rs`.
+alone others 60 3
 # A library without `std`.
 rm -f bare/target/rustlive/crates/*/rejected.txt; alone bare 20
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i

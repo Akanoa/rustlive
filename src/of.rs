@@ -123,6 +123,10 @@ pub trait Of: Sized {
     fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
         match a { List::Part(p, t) => Some((p, t)), List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
+    /// The same for a list.
+    fn house_list(a: List<Self>) -> Option<(*mut [Self], Touch)> {
+        match a { List::Vec(a) => <Vec<Self> as Of>::house(a).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), a => Of::hold_list(a, true) }
+    }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
     /// It stays there for good, and what was moved into it is seen in there from now on.

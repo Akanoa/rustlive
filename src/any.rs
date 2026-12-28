@@ -176,10 +176,12 @@ other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::f
         if let (V::Ext(_), None) = (&v, <Self as Of>::ptr_to(&v)) { return Of::copied(v.clone()).map(|x| Arg::Own(Some(x), v, Back::No)).filter(|_| !mutable); }
         Of::arg_as(v, mutable, from, Shape::to_v)
     });
-// A `Cow` that we have is what is in it, so a list may have to become one again. That of a text is a plain value.
+// A `Cow` that we have is what is in it, so a list or a text may have to become one again.
 type Cow<'a, X> = std::borrow::Cow<'a, X>;
 other!(['a, X: Clone] Cow<'a, [X]>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| { if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { return Some(Cow::Borrowed(unsafe { *p })); } Of::vec_from(v, from).map(Cow::Owned) });
     fn fits(v: &V, _: bool) -> bool { <Self as Of>::is_whole(v) || <Vec<X> as Shape>::fits(v, false) || <&'a [X] as Of>::is_whole(v) });
+other!(['a] Cow<'a, str>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, crate::rt::cow);
+    fn fits(v: &V, _: bool) -> bool { <Self as Of>::is_whole(v) || str_ok(v) });
 other!(['a] Cow<'a, std::path::Path>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| <std::path::PathBuf as Of>::path_from(v).map(Cow::Owned)));
 other!(['a] Cow<'a, std::ffi::OsStr>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| <std::ffi::OsString as Of>::path_from(v).map(Cow::Owned)));
 other!(['a, X: Clone] Cow<'a, X>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| { if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <X as Of>::ptr_to(&v) { e.keep(); return Some(Cow::Borrowed(unsafe { &*p })); } } } from(v).map(Cow::Owned) });
@@ -220,7 +222,8 @@ other!(['a, X] &'a mut X, |x| if X::TABLE.open.is_some() && X::TABLE.key.is_empt
     // Of a text or a number, a copy would say nothing about where it is.
     |x, s| crate::value::far(if X::PLAIN.is_some() { Of::lent(&**x, s) } else { Shape::see(&**x, s) }), |v| at(v, true).map(|p| unsafe { &mut *p });
     fn fits(v: &V, _: bool) -> bool { <X as Shape>::fits(v, true) }
-    fn arg(v: V, _: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(from(v.clone())?), v, Back::Seen)) });
+    // Through a `& &mut X` nobody changes the `X`, so it can be one that was made for this.
+    fn arg(v: V, mutable: bool) -> Option<Arg<Self>> { Some(Arg::Own(Some(unsafe { &mut *at(v.clone(), mutable)? }), v, Back::Seen)) });
 impl<'a, X> Shape for &'a [X] {
     fn to_v(x: Self) -> V { list(x.iter(), true) }
     fn see(x: &Self, _: bool) -> V { there(x, true) }

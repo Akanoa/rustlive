@@ -273,7 +273,10 @@ fn read(b: &Block) -> Code {
         // Rust calls the `deref` of a type of yours for `*x`, and for `&x` where a `&str` is wanted.
         fn visit_expr_unary(&mut self, u: &'a ExprUnary) { let (k, n) = match u.op { UnOp::Deref(_) => ('d', "deref"), UnOp::Not(_) => ('o', "not"), _ => ('o', "neg") }; self.node(k, n.into(), start(u), finish(u), Expr::Unary(u.clone())); visit::visit_expr_unary(self, u); }
         fn visit_expr_reference(&mut self, r: &'a ExprReference) { self.node('d', "deref".into(), start(r), finish(r), Expr::Reference(r.clone())); visit::visit_expr_reference(self, r); }
-        fn visit_expr_path(&mut self, p: &'a ExprPath) { if p.path.get_ident().is_some() { self.node('d', "deref".into(), start(p), finish(p), Expr::Path(p.clone())); } visit::visit_expr_path(self, p); }
+        fn visit_expr_path(&mut self, p: &'a ExprPath) { if p.path.get_ident().is_some() { self.node('d', "deref".into(), start(p), finish(p), Expr::Path(p.clone())); }
+            // `Default::default` in `l.resize_with(3, Default::default)`. What is called was here just before.
+            else if !self.0.nodes.iter().rev().any(|n| n.kind == 'p' && n.at == start(p)) { self.node('v', p.path.segments.last().unwrap().ident.to_string(), start(p), (0, 0), Expr::Path(p.clone())); }
+            visit::visit_expr_path(self, p); }
         fn visit_expr_field(&mut self, f: &'a ExprField) { self.node('.', f.member.to_token_stream().to_string(), start(f), finish(f), Expr::Field(f.clone())); visit::visit_expr_field(self, f); }
         fn visit_expr_try(&mut self, t: &'a ExprTry) { let s = t.question_token.spans[0].start(); self.node('?', "?".into(), (s.line, s.column + 1), (s.line, s.column + 2), Expr::Try(t.clone())); visit::visit_expr_try(self, t); }
         fn visit_expr_await(&mut self, t: &'a ExprAwait) { self.node('a', "await".into(), start(t), finish(t), Expr::Await(t.clone())); visit::visit_expr_await(self, t); }
@@ -388,7 +391,7 @@ impl Facts {
     fn plain(&self, n: &Node) -> bool { !(self.calls.is_empty() && self.vars.is_empty()) && !self.calls.get(&n.at).map_or(false, |l| l.iter().any(|s| s.end == n.end && matches!(last(&s.path).split('@').next(), Some("deref" | "deref_mut")))) }
     fn at(&self, n: &Node) -> Option<Rc<Site>> {
         let l = self.calls.get(&n.at)?;
-        match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
+        match n.kind { 'm' | 'p' | 'v' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
     }
 }
 struct Cx<'a> {
@@ -431,11 +434,23 @@ impl Cx<'_> {
         for n in self.now.nodes.iter().filter(|n| n.kind == '.') {
             let Some(Expr::Field(ExprField { base, member, .. })) = &n.expr else { continue };
             let m = match member { Member::Named(m) => m.to_string(), Member::Unnamed(i) => i.index.to_string() };
-            let Some(t) = self.type_of(base) else { continue }; let t = behind(&t);
+            let Some(t) = self.type_of(base) else { continue }; let t = &self.leads(&t);
             // With something of ours in it, like a `Reverse<Point>`, nobody has a wrapper for that.
             let kind = match self.foreign(t) { Some(true) => 'x', Some(false) => 'g', None => continue };
             k.calls.insert((n.at, n.end), Rc::new(Site { kind, path: m, params: vec![], ret: t.to_token_stream().to_string(), end: n.end, which: None }));
         }
+    }
+    /// Where rustc looks for a field of that: it goes through a `Box`, and whatever else has a `Deref`.
+    fn leads(&self, t: &Type) -> Type {
+        let mut t = behind(t).clone();
+        for _ in 0..8 {
+            if self.p.said(&t).is_some() { break; }
+            let std = matches!(&t, Type::Path(p) if p.path.segments.len() == 1 || p.path.segments[0].ident == "std");
+            let next = if std && matches!(ty_name(&t).as_str(), "Box" | "Rc" | "Arc" | "Cow" | "Ref" | "RefMut" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "ManuallyDrop" | "LazyLock" | "LazyCell") { generic(&t, 0).cloned() }
+                else { let n = name_of(&t); ["deref", "deref_mut"].iter().flat_map(|d| self.book.uses(d, &n)).next().and_then(|s| parse(&s.ret)) };
+            match next { Some(n) => t = behind(&n).clone(), None => break }
+        }
+        t
     }
     /// A type of somebody else, with nothing of ours in it that it could lead to.
     fn foreign(&self, t: &Type) -> Option<bool> {
@@ -515,7 +530,7 @@ impl Cx<'_> {
     /// The type of a field of ours.
     fn field(&self, t: &Type, m: &Member) -> Option<Type> {
         if let (Type::Tuple(t), Member::Unnamed(i)) = (behind(t), m) { return t.elems.iter().nth(i.index as usize).cloned(); }
-        let t = &self.p.types[self.own(t)? as usize];
+        let t = &self.p.types[self.own(&self.leads(t))? as usize];
         let v = t.variants.first()?;
         let i = match m { Member::Named(n) => v.fields.iter().position(|f| *n == **f)?, Member::Unnamed(i) => i.index as usize };
         if let Some(Item::Struct(s)) = &t.src { if s.generics.type_params().next().is_some() { return Some(parse_quote!(_)); } } else { return None; }
