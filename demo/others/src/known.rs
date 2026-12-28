@@ -44,13 +44,19 @@ impl<W: Write> Out<W> {
 pub fn written(on: u8) -> Result<String, String> { let mut s = String::new(); let mut o = Out::new(&mut s, Opts { on: Ext(on), deep: 1 })?; o.small(3).unwrap(); o.big(70_000).unwrap(); let _ = o.done(); let mut p = Out::new(String::from(">"), Opts { on: Ext(4), deep: 0 })?; p.big(5).unwrap(); s += &p.done(); Ok(s) }
 
 // ---- closures that are kept, and a value of ours that starts with none of them ----
-type Check = dyn Fn(&str, usize) -> bool + Send + Sync;
+pub struct State<'a> { pub at: &'a str } pub struct Args(pub usize);
+type Check = dyn Fn(&str, Args, &State) -> Result<bool, String> + Send + Sync;
 #[derive(Clone)] pub struct Kept { f: Arc<Check>, pub safe: bool }
-impl Kept { pub fn new<F: Fn(&str, usize) -> bool + Send + Sync + 'static>(f: F) -> Kept { Kept { f: Arc::new(f), safe: true } } pub fn call(&self, s: &str, n: usize) -> bool { (self.f)(s, n) } }
-fn escape(s: &str) -> String { s.replace('<', "&lt;") }
-pub struct Engine { ends: Vec<Cow<'static, str>>, escape: fn(&str) -> String, checks: HashMap<String, Kept>, name: Option<String> }
-impl Default for Engine { fn default() -> Self { let mut e = Self { ends: vec![Cow::Borrowed(".html"), Cow::Borrowed(".xml")], escape, checks: HashMap::new(), name: None }; e.builtin(); e } }
-impl Engine { fn builtin(&mut self) { self.checks.insert("longer".into(), Kept::new(|s, n| s.len() > n)); self.checks.insert("is".into(), Kept::new(|s, n| s.len() == n)); } pub fn ask(&self, c: &str, s: &str, n: usize) -> Option<bool> { Some(self.checks.get(c)?.call(s, n)) } pub fn show(&self, s: &str, f: &str) -> String { if self.ends.iter().any(|e| f.ends_with(&**e)) { (self.escape)(s) } else { s.to_string() } } }
+impl Kept { pub fn new<F: Fn(&str, usize) -> bool + Send + Sync + 'static>(f: F) -> Kept { Kept { f: Arc::new(move |s, a, at| if at.at == "no" { Err("no".to_string()) } else { Ok(f(s, a.0)) }), safe: true } } pub fn call(&self, s: &str, a: Args, at: &State) -> Result<bool, String> { (self.f)(s, a, at) } }
+mod kinds { use std::io::{Result, Write}; pub type Escape = fn(&str, &mut dyn Write) -> Result<()>; }
+mod ways { use std::io; pub fn escape(s: &str, to: &mut dyn io::Write) -> io::Result<()> { to.write_all(s.replace('<', "&lt;").as_bytes()) } }
+use {kinds::Escape, ways::escape};
+pub struct Engine { ends: Vec<Cow<'static, str>>, escape: Escape, checks: HashMap<String, Kept>, name: Option<String>, loud: Arc<dyn Fn(&str) -> String + Send + Sync> }
+fn loud(s: &str) -> String { s.to_uppercase() }
+impl Default for Engine { fn default() -> Self { let mut e = Self { ends: vec![Cow::Borrowed(".html"), Cow::Borrowed(".xml")], escape, checks: HashMap::new(), name: None, loud: Arc::new(loud) }; e.builtin(); e } }
+impl Engine { fn builtin(&mut self) { self.checks.insert("longer".into(), Kept::new(|s, n| s.len() > n)); self.checks.insert("is".into(), Kept::new(|s, n| s.len() == n)); } pub fn ask(&self, c: &str, s: &str, n: usize) -> Option<bool> { self.checks.get(c)?.call(s, Args(n), &State { at: c }).ok() } pub fn show(&self, s: &str, f: &str) -> String { if self.ends.iter().any(|e| f.ends_with(&**e)) { let mut l = vec![]; (self.escape)(s, &mut l).unwrap(); String::from_utf8(l).unwrap() } else { s.to_string() } }
+    pub fn shout(&self) -> &dyn Fn(&str) -> String { self.loud.as_ref() } }
+pub fn shouted(e: &Engine, s: String) -> String { if s.is_empty() { s } else { e.shout()(&s) } }
 
 // ---- a trait of another crate, with functions that have a type of their own ----
 #[derive(Debug, PartialEq)] pub enum Val { Num(i64), Seq(Vec<Val>), Map(Vec<(Val, Val)>), Text(String) }
@@ -73,6 +79,6 @@ mod tests {
     #[test] fn shelf() { let mut s = Shelf::default(); s.add("a", "one"); s.add("b", "bad"); assert_eq!(s.get("a").unwrap().unwrap().text, "one"); s.live = true; assert_eq!(*s.get("a").unwrap().unwrap(), Page { text: "ONE".into(), name: Some("a".into()) }); assert_eq!(s.get("b").unwrap(), Err("b: no".into())); assert!(s.get("c").is_none()); }
     #[test] fn flags() { let o = Opts { on: Ext(7), deep: 0 }; assert_eq!(o.without(Ext(2)).on, Ext(5)); assert_eq!(o.turned().on, Ext(1)); }
     #[test] fn writes() { assert_eq!(written(5), Ok("  |3u8  |70000u32>|5".into())); assert_eq!(written(4), Ok("  |3  |70000>|5".into())); assert_eq!(written(1), Err("4 is off".into())); }
-    #[test] fn engine() { let e = Engine::default(); assert_eq!((e.ask("longer", "abc", 2), e.ask("is", "abc", 2), e.ask("no", "", 0)), (Some(true), Some(false), None)); assert_eq!(e.show("<b>", "x.html"), "&lt;b>"); assert_eq!(e.show("<b>", "x.txt"), "<b>"); assert!(e.name.is_none() && e.checks["is"].safe); }
+    #[test] fn engine() { let e = Engine::default(); assert_eq!((e.ask("longer", "abc", 2), e.ask("is", "abc", 2), e.ask("no", "", 0)), (Some(true), Some(false), None)); assert_eq!(e.show("<b>", "x.html"), "&lt;b>"); assert_eq!(e.show("<b>", "x.txt"), "<b>"); assert_eq!(shouted(&e, "ab".into()), "AB"); assert!(e.name.is_none() && e.checks["is"].safe); }
     #[test] fn values() { let v: Val = serde_json::from_str(r#"{"a": [1, -2, {"b": "c"}], "d": []}"#).unwrap(); let t = |s: &str| Val::Text(s.into()); assert_eq!(v, Val::Map(vec![(t("a"), Val::Seq(vec![Val::Num(1), Val::Num(-2), Val::Map(vec![(t("b"), t("c"))])])), (t("d"), Val::Seq(vec![]))])); }
 }

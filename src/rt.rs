@@ -1228,7 +1228,12 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
     if p.book.is_some() { for s in crate::sure::known(p, &p.fns[id]).calls.values() {
-        let has = |n: &str| own_has(n) || g.methods.get(n).map_or(false, |l| { let want = crate::sure::flat(&s.params.join(",")); l.iter().any(|x| crate::sure::could(&want, &crate::sure::flat_args(x.args))) });
+        let has = |n: &str| own_has(n) || g.methods.get(n).map_or(false, |l| { 
+            let want = crate::sure::flat(&s.params.join(","));
+            // For a `dyn Source`, one that takes a `FileSource` is of no use.
+            let dynamic = s.path.starts_with("<dyn ");
+            l.iter().any(|x| (!dynamic || x.args.contains("dyn ")) && crate::sure::could(&want, &crate::sure::flat_args(x.args)))
+        });
         if let Some(w) = crate::sure::beyond(p, s, &has) { return Err(format!("uses {w}, which only compiled code can do here")); }
     } }
     // And those that nobody wrote down as calls.
