@@ -442,7 +442,7 @@ impl In {
             M::len => us(v.m.borrow().len()), M::is_empty => V::Bool(v.m.borrow().is_empty()), M::clear => { let l = std::mem::take(&mut *v.m.borrow_mut()); for x in l.into_values() { over(x, at); } V::Unit }
             M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); let k = K(a.remove(0)); /* The new one goes where that was. */ let old = v.m.borrow().get(&k).cloned(); let old = old.map(|x| leave(x, at)); v.m.borrow_mut().insert(k, x); opt(old) },
             M::get | M::get_mut => { let k = a.remove(0); let b = v.m.borrow(); match b.get(&K(k.clone())) { Some(x) => some(if v.set { k } else { ptr(&k, x, m == M::get_mut) }), None => none() } }
-            M::take if v.set => { let k = K(a.remove(0)); let r = v.m.borrow_mut().remove_entry(&k); opt(r.map(|x| out(x.0.0, at))) }
+            M::take if v.set => { let k = K(a.remove(0)); let r = v.m.borrow_mut().remove_entry(&k); opt(r.map(|x| crate::value::out_key(x.0.0, at))) }
             M::first | M::last if v.set => { let b = v.m.borrow(); let k = if m == M::first { b.keys().next() } else { b.keys().next_back() }; opt(k.map(|k| k.0.clone())) }
             M::contains_key | M::contains => V::Bool(v.m.borrow().contains_key(&K(a.remove(0)))),
             M::remove => { let r = v.m.borrow_mut().remove(&K(a.remove(0))); if v.set { V::Bool(r.is_some()) } else { opt(r.map(|x| out(x, at))) } }

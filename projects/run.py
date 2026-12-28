@@ -19,8 +19,9 @@ compiled, and the tests that reach it run. What comes out is compared with `resu
     fails     it stopped halfway, or a test failed
 
 Then every test runs once more, alone, with everything interpreted that can be, and three times with
-a random part of that: some things only go wrong if certain functions are, and certain others not. In `results/` these are the lines with `all at once`, and only
-those that are not right. `least.py` finds the few functions that it takes.
+a random part of that: some things only go wrong if certain functions are, and certain others not.
+In `results/` these are the lines with `all at once`, and only those that are not right. `least.py`
+finds the few functions that it takes.
 
 It is an error if a function or a test `fails` that did not before, or if a function is `refused`
 that was interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also

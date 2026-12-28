@@ -18,6 +18,9 @@ impl Eq for Odd {}
 impl PartialOrd for Odd { fn partial_cmp(&self, o: &Odd) -> Option<Ordering> { Some(self.cmp(o)) } }
 impl Ord for Odd { fn cmp(&self, o: &Odd) -> Ordering { o.0.abs().cmp(&self.0.abs()) } }
 impl std::hash::Hash for Odd { fn hash<H: std::hash::Hasher>(&self, h: &mut H) { self.0.abs().hash(h) } }
+/// Everything but a `clone`.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Id(pub String);
 /// Nothing but a value.
 pub struct Bare(pub i32);
 impl fmt::Debug for Bare { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "Bare{}", self.0) } }

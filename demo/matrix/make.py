@@ -1,7 +1,7 @@
 # Writes src/c*.rs: one small function for every method of the standard library that is in
 # daily use, for values of many kinds, in every way such a value can get into a function.
-# `python3 make.py 8 3` keeps every 8th, starting with the 3rd. That is what is checked in.
-# Without numbers it makes all of them, nearly ten thousand, which take some minutes to build.
+# `python3 make.py 10 3` keeps every 10th, starting with the 3rd. That is what is checked in.
+# Without numbers it makes all of them, more than twelve thousand, which take some minutes to build.
 import re,os,sys
 D=os.path.dirname(os.path.abspath(__file__))
 class T:
@@ -30,10 +30,14 @@ E={
  'arr':T('[u8; 2]',['[3, 1]','[1, 0]','[2, 9]','[1, 0]'],'x[0] > 1','x[0] as i64','eq ord hash clone copy default'),
  'dur':T('Duration',['Duration::from_millis(3)','Duration::from_millis(1)','Duration::from_millis(2)','Duration::from_millis(1)'],'x.as_millis() > 1','x.as_millis() as i64','eq ord hash clone copy default'),
 }
+# Without a `clone`, which is a way of its own through everything: `python3 make.py id` makes these.
+E_ID=T('Id',['Id("cc".to_string())','Id("a".to_string())','Id("bé".to_string())','Id("a".to_string())'],'x.0.len() > 1','x.0.len() as i64','eq ord hash default')
+only=None
 ALL=list(E); CORE=['i32','string','own','text','kind','f64','pair','tup','opt','boxed']
 out=[]; n=0; turn={}
 def pick(tags,want,k):
     # k kinds of values that can do this, others for the next one
+    if only: return [only] if set(tags)<=E[only].t else []
     l=[e for e in (ALL if tags else CORE) if set(tags)<=E[e].t|({'pord'} if 'ord' in E[e].t else set())]
     if want=='all': return l
     key=(tuple(tags),); i=turn.get(key,0); turn[key]=i+k; return [l[(i+j)%len(l)] for j in range(min(k,len(l)))]
@@ -89,14 +93,15 @@ def add(kind,lines,mode,k=3,tags=''):
 def b_field(b,nob): return re.sub(r'(?<![\w.\'"])a(?=[.\[])','h.x',re.sub(r'(?<![\w.\'"&])a(?![\w.\[\'"(])','('+nob.strip()+(' ' if 'mut' in nob else '')+'h.x)',b))
 def one(params,ret,body,args,name): case(name,params,ret,body,args)
 exec(open(os.path.join(D,'table.py')).read())
-drop=set(open(os.path.join(D,'drop.txt')).read().split()) if os.path.exists(os.path.join(D,'drop.txt')) else set()
 EVERY,AT=(int(x) for x in (sys.argv[1:3] if len(sys.argv)>2 else (1,0)))
+usual=len(out); E['id']=E_ID; only='id'; exec(open(os.path.join(D,'table.py')).read())
+drop=set(open(os.path.join(D,'drop.txt')).read().split()) if os.path.exists(os.path.join(D,'drop.txt')) else set()
 seen=set(); kept=0; files={}
-for nm,params,ret,body,args in out:
+for at,(nm,params,ret,body,args) in enumerate(out):
     k=(tuple(params),ret,body)
     if k in seen or nm in drop: continue
     seen.add(k)
-    if len(seen)%EVERY!=AT: continue
+    if len(seen)%EVERY!=AT or (at>=usual)!=('id' in sys.argv): continue
     kept+=1; files.setdefault(kept//400,[]).append((nm,params,ret,body,args))
 for f in os.listdir(D+'/src'):
     if f.startswith('c') and f[1:-3].isdigit(): os.remove(D+'/src/'+f)

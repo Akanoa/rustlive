@@ -291,6 +291,11 @@ fn lone(v: &V) -> bool {
 fn lone_part(x: &Rc<Ext>) -> bool { Rc::strong_count(x) == 1 && x.parts.borrow().iter().all(lone_part) && x.seen.borrow().as_ref().map_or(true, lone) }
 /// It was taken out of where it was: it gets a place of its own.
 pub fn out(v: V, home: Option<Home>) -> V { if at_home(&v, home) { if let V::Ext(x) = &v { if x.vt.drops { if let Some(n) = x.ended() { return n; } } } } v }
+/// The same for a key of a set. While it is in there, nobody can change it.
+pub fn out_key(v: V, home: Option<Home>) -> V {
+    let v = match (&v, home) { (V::Ext(x), Some(h)) if x.shared && !x.whole() && h.contains(&x.root.as_ptr()) && !x.ptr.get().is_null() => Ext::make(x.vt, x.ptr.get(), x.mem.clone(), x.root.clone(), false, x.owner.clone()), _ => v };
+    out(v, home)
+}
 /// Something else takes its place, or nothing: it is dropped now, unless somebody has a part of it.
 pub fn over(v: V, home: Option<Home>) { if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
 /// The same as `out`, for a place that is filled again at once.
