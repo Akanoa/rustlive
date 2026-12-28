@@ -1,9 +1,11 @@
 //! What real projects showed, each as small as it gets. A new one goes here first: a function with
 //! the pattern, and a test with the result that rustc gives. `check.sh` does the rest.
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::{self, Write};
+use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, RwLock};
@@ -171,6 +173,32 @@ impl Rooms {
     fn all(&mut self, t: Tag2) -> Vec<&mut Tag2> { self.l.insert(0, t); self.l.iter_mut().collect() }
 }
 
+// Things that may be borrowed, inside of something with a lifetime.
+#[derive(Debug, PartialEq, Clone)] struct May<'a> { l: Cow<'a, [u8]>, p: Cow<'a, Path>, t: Cow<'a, Turn>, s: Cow<'a, str>, o: Option<Cow<'a, [Turn]>> }
+fn ends(l: &[u8]) -> Option<Cow<'_, [u8]>> { l.iter().rposition(|b| *b == b'/').map(|i| Cow::Borrowed(&l[i + 1..])) }
+impl<'a> May<'a> {
+    fn new(l: Cow<'a, [u8]>, t: &'a Turn) -> May<'a> { let s = ends(&l).map_or(Cow::Borrowed("none"), |l| Cow::Owned(String::from_utf8_lossy(&l).into_owned())); May { p: Cow::Borrowed(Path::new("x")), t: Cow::Borrowed(t), o: if s == "none" { None } else { Some(Cow::Owned(vec![*t])) }, l, s } }
+    fn empty() -> May<'a> { May { l: Cow::Borrowed(&b""[..]), p: Cow::Owned("y".into()), t: Cow::Owned(Turn(2)), s: "".into(), o: None } }
+    fn cut(&self, n: usize) -> May<'_> { let l = if self.l.len() > n { Cow::Borrowed(&self.l[..n]) } else { Cow::Owned(vec![0; n]) }; May { l, ..self.clone() } }
+}
+
+// An index of our own for lists and texts.
+#[derive(Debug, Clone, Copy, PartialEq)] struct Spot { from: usize, to: usize }
+impl std::ops::Index<Spot> for [u8] { type Output = [u8]; fn index(&self, s: Spot) -> &[u8] { &self[s.from..s.to] } }
+impl std::ops::Index<Spot> for str { type Output = str; fn index(&self, s: Spot) -> &str { &self[s.from..s.to] } }
+fn spots(b: &[u8], t: &str, s: &mut Spot) -> (usize, Vec<u8>, String, bool) { let n = b[*s].len(); if b[*s].ends_with(b"\n") { s.to -= 1; } let l = &b[*s]; let o = t[Spot { from: 0, to: s.from + 1 }].to_uppercase(); (n, l.to_vec(), o, &b[Spot { from: 1, ..*s }] == l) }
+
+// The same generic function with the same arguments, for another result: only one of the two was compiled.
+#[derive(Debug, Clone, PartialEq)] enum Hit<T> { No, Yes(T), Out(T) }
+impl<T> Hit<T> { fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Hit<U> { match self { Hit::No => Hit::No, Hit::Yes(t) => Hit::Yes(f(t)), Hit::Out(t) => Hit::Out(f(t)) } } fn swap(self) -> Hit<T> { match self { Hit::Yes(t) => Hit::Out(t), Hit::Out(t) => Hit::Yes(t), h => h } } }
+#[derive(Debug, Clone, PartialEq)] enum GlobIn<'a> { Nothing, Of(&'a Turn) } #[derive(Debug, Clone, PartialEq)] struct Glob<'a>(GlobIn<'a>); #[derive(Debug, Clone, PartialEq)] enum Seen<'a> { Glob(Glob<'a>), Turn(&'a Turn) }
+fn globbed<'a>(t: &'a Turn, n: usize) -> Hit<Glob<'a>> { let h = if n == 0 { Hit::No } else { Hit::Yes(t) }.swap(); if n > 1 { return Hit::Out(Glob(GlobIn::Nothing)); } h.map(move |t| Glob(GlobIn::Of(t))) }
+fn seen<'a>(t: &'a Turn, n: usize) -> Hit<Seen<'a>> { if n > 2 { return Hit::Yes(t).map(Seen::Turn); } globbed(t, n).map(|g| Seen::Glob(g)) }
+// By reference here, and by value there.
+struct Root(std::path::PathBuf, usize); impl Root { fn new<P: AsRef<Path>>(p: P) -> Root { let p = p.as_ref(); Root(p.join("x"), p.as_os_str().len()) } }
+fn rooted(p: Option<std::path::PathBuf>) -> (usize, Arc<Option<std::path::PathBuf>>) { let n = if let Some(ref p) = p { Root::new(p).1 } else { Root::new("none").1 }; (n, Arc::new(p)) }
+fn roots(p: std::path::PathBuf) -> std::path::PathBuf { let q = Root::new(p.as_path()); Root::new(p).0.join(q.0) }
+
 // With `proc_macro` around, rustc could not tell what is parsed here. So we must not bring it.
 fn letter(c: char) -> bool { c == "a".parse().unwrap() }
 
@@ -230,5 +258,15 @@ mod tests {
         r.add(t("p")).with("q").doc.push('r'); r.made("s").unwrap().with("t").more.as_mut().unwrap().push("u".into()); assert_eq!(format!("{:?}", r.l), "[Tag2 { doc: \"qr\", more: None }, Tag2 { doc: \"t\", more: Some([\"u\"]) }]");
         r.name("k").push('+'); let (l, n) = r.two(t("w")); n.push(l.doc.clone()); assert_eq!(r.names, ["K+", "z", "w"]);
         for (i, x) in r.all(t("v")).into_iter().enumerate() { x.doc.push_str(&i.to_string()); } assert_eq!(r.l.iter().map(|t| t.doc.as_str()).collect::<Vec<_>>(), ["v0", "qr1", "t2"]);
+    }
+    #[test] fn t_may() {
+        let t = Turn(5); let m = May::new(Cow::Borrowed(b"a/bc"), &t); assert_eq!(format!("{m:?}"), "May { l: [97, 47, 98, 99], p: \"x\", t: Turn(5), s: \"bc\", o: Some([Turn(5)]) }");
+        assert_eq!((&*May::new(Cow::Owned(vec![1]), &t).s, May::empty().l.len(), &*m.cut(2).l, &*m.cut(5).l, May::empty().p.into_owned()), ("none", 0, &b"a/"[..], &[0; 5][..], "y".into()));
+    }
+    #[test] fn t_spots() { let mut s = Spot { from: 1, to: 4 }; assert_eq!(spots(b"abc\ndef", "xyz", &mut s), (3, b"bc".to_vec(), "XY".into(), true)); assert_eq!(s.to, 3); }
+    #[test] fn t_versions() {
+        let t = Turn(1); assert_eq!((globbed(&t, 0), globbed(&t, 1), globbed(&t, 2)), (Hit::No, Hit::Out(Glob(GlobIn::Of(&t))), Hit::Out(Glob(GlobIn::Nothing))));
+        assert_eq!((seen(&t, 1), seen(&t, 3)), (Hit::Out(Seen::Glob(Glob(GlobIn::Of(&t)))), Hit::Yes(Seen::Turn(&t))));
+        assert_eq!((rooted(Some("ab".into())), rooted(None).0, roots("a".into())), ((2, Arc::new(Some("ab".into()))), 4, "a/x/a/x".into()));
     }
 }

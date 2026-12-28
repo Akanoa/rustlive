@@ -343,6 +343,8 @@ fn iter_item<'a>(l: impl IntoIterator<Item = &'a syn::TypeParamBound>) -> Option
     l.into_iter().find_map(|b| { let syn::TypeParamBound::Trait(t) = b else { return None }; let s = t.path.segments.last()?; if !matches!(s.ident.to_string().as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator") { return None; } let syn::PathArguments::AngleBracketed(a) = &s.arguments else { return None }; a.args.iter().find_map(|a| if let syn::GenericArgument::AssocType(a) = a { (a.ident == "Item").then(|| a.ty.clone()) } else { None }) })
 }
 /// `Box Error Send Sync` for `Box<dyn std::error::Error + Send + Sync>`.
+/// A short name for a generic function of ours with types.
+fn version(id: &str) -> String { format!("{:x}", crate::ws::hash(&id)) }
 /// Is there more in it than numbers, texts and what `std` puts around them?
 fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && crate::value::T::parse(i).is_none()) }
 fn box_key(t: &Type) -> String {
@@ -1300,7 +1302,7 @@ impl Gen {
         let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); let own = rt::owners(a.as_slice()); {pre}"); format!("{{ let r = {run}; if rt::is_there(&me, r as *const _ as *const ()) {{ me }} else {{ let _l = lend_to(own); {} }} }}", to_v(&ret, "r")) } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else if nameless { format!("::rustlive::any::gone_over({run})") } else { tied(&ret, &run, tie) };
         let body = if wait { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
         // One of our own, which is generic as well: this is it, for this `T`.
-        if let Some(k) = id.strip_prefix("fn ") { return Some(Line { id: format!("gen {k} {callee}"), code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: \"\", full: \"\", n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), test_of(&fit.join(" && ")), native(&body)), alt: None }); }
+        if let Some(k) = id.strip_prefix("fn ") { let id = format!("gen {k} {callee}"); return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: \"\", n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), test_of(&fit.join(" && ")), native(&body)), id, alt: None }); }
         let (reg, name) = if method { ("method", last_seg(&c.path).to_string()) } else { ("stat", self.outside(&c.file, (c.line, c.col), id)) };
         let rn = match &ret { Type::Reference(r) => ty_name(&r.elem), t if matches!(ty_name(t).as_str(), "Result" | "Option") => args(t).first().map_or(String::new(), ty_name), t => ty_name(t) };
         let loose = callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{'));
@@ -2080,7 +2082,8 @@ impl Gen {
     }
     fn sites(&self, calls: &[Line], bad: &HashSet<String>) -> String {
         let by_id: HashMap<&str, &Line> = calls.iter().map(|l| (l.id.as_str(), l)).collect();
-        let some = |id: &str| { let mut l = by_id.get(id).copied(); while let Some(x) = l { if !bad.contains(&x.id) { return true; } l = if bad.contains(&format!("!{}", x.id)) { None } else { x.alt.as_deref() }; } false };
+        let found = |id: &str| { let mut l = by_id.get(id).copied(); while let Some(x) = l { if !bad.contains(&x.id) { return Some(x); } l = if bad.contains(&format!("!{}", x.id)) { None } else { x.alt.as_deref() }; } None };
+        let some = |id: &str| found(id).is_some();
         let mut fns: HashMap<&Path, Vec<(At, At, &str)>> = HashMap::new();
         for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { fns.entry(&f.file).or_default().push((extent(f).0, extent(f).1, &f.key)); }
         let mut out: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -2116,7 +2119,9 @@ impl Gen {
             let kind = if matches!(kind, '?' | 'i') && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && self.nowhere(c) { 'g' } else { kind };
             // One of ours that is not found by its name: a guess might be the one of another type.
             let kind = if kind == '?' && self.is_app(&c.path) && self.own_key(&c.path).is_none() { 'g' } else { kind };
-            put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
+            // Which of the versions that were compiled, for these very types. `!`: none of them.
+            let which = match (kind, &n.local) { ('F', _) => "\t!".to_string(), ('f', Some(l)) if l.starts_with("gen ") => found(l).map_or(String::new(), |x| format!("\t{}", version(&x.id))), _ => String::new() };
+            put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}{which}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {
             if !file.starts_with("src/") { continue; }

@@ -63,7 +63,7 @@ fn see<X>(x: &X) -> V { Shape::see(x, false) }
 fn from<X>(v: V) -> Option<X> { Shape::from_v(v) }
 /// One like it. The value itself stays with the interpreter.
 pub fn copied<X>(v: V) -> Option<X> {
-    if !matches!(v, V::Ext(_)) && X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v.twin() { Some(v) => Shape::from_v(v), None => { note_miss(&v, std::any::type_name::<X>()); None } }; }
+    if !matches!(v, V::Ext(_)) && X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v.twin() { Some(v) => Shape::from_v(v), None if may_take() => Shape::from_v(v), None => { note_miss(&v, std::any::type_name::<X>()); None } }; }
     Of::copied(v)
 }
 fn list<'a, X: 'a>(l: impl Iterator<Item = &'a X>, sh: bool) -> V { let mut o = vals(); for x in l { o.push(Shape::see(x, sh)); } arr(o) }
@@ -176,6 +176,14 @@ other!([X] Box<X>, |x| Shape::to_v(*x), |x, s| Shape::see(&**x, s), |v| Shape::f
         if let (V::Ext(_), None) = (&v, <Self as Of>::ptr_to(&v)) { return Of::copied(v.clone()).map(|x| Arg::Own(Some(x), v, Back::No)).filter(|_| !mutable); }
         Of::arg_as(v, mutable, from, Shape::to_v)
     });
+// A `Cow` that we have is what is in it, so a list may have to become one again. That of a text is a plain value.
+type Cow<'a, X> = std::borrow::Cow<'a, X>;
+other!(['a, X: Clone] Cow<'a, [X]>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| { if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { return Some(Cow::Borrowed(unsafe { *p })); } Of::vec_from(v, from).map(Cow::Owned) });
+    fn fits(v: &V, _: bool) -> bool { <Self as Of>::is_whole(v) || <Vec<X> as Shape>::fits(v, false) || <&'a [X] as Of>::is_whole(v) });
+other!(['a] Cow<'a, std::path::Path>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| <std::path::PathBuf as Of>::path_from(v).map(Cow::Owned)));
+other!(['a] Cow<'a, std::ffi::OsStr>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| <std::ffi::OsString as Of>::path_from(v).map(Cow::Owned)));
+other!(['a, X: Clone] Cow<'a, X>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| { if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <X as Of>::ptr_to(&v) { e.keep(); return Some(Cow::Borrowed(unsafe { &*p })); } } } from(v).map(Cow::Owned) });
+    fn fits(v: &V, by_ref: bool) -> bool { <Self as Of>::is_whole(v) || <X as Shape>::fits(v, by_ref) });
 other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v);
     fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) });
 other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a)));

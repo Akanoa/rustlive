@@ -37,10 +37,11 @@ impl In {
             let e = &self.p.fns[f as usize];
             let there = match (&r0, &e.self_ty) { (V::D(d), Some(t)) if d.tid > ERROR => self.p.types[d.tid as usize].key == *t || self.deref_fn(d.tid).is_none(), _ => true };
             if there {
-                if !e.live.get() && e.native.get().is_none() && self.host.knows(name) { let mut a = self.args(an)?; let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } a.insert(0, if let V::D(_) = &r0 { me } else { r }); return self.call(f, a); }
+                if !e.live.get() && e.native.get().is_none() && who.which.is_none() && self.host.knows(name) { let mut a = self.args(an)?; let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } a.insert(0, if let V::D(_) = &r0 { me } else { r }); return self.call(f, a); }
                 let nb = self.stack.len();
                 self.stack.push(if let V::D(_) = &r0 { me } else { r });
                 for x in an { let v = self.ev(x)?; self.stack.push(v); }
+                self.which = who.which.clone();
                 return self.enter(f, nb);
             }
         }

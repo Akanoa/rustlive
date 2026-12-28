@@ -26,5 +26,5 @@ pub fn run(ctx: &Ctx, mut book: Book) -> Result<Book, String> {
 #[cfg(test)] mod tests { use super::*;
     fn ch(n: &str, c: &str, sub: Vec<Item>) -> Item { Item::Chapter(Chapter { name: n.into(), content: c.into(), sub, path: Some(format!("a/{n}.md").into()) }) }
     #[test] fn runs() { let ctx = Ctx { titles: Default::default() }; let b = Book { items: vec![ch("one", "x", vec![ch("two", "y", vec![]), ch("three", "bad", vec![])]), Item::Sep, ch("four", "title", vec![])] }; let b = run(&ctx, b).unwrap();
-        let mut l = vec![]; b.clone().each(|i| if let Item::Chapter(c) = i { l.push(c.content.clone()); }); assert_eq!(l, ["y|src/a|a/two.md|0true", "was bad", "x|src/a|a/one.md|0true", "title|src/a|a/four.md|0true"]); assert_eq!(ctx.titles.borrow().len(), 1); }
+        let mut l = vec![]; b.clone().each(|i| if let Item::Chapter(c) = i { l.push(c.content.clone()); }); let l: Vec<String> = l.iter().map(|s| s.replace('\\', "/")).collect(); assert_eq!(l, ["y|src/a|a/two.md|0true", "was bad", "x|src/a|a/one.md|0true", "title|src/a|a/four.md|0true"]); assert_eq!(ctx.titles.borrow().len(), 1); }
 }

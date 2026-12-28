@@ -18,7 +18,7 @@ pub trait Of: Sized {
     /// And back.
     fn take(v: V) -> Option<Self> { Self::taken(v, Self::HOW) }
     fn copied(v: V) -> Option<Self> {
-        if let Some(g) = copy_as(&v, Self::PLAIN.is_some(), id_of::<Self>()) { return unsafe { g.get() }; }
+        if let Some(g) = copy_as(&v, Self::PLAIN.is_some(), id_of::<Self>()) { let x = unsafe { g.get() }; if x.is_some() || !may_take() { return x; } if let V::Ext(x) = &v { if x.whole() { return x.take::<Self>(); } } return None; }
         if let Some(p) = Self::PLAIN { return (p.from)(look(v)); }
         let Some(m) = Self::MINE else { return miss::<Self, Self>(&v) };
         let r = (m.copy)(v.clone()); if r.is_none() { note_miss(&v, std::any::type_name::<Self>()); } r
@@ -96,7 +96,7 @@ pub trait Of: Sized {
     /// For `&Vec<T>`, `&mut Option<T>` and the like.
     fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Self) -> V) -> Option<Arg<Self>> {
         if let Some(p) = <Self as Of>::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
-        match from(v.clone()) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(Arg::Own(Some(x), v, back)) } None => None }
+        match from(v.clone()).or_else(|| if intact(&v) { taking(|| from(v.clone())) } else { None }) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(Arg::Own(Some(x), v, back)) } None => None }
     }
     /// For `&[T]`.
     fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: fn(Vec<Self>) -> V) -> Option<List<Self>> {
@@ -105,7 +105,7 @@ pub trait Of: Sized {
         if let Some(p) = <&'static mut [Self] as Of>::ptr_to(&v) { return Some(List::Part(unsafe { &mut **p as *mut [Self] }, Touch(if mutable { Some(v) } else { None }))); }
         if !mutable { if let Some(r) = <Self as Of>::row(&v) { return Some(List::Ref(r, v)); } }
         // What was moved into it for the call comes back afterwards, also from behind a `&`.
-        match Of::vec_from(v.clone(), from) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
+        match Of::vec_from(v.clone(), &from).or_else(|| if mutable && intact(&v) { taking(|| Of::vec_from(v.clone(), &from)) } else { None }) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => None }
     }
     /// An argument the result may borrow from: `tied` keeps it alive.
     fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {

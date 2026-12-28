@@ -37,7 +37,7 @@ pub trait Host {
     /// The variables of a parameter like `State(db)`.
     fn undo(&self, _id: &str, _v: V) -> Option<Vec<V>> { None }
     /// A generic function of the app, compiled for the types of these values.
-    fn instance(&self, _me: &mut In, _id: u32, _key: &str, _a: &[V]) -> Option<R> { None }
+    fn instance(&self, _me: &mut In, _id: u32, _key: &str, _a: &[V], _which: Option<&str>) -> Option<R> { None }
     /// The field of a type that is not ours.
     fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
@@ -61,7 +61,7 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
+pub struct In { /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, /** Which compiled version of it, if it is generic. */ pub which: Option<Rc<str>>, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
@@ -95,7 +95,7 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 }
 
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -112,6 +112,7 @@ impl In {
         // What `T` is, only its compiled version knows. If the function was edited, that one
         // comes back to us, with the wrappers for this `T`.
         let direct = std::mem::take(&mut self.direct);
+        let which = self.which.take();
         // Where its `static` is, only the function itself can say. It comes back to us as well.
         if self.live && !direct && f.scope != f.module && f.native.get().is_some() && self.p.globals.iter().any(|g| g.fixed && g.module == f.scope) {
             let n = f.native.get().unwrap();
@@ -122,13 +123,13 @@ impl In {
             crate::again::did(); let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
-        if self.live && !direct && crate::prog::is_generic(f) {
+        if self.live && !direct && which.as_deref() != Some("!") && crate::prog::is_generic(f) {
             let mut back = vec![];
             let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(v.clone(), &mut back)).collect();
             let h = self.host.clone();
             let key = f.key.clone();
             if aliased() { settle_aliases(&a); }
-            if let Some(r) = h.instance(self, id, &key, &a) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
+            if let Some(r) = h.instance(self, id, &key, &a, which.as_deref()) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
         }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
@@ -333,7 +334,8 @@ impl In {
             (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
             (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
-            _ => match self.compiled(&b, "index", vec![i.clone()]) { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => un("indexing this value") } },
+            // `bytes[found]`: somebody gave lists an index of their own kind.
+            _ => match { let h = self.host.clone(); h.method(self, &b, "index", &mut vec![i.clone()], None) } { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => un("indexing this value") } },
         }
     }
     /// `b[i]`, to be changed. `me` is where `b` is.
@@ -548,9 +550,10 @@ impl In {
             N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
             N::If(c, t, e) => if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
             N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
-            N::Call(f, a) => {
+            N::Call(f, a, w) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
+                if w.is_some() { self.which = w.clone(); }
                 self.enter(*f, nb)
             }
             N::While(id, c, b) => {
@@ -631,9 +634,10 @@ impl In {
             N::Scope(..) => unreachable!("handled in ev"),
             N::If(c, t, e) => return if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
             N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
-            N::Call(f, a) => {
+            N::Call(f, a, w) => {
                 let nb = self.stack.len();
                 for x in a { let v = self.ev(x)?; self.stack.push(v); }
+                if w.is_some() { self.which = w.clone(); }
                 return self.enter(*f, nb);
             }
             N::LetSlot(s, e, t) => {

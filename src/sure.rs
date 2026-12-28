@@ -13,7 +13,7 @@ use syn::*;
 type At = (usize, usize);
 /// One call, or an operator that is one.
 #[derive(Debug, PartialEq)]
-pub struct Site { pub kind: char, pub path: String, pub params: Vec<String>, pub ret: String, pub end: At }
+pub struct Site { pub kind: char, pub path: String, pub params: Vec<String>, pub ret: String, pub end: At, /** Of a generic function of ours: which compiled version. `!`: none. */ pub which: Option<Rc<str>> }
 #[derive(Default)]
 pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
@@ -31,7 +31,7 @@ fn last_in(path: &str) -> &str {
 fn site(l: &str) -> Option<(At, Site)> {
     let mut p = l.split('\t'); let mut n = || p.next()?.parse::<usize>().ok();
     let (at, end) = ((n()?, n()?), (n()?, n()?));
-    Some((at, Site { end, kind: p.next()?.chars().next()?, path: p.next()?.into(), params: { let l = p.next()?; if l.is_empty() { vec![] } else { l.split(" ; ").map(String::from).collect() } }, ret: p.next()?.into() }))
+    Some((at, Site { end, kind: p.next()?.chars().next()?, path: p.next()?.into(), params: { let l = p.next()?; if l.is_empty() { vec![] } else { l.split(" ; ").map(String::from).collect() } }, ret: p.next()?.into(), which: p.next().map(Rc::from) }))
 }
 impl Book {
     pub fn read(f: &std::path::Path) -> Option<Book> { Some(Self::of(std::fs::read_to_string(f).ok()?)) }
@@ -394,7 +394,7 @@ impl Cx<'_> {
             if let Some(w) = self.doubt(n) { if !k.unsure.contains(&w) { k.unsure.push(w); } }
         }
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
-        for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end })); } }
+        for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end, which: None })); } }
         self.fields(&mut k);
         for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } } }
         k
@@ -406,7 +406,7 @@ impl Cx<'_> {
             let Some(t) = self.type_of(base) else { continue }; let t = behind(&t);
             // With something of ours in it, like a `Reverse<Point>`, nobody has a wrapper for that.
             let kind = match self.foreign(t) { Some(true) => 'x', Some(false) => 'g', None => continue };
-            k.calls.insert((n.at, n.end), Rc::new(Site { kind, path: m, params: vec![], ret: t.to_token_stream().to_string(), end: n.end }));
+            k.calls.insert((n.at, n.end), Rc::new(Site { kind, path: m, params: vec![], ret: t.to_token_stream().to_string(), end: n.end, which: None }));
         }
     }
     /// A type of somebody else, with nothing of ours in it that it could lead to.
