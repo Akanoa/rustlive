@@ -11,12 +11,13 @@ impl fmt::Debug for Dbg<'_> {
             V::Bool(b) => fmt::Debug::fmt(b, f), V::Char(c) => fmt::Debug::fmt(c, f), V::F(x) => fmt::Debug::fmt(x, f), V::F32(x) => fmt::Debug::fmt(x, f),
             V::Int(x, t) => if t.big() { fmt::Debug::fmt(&(*x as u64), f) } else { fmt::Debug::fmt(x, f) },
             V::Str(s) => fmt::Debug::fmt(&**s, f), V::S(s) => fmt::Debug::fmt(s.borrow().as_str(), f),
-            V::A(a) => f.debug_list().entries(a.v.borrow().iter().map(|v| Dbg(v, p))).finish(),
-            V::M(m) if m.set => f.debug_set().entries(m.m.borrow().keys().map(|k| Dbg(&k.0, p))).finish(),
-            V::M(m) => f.debug_map().entries(m.m.borrow().iter().map(|(k, v)| (Dbg(&k.0, p), Dbg(v, p)))).finish(),
+            // Not while the list is held: compiled code prints what is in there, and everything that waits is written back before.
+            V::A(a) => { let l = a.v.borrow().clone(); f.debug_list().entries(l.iter().map(|v| Dbg(v, p))).finish() }
+            V::M(m) if m.set => { let l: Vec<V> = m.m.borrow().keys().map(|k| k.0.clone()).collect(); f.debug_set().entries(l.iter().map(|k| Dbg(k, p))).finish() }
+            V::M(m) => { let l: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); f.debug_map().entries(l.iter().map(|(k, v)| (Dbg(k, p), Dbg(v, p)))).finish() }
             V::D(d) => {
                 let t = &p.types[d.tid as usize];
-                let fs = d.f.borrow();
+                let fs = d.f.borrow().clone();
                 if d.tid == TUPLE { let mut b = f.debug_tuple(""); for v in fs.iter() { b.field(&Dbg(v, p)); } return b.finish(); }
                 let var = &t.variants[d.var.get() as usize];
                 if fs.is_empty() { return f.write_str(&var.name); }

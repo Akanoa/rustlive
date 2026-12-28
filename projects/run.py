@@ -36,7 +36,6 @@ MIXES = int(os.environ.get('MIXES', '3'))
 LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program
 KINDS = ('right', 'again', 'refused', 'slow', 'fails')
 ALL = 'all at once'
-FIRST = {'right': 0, 'again': 0, 'slow': 1, 'refused': 1, 'fails': 2}
 ENV = dict(os.environ, LIVE_QUIET='1')
 ENV.setdefault('RUSTUP_TOOLCHAIN', 'stable')  # and not what a project asks for
 ENV.setdefault('SQLX_OFFLINE', 'true')  # what its queries give is in the repository of zero2prod
@@ -265,7 +264,8 @@ def measure(p, part, only, keep):
     for k, v in got.items():
         old = (was or {}).get(k)
         if v == 'fails' and old != 'fails': worse.append((k, old or 'new', v))
-        elif old and FIRST[v] > FIRST[old] and v != 'slow': worse.append((k, old, v))
+        # What started over and is refused now is not worse: it is known beforehand.
+        elif old == 'right' and v == 'refused': worse.append((k, old, v))
         elif old and old != v and 'slow' not in (old, v): other.append((k, old, v))
     gone = [k for k in was or {} if k not in reach and not only and not k.startswith(ALL)]
     for title, l in (('Worse', worse), ('Changed', other)):

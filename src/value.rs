@@ -849,7 +849,11 @@ pub fn put_in(me: &V) { if let V::Ext(x) = me { PUT_IN.with(|p| p.borrow_mut().p
 #[inline(always)]
 pub fn moved_in() { if PUT_ANY.with(|p| p.get()) { move_in() } }
 #[cold]
-fn move_in() { PUT_ANY.with(|p| p.set(false)); for x in PUT_IN.with(|p| std::mem::take(&mut *p.borrow_mut())) { if let Some(x) = x.upgrade() { x.sync(); } } }
+fn move_in() {
+    // What changed through a reference into it comes first: afterwards it may be somewhere else.
+    if aliased() { settle_aliases(&[]); }
+    PUT_ANY.with(|p| p.set(false)); for x in PUT_IN.with(|p| std::mem::take(&mut *p.borrow_mut())) { if let Some(x) = x.upgrade() { x.sync(); } }
+}
 
 /// Before a call: writing back the list that one argument is from may move another one into it.
 /// So that happens before anybody asks where they are.
@@ -919,13 +923,14 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::Str(x), V::S(y)) => (**x).cmp(y.borrow().as_str()),
         (V::S(x), V::Str(y)) => x.borrow().as_str().cmp(y),
         (V::S(x), V::S(y)) => if Rc::ptr_eq(x, y) { Ordering::Equal } else { x.borrow().cmp(&y.borrow()) },
-        (V::A(x), V::A(y)) => cmp_s(&x.v.borrow(), &y.v.borrow()),
+        (V::A(x), V::A(y)) => cmp_l(&x.v, &y.v),
         // Keys that only have another order: a `HashMap` has none, and for others see `ranked`.
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ) || way(x.tid, crate::prog::ORD) && !asks_same() && !SORTS.with(|s| s.get()) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::NO_ORD) && !asks_same() && !ODD.with(|o| o.replace((o.get().0, o.get().1, true)).2) => cmp_v(a, b),
-        (V::D(x), V::D(y)) => x.var.get().cmp(&y.var.get()).then_with(|| cmp_s(&x.f.borrow(), &y.f.borrow())),
+        (V::D(x), V::D(y)) => x.var.get().cmp(&y.var.get()).then_with(|| cmp_l(&x.f, &y.f)),
         (V::M(x), V::M(y)) => {
-            let (x, y) = (x.m.borrow(), y.m.borrow());
+            let all = |m: &MapV| m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect::<Vec<_>>();
+            let (x, y) = (all(x), all(y));
             for ((k1, v1), (k2, v2)) in x.iter().zip(y.iter()) {
                 let o = if asks_same() { cmp_v(&k1.0, &k2.0) } else { k1.cmp(k2) }.then_with(|| cmp_v(v1, v2));
                 if o != Ordering::Equal { return o; }
@@ -952,6 +957,13 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
 /// It went on with something that may be wrong: whoever looks next stops.
 pub fn doubt() { ODD.with(|o| o.set((true, o.get().1, true))); }
 fn unlike() -> Ordering { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
+/// To compare something, compiled code gets it, and before that everything that waits is written back. That
+/// may put something new into these very lists.
+fn cmp_l(a: &RefCell<Vec<V>>, b: &RefCell<Vec<V>>) -> Ordering {
+    let deep = |l: &RefCell<Vec<V>>| l.borrow().iter().any(|v| matches!(v, V::Ext(_) | V::D(_) | V::A(_) | V::M(_)));
+    if !deep(a) && !deep(b) { return cmp_s(&a.borrow(), &b.borrow()); }
+    let (a, b) = (a.borrow().clone(), b.borrow().clone()); cmp_s(&a, &b)
+}
 fn cmp_s(a: &[V], b: &[V]) -> Ordering {
     for (x, y) in a.iter().zip(b) { let o = cmp_v(x, y); if o != Ordering::Equal { return o; } }
     a.len().cmp(&b.len())

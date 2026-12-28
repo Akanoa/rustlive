@@ -73,9 +73,9 @@ impl In {
         } } }
         // `Vec` fast paths, no argument vector.
         if let V::A(v) = &r0 {
-            match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; let put = matches!(me, V::Ext(_)) && crate::value::lends(&x); v.v.borrow_mut().push(x); if put { crate::value::put_in(&me); } return Ok(V::Unit); } _ => {} }
+            match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; let (me, r0) = self.still(me, r0.clone()); if let V::A(v) = &r0 { let put = matches!(me, V::Ext(_)) && crate::value::lends(&x); v.v.borrow_mut().push(x); if put { crate::value::put_in(&me); } } return Ok(V::Unit); } _ => {} }
         }
-        let mut a = self.args(an)?;
+        let mut a = self.args(an)?; let (me, r0) = self.still(me, r0);
         if let ("write_all", [b]) = (&**name, &a[..]) {
             let t = match &r0 { V::D(d) if d.tid > ERROR => self.p.types[d.tid as usize].key.clone(), V::Ext(_) => self.type_name(&r0), _ => String::new() };
             if self.p.tnames.contains_key(&t) && self.p.method(&t, "write_all").is_none() && self.p.method(&t, "write").is_some() { let b = self.d(b.clone()); let l: Option<Vec<u8>> = match &b { V::A(l) => l.v.borrow().iter().map(|x| if let V::Int(n, _) = self.d(x.clone()) { Some(n as u8) } else { None }).collect(), b => crate::rt::str_arg(b).map(|s| s.as_bytes().to_vec()) }; if let Some(l) = l { if let Some(r) = self.write_bytes(&t, me.clone(), &l) { return r; } } }
@@ -226,6 +226,12 @@ impl In {
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
     fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
+    /// `l.push(f(&other))`: `l` is known before `f` runs, and when that writes back what the interpreter
+    /// changed, `l` may have got a place in memory.
+    fn still(&self, me: V, r0: V) -> (V, V) {
+        if !crate::value::went_any() { return (me, r0); }
+        match crate::value::now_at(&me, false) { Some(n) => { let r0 = if let V::Ext(_) = &n { self.d(n.clone()) } else { n.clone() }; (n, r0) } None => (me, r0) }
+    }
     pub fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
     pub fn deref_mut_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "DerefMut") { self.p.method(&t.key, "deref_mut") } else { None } }
     fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }

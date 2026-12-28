@@ -364,7 +364,7 @@ impl In {
             }
             Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } if matches!(b, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&b); } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
             Pl::Index(b, i) => {
-                let me = self.reach(b)?; if matches!(me, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&me); } let at = home(&me); let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
+                let me = self.reach(b)?; let i = self.ev(i)?; let i = self.d(i); let me = here(me); if matches!(me, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&me); } let at = home(&me); let b = self.list_mut(me.clone())?;
                 match &b { V::A(a) => { let old = { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; let v = as_was(&a[i], v); std::mem::replace(&mut a[i], v) }; over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
             }
             Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
@@ -424,7 +424,7 @@ impl In {
         if !self.p.guards && !matches!(n, N::Index(..)) { return self.ev(n); }
         match n {
             N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if v.is_obj() || v.is_ptr() { v } else { V::PField(d, i) }) } Err(b) => self.field_of(b, f) } }
-            N::Index(b, i) => { let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.evd(i)?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.borrow().len())?; let c = l.v.borrow()[n].clone(); return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
+            N::Index(b, i) => { let me = self.reach(b)?; let i = self.evd(i)?; let me = here(me); let b = self.list_mut(me.clone())?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.borrow().len())?; let c = l.v.borrow()[n].clone(); return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
             // `**x`, where `x` is a reference: the inner one only follows that.
             N::Deref(x, _) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
             _ => self.ev(n),
@@ -662,7 +662,7 @@ impl In {
                 V::Unit
             }
             N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
-            N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; return self.index(b, i); }
+            N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; let b = if went_any() { self.d(b) } else { b }; return self.index(b, i); }
             N::Part(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
                 let (V::A(a), V::Range(r)) = (&b, &i) else { return if let V::Range(_) = &i { un("a `&mut` to a part of something that is not a list") } else { self.index(b, i) } };
