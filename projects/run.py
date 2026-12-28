@@ -290,6 +290,9 @@ def measure(p, part, only, keep):
     head = f'{p["name"]}' + (f' {part[0]}/{part[1]}' if part[1] > 1 else '')
     out = [f'### {head}', '', f'{said(fns)} ({time.time() - begin:.0f} s)', ''] + ([f'Its tests, {ALL}: {said(tests)}', ''] if tests else [])
     if twice: out += [f'Failed next to others, and not alone: {len(twice)}', ''] + [f'- {l}' for l in twice] + ['']
+    # Why something started over. In the tests it is mostly the same few functions.
+    reasons = collections.Counter(re.sub(r'^again: ', '', why[k]) for k, v in got.items() if v == 'again')
+    if reasons: out += ['Started over:', ''] + [f'- {n} times {r[:250]}' for r, n in reasons.most_common(25)] + ['']
     was = expected(p['name'])
     worse, other = [], []
     for k, v in got.items():

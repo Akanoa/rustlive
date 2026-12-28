@@ -554,6 +554,7 @@ impl<'p> Lw<'p> {
             Expr::Field(_) | Expr::Index(_) => N::Copy(bx(self.raw(x))),
             Expr::Unary(u) => match u.op {
                 UnOp::Deref(_) => N::Copy(bx(self.raw(x))),
+                UnOp::Not(_) | UnOp::Neg(_) if self.known.get(&(crate::sure::start(u), crate::sure::finish(u))).map_or(false, |s| s.kind == 'g') => self.only(if let UnOp::Not(_) = u.op { "!" } else { "-" }, (crate::sure::start(u), crate::sure::finish(u))).unwrap(),
                 UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
                 UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
                 _ => N::Unsupported("operator".into()),
@@ -809,7 +810,9 @@ impl<'p> Lw<'p> {
         if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) { return N::Host(Rc::from(d), vec![], None); } }
         let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };
         if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let f = bx(N::Local(l.slot)); let a = self.args(&c.args, &[]); return N::CallV(f, a); }
-        if let Some((t, v)) = self.ctor(&p.path) {
+        // `Fixed(7)` after `use ansi_term::Color::*` is not our own `Fixed`, if rustc says that it is theirs.
+        let theirs = self.known.get(&(crate::sure::start(p), (0, 0))).map_or(false, |s| s.kind == 'w');
+        if let Some((t, v)) = self.ctor(&p.path).filter(|c| c.0 <= ERROR || !theirs) {
             if self.p.way(t, crate::prog::DROP) { return N::Unsupported(format!("making a {}, which has a `Drop`", self.p.types[t as usize].key)); }
             let known = if t == OPTION || t == RESULT { h.map(|h| self.p.unfold(self.module, h)) } else { None };
             let h = known.as_ref();

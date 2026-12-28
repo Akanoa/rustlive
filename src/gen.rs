@@ -669,7 +669,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if formatter(t) { return Some((format!("let a{i} = {v};"), "f".into())); }
     if dynamic(e) && !mu { return Some((format!("let a{i} = {}?;", from_v(t, v)?), format!("a{i}"))); }
     let path = match ty_name(e).as_str() { "Path" => Some("::std::path::PathBuf"), "OsStr" => Some("::std::ffi::OsString"), _ => None }.filter(|_| !mu);
-    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
+    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if let Type::BareFn(_) = e { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, |_| V::Unit)?", fixed(e), from_v(e, "v")?) } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
     let get = format!("let mut a{i} = {get};");
     let deref = if path.is_some() { "**" } else { "*" };
     Some(match long {
@@ -734,7 +734,7 @@ fn operator(c: &Call, name: &str, types: &HashSet<String>) -> bool {
     let ours = |p: &str| plain(p, types) || outer(p);
     // What a method call or an argument goes through on its own. Pointers of `std` we follow ourselves.
     if c.path.ends_with(" as std::ops::Deref>::deref") { return !ours(&c.params[0]) && !["std::rc::", "std::sync::", "std::cell::", "std::pin::", "std::path::", "std::ffi::", "std::sync::"].iter().any(|s| behind(&c.params[0]).starts_with(s)); }
-    if c.path.contains(" as std::ops::") { return matches!(name, "add" | "sub" | "mul" | "div" | "rem" | "bitand" | "bitor" | "bitxor" | "shl" | "shr" | "index" | "index_mut") && !c.params.iter().all(|p| ours(p)) || name.ends_with("_assign") && !ours(&c.params[0]); }
+    if c.path.contains(" as std::ops::") { return matches!(name, "add" | "sub" | "mul" | "div" | "rem" | "bitand" | "bitor" | "bitxor" | "shl" | "shr" | "index" | "index_mut") && !c.params.iter().all(|p| ours(p)) || (name.ends_with("_assign") || matches!(name, "not" | "neg")) && !ours(&c.params[0]); }
     // Of one type, they compare themselves.
     c.path.contains(" as std::cmp::PartialEq<") && matches!(name, "eq" | "ne") && c.params.len() == 2 && no_lifetimes(behind(behind(&c.params[0]))) != no_lifetimes(behind(behind(&c.params[1]))) && !c.params.iter().all(|p| ours(p))
 }
@@ -2081,6 +2081,8 @@ impl Gen {
         // It was one already, which only says how long it lives.
         if from.split_once("dyn ").map_or(false, |x| no_lifetimes(x.1).starts_with(b.split([' ', ')', '>', '+']).next().unwrap())) { return None; }
         // Interpreters stay where they are.
+        // An `F` may be one of our closures as well.
+        if to.contains("std::marker::Send") && matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce") && vague() { return no; }
         if from.contains("{closure") || from.contains("fn(") && from.contains(" {") && matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce") { return if to.contains("std::marker::Send") && matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce") { no } else { None }; }
         if to.starts_with("&mut ") || to.contains(" mut (dyn") || matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce" | "Future" | "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator") || !(kind(to) || to.starts_with('&')) { return None; }
         if to.starts_with('&') && matches!(tr.as_str(), "Debug" | "Display") { return None; }

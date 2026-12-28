@@ -187,12 +187,33 @@ fn plainly(t: impl ToTokens) -> (String, HashSet<String>) {
 /// A function of `std` for one of its own types, which nothing in the source can stand in for:
 /// `std::f64::<impl f64>::acos`, `<std::vec::Vec<u8> as std::clone::Clone>::clone`.
 pub fn of_std(path: &str) -> bool {
-    let std = |p: &str| ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s));
-    let Some(r) = path.strip_prefix('<') else { return std(path) };
-    let mut r = r; loop { if let Some(x) = r.strip_prefix('&') { r = x.trim_start(); if r.starts_with('\'') { r = r.split_once(' ').map_or(r, |x| x.1); } r = r.strip_prefix("mut ").unwrap_or(r); } else { break; } }
-    let mut d = 0; let mut prev = ' '; let Some(k) = r.char_indices().find(|(k, c)| { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, _ => {} } prev = *c; d == 0 && r[*k..].starts_with(" as ") }) else { return false };
-    let (t, tr) = (&r[..k.0], &r[k.0 + 4..]);
+    let Some((t, tr)) = halves(path) else { return !path.starts_with('<') && std(path) };
     std(tr) && (std(t) || t.starts_with(['[', '(']) || matches!(t, "str" | "bool" | "char" | "f32" | "f64" | "i128" | "u128") || crate::value::T::parse(t).is_some())
+}
+fn std(path: &str) -> bool { ["std::", "core::", "alloc::"].iter().any(|s| path.starts_with(s)) }
+/// `T`, without its `&`, and `Trait>::name` of `<T as Trait>::name`.
+fn halves(path: &str) -> Option<(&str, &str)> {
+    let mut r = path.strip_prefix('<')?; loop { if let Some(x) = r.strip_prefix('&') { r = x.trim_start(); if r.starts_with('\'') { r = r.split_once(' ').map_or(r, |x| x.1); } r = r.strip_prefix("mut ").unwrap_or(r); } else { break; } }
+    let mut d = 0; let mut prev = ' '; let Some(k) = r.char_indices().find(|(k, c)| { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, _ => {} } prev = *c; d == 0 && r[*k..].starts_with(" as ") }) else { return None };
+    Some((&r[..k.0], &r[k.0 + 4..]))
+}
+/// rustc knows who is called here, and nobody has made a wrapper for it. That is fine for what the
+/// interpreter does itself, and for a function of ours, which it can run. For everything else: what it is.
+/// `has`: there is a wrapper under this name after all, for the `T` at hand, or for these very types.
+pub fn beyond(p: &Prog, s: &Site, has: &dyn Fn(&str) -> bool) -> Option<String> {
+    let name = last(&s.path);
+    if s.kind != '?' || name == "from_residual" || has(name) { return None; }
+    let ours = |t: &str| t.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | ':')).any(|w| p.tnames.contains_key(w));
+    let good = match halves(&s.path) {
+        None => std(&s.path) || p.fnames.contains_key(&s.path),
+        // A list has no idea of an index that somebody else came up with.
+        Some(_) if matches!(name, "index" | "index_mut") => !s.params.get(1).map_or(false, |t| ours(t)),
+        Some((_, tr)) if std(tr) => true,
+        // Only the value knows whose it is, and this one does not say.
+        Some((t, _)) if t.starts_with("dyn ") || t.starts_with("fn(") || t.starts_with("for<") => false,
+        Some((_, tr)) => { let e = tr.find(['<', '>']).unwrap_or(tr.len()); p.trait_fns.get(name).map_or(false, |l| l.iter().any(|k| *k == tr[..e])) }
+    };
+    if good { None } else { let of = halves(&s.path).map_or(s.path.as_str(), |h| h.0); Some(format!("`{name}` of `{}`", of.chars().take(80).collect::<String>())) }
 }
 pub fn start(t: impl ToTokens) -> At { t.to_token_stream().into_iter().next().map_or((0, 0), |t| { let s = t.span().start(); (s.line, s.column + 1) }) }
 pub fn finish(t: impl ToTokens) -> At { t.to_token_stream().into_iter().last().map_or((0, 0), |t| { let s = t.span().end(); (s.line, s.column + 1) }) }
@@ -249,7 +270,7 @@ fn read(b: &Block) -> Code {
         fn visit_expr_binary(&mut self, b: &'a ExprBinary) { if let Some(o) = sign(&b.op) { self.node('o', o.into(), start(b), finish(b), Expr::Binary(b.clone())); } visit::visit_expr_binary(self, b); }
         fn visit_expr_index(&mut self, i: &'a ExprIndex) { let (a, b) = brackets(i); self.node('o', "index".into(), a, b, Expr::Index(i.clone())); visit::visit_expr_index(self, i); }
         // Rust calls the `deref` of a type of yours for `*x`, and for `&x` where a `&str` is wanted.
-        fn visit_expr_unary(&mut self, u: &'a ExprUnary) { if let UnOp::Deref(_) = u.op { self.node('d', "deref".into(), start(u), finish(u), Expr::Unary(u.clone())); } visit::visit_expr_unary(self, u); }
+        fn visit_expr_unary(&mut self, u: &'a ExprUnary) { let (k, n) = match u.op { UnOp::Deref(_) => ('d', "deref"), UnOp::Not(_) => ('o', "not"), _ => ('o', "neg") }; self.node(k, n.into(), start(u), finish(u), Expr::Unary(u.clone())); visit::visit_expr_unary(self, u); }
         fn visit_expr_reference(&mut self, r: &'a ExprReference) { self.node('d', "deref".into(), start(r), finish(r), Expr::Reference(r.clone())); visit::visit_expr_reference(self, r); }
         fn visit_expr_path(&mut self, p: &'a ExprPath) { if p.path.get_ident().is_some() { self.node('d', "deref".into(), start(p), finish(p), Expr::Path(p.clone())); } visit::visit_expr_path(self, p); }
         fn visit_expr_field(&mut self, f: &'a ExprField) { self.node('.', f.member.to_token_stream().to_string(), start(f), finish(f), Expr::Field(f.clone())); visit::visit_expr_field(self, f); }
@@ -463,6 +484,7 @@ impl Cx<'_> {
                 self.call(p).err()
             }
             ('o', Expr::Binary(b)) => { let (l, r) = (self.type_of(&b.left), self.type_of(&b.right)); match (l, r) { (Some(l), Some(r)) if self.plain(&l) && self.plain(&r) => None, _ => Some(format!("`{}` with something new", b.op.to_token_stream())) } }
+            ('o', Expr::Unary(u)) => match self.type_of(&u.expr) { Some(t) if self.plain(&t) => None, _ => Some(format!("`{}` of something new", u.op.to_token_stream())) },
             ('o', Expr::Index(i)) => match self.type_of(&i.expr) { Some(t) if self.plain(&t) => None, _ => Some("`[..]` of something new".into()) },
             ('.', Expr::Field(f)) => match self.type_of(&f.base) { Some(t) if self.field(&t, &f.member).is_some() => None, _ => Some(format!(".{} of something new", n.name)) },
             ('?', Expr::Try(t)) => {

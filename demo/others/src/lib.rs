@@ -1,6 +1,7 @@
 //! Types and macros of other crates, in an older edition. `check.sh` runs these tests with
 //! each function interpreted alone, and with all of them.
 mod json;
+mod known;
 mod pars;
 use ahash::AHashMap;
 use aho_corasick::{AhoCorasick, Input};

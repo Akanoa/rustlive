@@ -82,7 +82,8 @@ impl In {
         }
         if let (V::It(i), M::len) = (&r0, m) { return match Self::left(&i.borrow()) { Some(n) => Ok(us(n)), None => un("how many this iterator gives") }; }
         if let (V::It(i), "next_back" | "nth_back") = (&r0, &**name) { let skip = if let Some(V::Int(n, _)) = a.first().map(|x| self.d(x.clone())) { n } else { 0 }; let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new())); let mut x = self.from_end(&mut c)?; for _ in 0..skip { if x.is_none() { break; } x = self.from_end(&mut c)?; } *i.borrow_mut() = c; return Ok(opt(x)); }
-        if let V::FnP(_) | V::Clo(_) = &r0 { return un(format!("method `{name}` on a function")); }
+        // `number.parse(text)`, with a trait that has methods for everything that can be called.
+        if let V::FnP(_) | V::Clo(_) = &r0 { let h = self.host.clone(); if h.knows(name) { if let Some(v) = h.method(self, &r0, name, &mut a, said) { return v; } } return un(format!("method `{name}` on a function")); }
         if !matches!(r0, V::D(_)) && !self.p.fnames.is_empty() && m == M::Other && matches!(who.to, To::Any | To::Bound | To::Here) {
             let t = self.type_name(&r0);
             // Our methods on a type that is not ours, or that a macro made.

@@ -35,6 +35,7 @@ bad = [n for n in right if got.get(n) != right[n]]
 no = [n for n in right if n not in bad and name(n) in refused]
 twice = [n for n in right if n not in bad and name(n) in again and n not in no]
 print(f'{len(right)} functions of std: {len(right) - len(bad) - len(no) - len(twice)} right, {len(no)} refused, {len(twice)} started over, {len(bad)} wrong')
+for l in sorted({l[7:] for l in read('errors') if l.startswith('again: ')})[:40]: print(f'  started over: {l[:250]}')
 for n in bad[:40]: print(f'\n{n}\n  is     {got.get(n, "missing")[:300]}\n  not    {right[n][:300]}')
 if code != '0': print(f'\nit stopped: exit code {code}'); print('\n'.join(read('log')[-20:]))
 enough = only or len(right) > int(least) and len(no) * 15 < len(right) and len(twice) * 200 < len(right)

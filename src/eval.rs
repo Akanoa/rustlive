@@ -685,8 +685,8 @@ impl In {
             }
             N::AndAnd(a, b) => V::Bool(self.truth(a)? && self.truth(b)?),
             N::OrOr(a, b) => V::Bool(self.truth(a)? || self.truth(b)?),
-            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), v => return self.user(&v.clone(), "not", vec![v]) },
-            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.user(&v.clone(), "neg", vec![v]) },
+            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
+            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
             N::ForRange(id, s, a, b, inc, body) => {
                 let (V::Int(a, ta), V::Int(b, tb)) = (match (self.evd(a)?, self.evd(b)?) {
                     (V::Char(a), V::Char(b)) => {

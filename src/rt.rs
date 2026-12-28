@@ -1227,6 +1227,10 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     let mut c = lower_fn(p, &p.fns[id]);
     let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
+    if p.book.is_some() { for s in crate::sure::known(p, &p.fns[id]).calls.values() {
+        let has = |n: &str| own_has(n) || g.methods.get(n).map_or(false, |l| { let want = crate::sure::flat(&s.params.join(",")); l.iter().any(|x| crate::sure::could(&want, &crate::sure::flat_args(x.args))) });
+        if let Some(w) = crate::sure::beyond(p, s, &has) { return Err(format!("uses {w}, which only compiled code can do here")); }
+    } }
     // And those that nobody wrote down as calls.
     if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
     if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
