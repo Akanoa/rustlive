@@ -6,6 +6,7 @@ pub mod refs;
 pub mod jump;
 pub mod last;
 pub mod sets;
+pub mod twice;
 pub mod odd;
 pub mod page;
 pub mod sorts;

@@ -650,9 +650,11 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if txt(e) == "str" { return Some(if long != For::Call { (format!("let a{i} = rt::leak(&{v})?;"), format!("a{i}")) } else { (format!("let a{i} = rt::str_arg(&{v})?;"), format!("&*a{i}")) }); }
     // Also from behind a `&`, if something in there is not copied but moved into the argument.
     let back = |t: &Type| if mu || moves(t) { format!("|x| {}", to_v(t, "x")) } else { "|x| { let _ = x; V::Unit }".into() };
+    // Nothing comes back from there, so nothing is moved out of what we have.
+    let look = |t: &Type, from: String| if mu || moves(t) { from } else { format!("rt::lent(|| {from})") };
     if open(t) && matches!(e, Type::Slice(_)) { return if mu { None } else { Some((format!("let a{i} = <{} as ::rustlive::any::Shape>::from_v({v})?;", txt(t)), format!("a{i}"))) }; }
     if let Type::Slice(s) = e {
-        let get = format!("let mut a{i} = rt::Of::list_arg({v}, {mu}, |v| {}, {})?;", by_ref(from_v(&s.elem, "v")?), if mu || moves(&s.elem) { format!("|x| {}", list_v("x", &to_v(&s.elem, "x"))) } else { "|x| { let _ = x; V::Unit }".into() });
+        let get = format!("let mut a{i} = rt::Of::list_arg({v}, {mu}, |v| {}, {})?;", look(&s.elem, by_ref(from_v(&s.elem, "v")?)), if mu || moves(&s.elem) { format!("|x| {}", list_v("x", &to_v(&s.elem, "x"))) } else { "|x| { let _ = x; V::Unit }".into() });
         return Some(if long == For::Call { (get, format!("&{m}a{i}[..]")) } else { (format!("{get} let (a{i}, t{i}) = rt::Of::hold_list(a{i}, {mu})?;"), format!("unsafe {{ &{m}*a{i} }}")) });
     }
     if open(t) && !dynamic(e) || hashed(e) {
@@ -667,7 +669,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if formatter(t) { return Some((format!("let a{i} = {v};"), "f".into())); }
     if dynamic(e) && !mu { return Some((format!("let a{i} = {}?;", from_v(t, v)?), format!("a{i}"))); }
     let path = match ty_name(e).as_str() { "Path" => Some("::std::path::PathBuf"), "OsStr" => Some("::std::ffi::OsString"), _ => None }.filter(|_| !mu);
-    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), by_ref(from_v(e, "v")?), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
+    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
     let get = format!("let mut a{i} = {get};");
     let deref = if path.is_some() { "**" } else { "*" };
     Some(match long {

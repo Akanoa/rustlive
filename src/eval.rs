@@ -338,7 +338,7 @@ impl In {
             (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
             // `bytes[found]`: somebody gave lists an index of their own kind.
-            _ => match { let h = self.host.clone(); h.method(self, &b, "index", &mut vec![i.clone()], None) } { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => un("indexing this value") } },
+            _ => match { let h = self.host.clone(); h.method(self, &b, "index", &mut vec![i.clone()], None) } { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => { let of = if let V::Ext(x) = &b { format!("{}{}", x.vt.rust(), if x.addr().is_null() { ", which is gone" } else { "" }) } else { self.type_name(&b) }; un(format!("indexing a value of the type {of}")) } } },
         }
     }
     /// `b[i]`, to be changed. `me` is where `b` is.

@@ -590,6 +590,8 @@ impl Ext {
         // That was the end of it.
         if self.seen.borrow().is_none() { self.busy.set(false); return Some(()); }
         let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() });
+        // What goes to where it belongs is moved, whatever we do that for.
+        let _l = crate::rt::Looks::set(false);
         let was = FLUSH.with(|f| f.replace((id, 0)));
         let r = self.within(|| unsafe { s(p as *mut (), &v) });
         FLUSH.with(|f| f.set((was.0, id)));

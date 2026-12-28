@@ -237,6 +237,13 @@ thread_local!(static TAKES: Cell<bool> = const { Cell::new(false) });
 pub fn taking<X>(f: impl FnOnce() -> Option<X>) -> Option<X> { let was = TAKES.with(|t| t.replace(true)); let x = f(); TAKES.with(|t| t.set(was)); if x.is_some() { missed(); } x }
 #[inline(always)]
 pub fn may_take() -> bool { TAKES.with(|t| t.get()) }
+thread_local!(static LENT: Cell<bool> = const { Cell::new(false) });
+/// For a call that only looks at it and gives nothing back: a list in there is copied, not moved.
+pub fn lent<X>(f: impl FnOnce() -> X) -> X { let _l = Looks::set(true); f() }
+pub(crate) fn is_lent() -> bool { LENT.with(|l| l.get()) }
+pub(crate) struct Looks(bool);
+impl Looks { pub(crate) fn set(on: bool) -> Looks { Looks(LENT.with(|l| l.replace(on))) } }
+impl Drop for Looks { fn drop(&mut self) { LENT.with(|l| l.set(self.0)); } }
 /// Compiled code has taken nothing out of it.
 pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.borrow().iter().all(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)), _ => true } }
 pub(crate) fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }

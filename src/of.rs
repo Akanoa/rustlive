@@ -30,7 +30,7 @@ pub trait Of: Sized {
     }
     fn fits(v: &V, by_ref: bool) -> bool { fits_as(v, id_of::<Self>(), match Self::PLAIN { Some(a) => Some(a.ok), None => None }, match Self::MINE { Some(b) => Some((b.me, b.key)), None => None }, by_ref) }
     /// All of it at once, if it already is one.
-    fn whole(v: &V) -> Option<Self> { if let V::Ext(x) = v { x.take::<Self>() } else { None } }
+    fn whole(v: &V) -> Option<Self> { if let V::Ext(x) = v { if is_lent() { unsafe { x.clone_as(id_of::<Self>()).get() } } else { x.take::<Self>() } } else { None } }
     fn is_whole(v: &V) -> bool { matches!(v, V::Ext(x) if x.is::<Self>()) }
     fn ptr_to(v: &V) -> Option<*mut Self> { if let V::Ext(x) = v { x.find::<Self>() } else { None } }
     /// A slice of elements that already lie next to each other in memory.
