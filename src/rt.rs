@@ -1074,7 +1074,7 @@ impl Host for Auto {
             let s = match which {
                 Some(w) if l.iter().any(|s| s.ret == w) => l.iter().filter(|s| s.ret == w).find(ok)?,
                 // One that takes a `&T` leaves it where it is. If it should not have, nobody will miss it.
-                _ => l.iter().filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
+                _ => l.iter().rev().filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
             };
             let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = at_home(|| (s.call)(b)); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))

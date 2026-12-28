@@ -512,7 +512,9 @@ impl Ext {
         if self.shared { return; }
         let top = self.root.upgrade();
         let x = top.as_deref().unwrap_or(self);
-        if x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
+        // What it was a part of is being written just now, or was taken apart. Then it has to bring what changed in it itself.
+        let done = if !std::ptr::eq(x, self) && (x.busy.get() || x.ptr.get().is_null()) { self.flush() } else { x.flush() };
+        if done.is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
     }
     /// The interpreter sees what compiled code changed.
     pub fn refresh(&self) {
