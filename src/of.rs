@@ -113,6 +113,13 @@ pub trait Of: Sized {
         // Built for this call, so nobody would keep it, or see what changes in it.
         if mutable { None } else { Some((Of::left(a), Touch(None))) }
     }
+    /// The same for a `&mut` that the result may keep. What was built for this call stays where it is,
+    /// and the value that it was built from shows what is in there from now on.
+    fn house(a: Arg<Self>) -> Option<(*mut Self, Touch)> {
+        if let Arg::Ptr(..) = &a { return Of::hold(a, true); }
+        #[cfg(feature = "live")] { return housed_in(a); }
+        #[cfg(not(feature = "live"))] None
+    }
     fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
         match a { List::Part(p, t) => Some((p, t)), List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
@@ -284,3 +291,18 @@ pub trait Of: Sized {
     unsafe fn recast<B>(x: Self) -> B { let x = std::mem::ManuallyDrop::new(x); assert!(std::mem::size_of::<Self>() == std::mem::size_of::<B>()); std::ptr::read(&*x as *const Self as *const B) }
 }
 impl<X> Of for X {}
+#[cfg(feature = "live")]
+fn housed_in<X: Of>(mut a: Arg<X>) -> Option<(*mut X, Touch)> {
+    let Arg::Own(x, v, _) = &mut a else { return None };
+    let v = look(v.clone());
+    if !matches!(v, V::D(_) | V::A(_) | V::M(_)) { return None; }
+    let e = Ext::own(x.take()?, X::VT);
+    let V::Ext(o) = &e else { return None };
+    let p = o.addr() as *mut X;
+    let e = if o.opens() { e.clone() } else { o.within(|| crate::any::Shape::see(unsafe { &*p }, false)) };
+    let V::Ext(n) = &e else { return None };
+    let seen = n.open()?;
+    if std::mem::discriminant(&seen) != std::mem::discriminant(&v) { return None; }
+    graft(&v, seen); n.shows(v);
+    Some((p, Touch(Some(e))))
+}

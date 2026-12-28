@@ -240,6 +240,50 @@ impl<'a> Plans<'a> {
     }
 }
 
+// ---- `*x` that only follows a reference, in and next to a `Deref` of its own ----
+#[derive(Clone, Debug, PartialEq)] pub enum Esc2 { No, Html, Other(&'static str) }
+pub struct Code<'s> { pub list: Vec<&'s str>, pub name: &'s str }
+pub struct Leaf2<'s> { pub code: Code<'s>, pub blocks: BTreeMap<&'s str, Code<'s>>, pub hint: usize, pub escape: Esc2 }
+#[derive(Clone)] pub enum LeafRef<'e: 's, 's> { Owned(Arc<Leaf2<'s>>), Borrowed(&'e Leaf2<'s>) }
+impl<'s> std::ops::Deref for LeafRef<'_, 's> { type Target = Leaf2<'s>; fn deref(&self) -> &Self::Target { match *self { LeafRef::Owned(ref x) => x, LeafRef::Borrowed(x) => x } } }
+pub struct Book2<'e: 's, 's> { pub all: &'e [u32], pub comp: LeafRef<'e, 's> }
+fn run_leaf(all: &[u32], c: &Code, b: &BTreeMap<&str, Code>, e: Esc2) -> String { format!("{all:?} {} {:?} {:?} {e:?}", c.name, c.list, b.iter().map(|x| (*x.0, x.1.name)).collect::<Vec<_>>()) }
+impl<'e, 's> Book2<'e, 's> { pub fn eval(&self) -> String { run_leaf(self.all, &self.comp.code, &self.comp.blocks, self.comp.escape.clone()) } pub fn hint(&self) -> usize { self.comp.hint } }
+#[derive(Clone, Debug, PartialEq)] pub struct Tally { n: Vec<u32>, by: u32 }
+impl std::ops::Deref for Tally { type Target = Vec<u32>; fn deref(&self) -> &Vec<u32> { let Tally { n, .. } = &*self; n } }
+impl std::ops::DerefMut for Tally { fn deref_mut(&mut self) -> &mut Vec<u32> { let me = &mut *self; &mut (*me).n } }
+impl std::ops::AddAssign<u32> for Tally { fn add_assign(&mut self, o: u32) { (*self).by += o; self.push(o); } }
+impl Tally {
+    pub fn grow(&mut self) -> usize { *self += 2; (**self).push(7); let had = (*self).clone(); *self = Tally { n: vec![(*self).by], by: 1 }; *self += 5; had.len() + (*had).len() }
+    pub fn both(self: Box<Self>, o: &mut Tally) -> (u32, usize) { let me = *self; *o += me.by; let l = (*o).len(); **o = vec![9]; (me.by + (*o).by, l) }
+}
+
+// ---- References into a value that the interpreter has made, from a function that stays compiled ----
+#[derive(Clone, Debug, PartialEq)] pub enum Tree { Leaf(u32), Name(String), All(Vec<Tree>), One(Box<Tree>), Pair { a: Box<Tree>, b: Box<Tree>, n: u32 }, Shared(Rc<u32>) }
+pub enum Kids<'a> { None, One(Option<&'a mut Tree>), All(std::slice::IterMut<'a, Tree>), Two(Option<&'a mut Tree>, Option<&'a mut Tree>) }
+impl<'a> Iterator for Kids<'a> { type Item = &'a mut Tree; fn next(&mut self) -> Option<&'a mut Tree> { match self { Kids::None => None, Kids::One(x) => x.take(), Kids::All(l) => l.next(), Kids::Two(a, b) => a.take().or_else(|| b.take()) } } }
+macro_rules! kids { ($s:expr) => { match $s { Tree::All(l) => Kids::All(l.iter_mut()), Tree::One(x) => Kids::One(Some(&mut **x)), Tree::Pair { a, b, .. } => Kids::Two(Some(&mut **a), Some(&mut **b)), _ => Kids::None } } }
+impl Tree {
+    /// Only compiled code can do these: they use a macro of ours.
+    pub fn kids(&mut self) -> Kids<'_> { kids!(self) }
+    pub fn first(&mut self) -> Option<&mut Tree> { kids!(self).next() }
+    pub fn last<'a>(l: &'a mut Vec<Tree>, or: &'a mut Tree) -> &'a mut Tree { kids!(&mut *or).count(); l.last_mut().unwrap_or(or) }
+    pub fn at<'a>(m: &'a mut BTreeMap<u32, Tree>, k: u32) -> Option<&'a mut Tree> { kids!(&mut Tree::Leaf(1)).count(); m.get_mut(&k) }
+}
+pub fn make_kids(n: u32) -> Tree { if n == 0 { return Tree::Name(format!("n{n}")); } Tree::Pair { a: Box::new(Tree::All(vec![Tree::Leaf(n), make_kids(n - 1), Tree::Shared(Rc::new(n))])), b: Box::new(Tree::One(Box::new(Tree::Leaf(n)))), n } }
+pub fn grow_kids(t: &mut Tree, by: u32) -> usize {
+    let mut n = 1; for k in t.kids() { n += grow_kids(k, by); }
+    match t { Tree::Leaf(x) => *x += by, Tree::Name(s) => s.push('!'), Tree::All(l) => l.push(Tree::Leaf(by)), Tree::One(x) => if let Tree::Leaf(5) = **x { *t = Tree::Leaf(0) }, Tree::Pair { n, .. } => *n *= 2, Tree::Shared(r) => *r = Rc::new(**r + 1) }
+    n
+}
+pub fn build_kids(n: u32) -> (Tree, usize) { let mut t = make_kids(n); let c = grow_kids(&mut t, 3); if let Some(f) = t.first() { if let Tree::All(l) = f { l.remove(0); } } let more = grow_kids(&mut t, 1); (t, c * 100 + more) }
+pub fn ends_kids() -> (Vec<Tree>, Tree, usize) {
+    let r = Rc::new(7); let (mut l, mut or) = (vec![Tree::Leaf(1), Tree::Shared(r.clone())], Tree::Name("or".into()));
+    *Tree::last(&mut l, &mut or) = Tree::One(Box::new(Tree::Leaf(2))); let n = Rc::strong_count(&r); l.push(Tree::Leaf(9)); if let Tree::Leaf(x) = Tree::last(&mut l, &mut or) { *x += 1; }
+    let mut none = vec![]; if let Tree::Name(s) = Tree::last(&mut none, &mut or) { s.push('?'); } (l, or, n)
+}
+pub fn maps_kids() -> BTreeMap<u32, Tree> { let mut m = BTreeMap::from([(1, Tree::Leaf(1)), (2, Tree::All(vec![]))]); if let Some(Tree::All(l)) = Tree::at(&mut m, 2) { l.push(Tree::Leaf(5)); } if let Some(t) = Tree::at(&mut m, 1) { *t = Tree::Name("x".into()); } m.insert(3, Tree::Leaf(3)); m }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,4 +358,10 @@ mod tests {
         assert_eq!(all(&[p("a", &["b", "d"]), p("b", &["c", "d"]), p("c", &[]), p("d", &["c"])]).unwrap(), ["a: b[\"B\"] d[\"D\"]", "b: c[\"C\"] d[\"D\"]", "c: ", "d: c[\"C\"]"]);
         assert_eq!((all(&[p("a", &["b"]), p("b", &["a"])]), all(&[p("a", &["x"])]), all(&[p("a", &["m.b"]), p("b", &[])])), (Err("b: a -> b -> a".into()), Err("a needs x".into()), Err("a needs b".into())));
     }
+    fn leaf() -> Leaf2<'static> { Leaf2 { code: Code { list: vec!["a", "b"], name: "main" }, blocks: BTreeMap::from([("x", Code { list: vec![], name: "bx" })]), hint: 7, escape: Esc2::Html } }
+    #[test] fn t_leaf() { let c = leaf(); for p in [Book2 { all: &[1, 2], comp: LeafRef::Borrowed(&c) }, Book2 { all: &[1, 2], comp: LeafRef::Owned(Arc::new(leaf())) }] { assert_eq!(p.eval(), "[1, 2] main [\"a\", \"b\"] [(\"x\", \"bx\")] Html"); assert_eq!(p.hint(), 7); } }
+    #[test] fn t_tally() { let mut c = Tally { n: vec![1], by: 0 }; assert_eq!(c.grow(), 6); assert_eq!(c, Tally { n: vec![2, 5], by: 6 }); let mut o = c.clone(); assert_eq!(Box::new(c).both(&mut o), (18, 3)); assert_eq!(o, Tally { n: vec![9], by: 12 }); }
+    #[test] fn t_kids() { let (t, n) = build_kids(2); assert_eq!(format!("{t:?} {n}"), r#"Pair { a: All([Pair { a: All([Leaf(5), Name("n0!!"), Shared(3), Leaf(4), Leaf(1)]), b: Leaf(0), n: 4 }, Shared(4), Leaf(4), Leaf(1)]), b: Leaf(1), n: 8 } 1313"#); }
+    #[test] fn t_ends() { assert_eq!(format!("{:?}", ends_kids()), "([Leaf(1), One(Leaf(2)), Leaf(10)], Name(\"or?\"), 1)"); }
+    #[test] fn t_maps() { assert_eq!(format!("{:?}", maps_kids()), "{1: Name(\"x\"), 2: All([Leaf(5)]), 3: Leaf(3)}"); }
 }

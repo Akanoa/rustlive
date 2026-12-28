@@ -657,6 +657,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
         return Some(match long {
             For::Call => (get, format!("&{m}*a{i}")),
             For::Result => (format!("{get} let (a{i}, t{i}) = rt::Of::hold(a{i}, {mu})?;"), format!("unsafe {{ &{m}*a{i} }}")),
+            For::Ever if mu => (format!("{get} let (a{i}, t{i}) = rt::Of::hold(a{i}, true)?; rt::keeps(&t{i});"), format!("unsafe {{ &mut *a{i} }}")),
             For::Ever => (format!("{get} let a{i} = ::rustlive::any::stay(a{i});"), format!("unsafe {{ &{m}*a{i} }}")),
         });
     }
@@ -669,8 +670,16 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     Some(match long {
         For::Call => (get, format!("&{m}*{}a{i}", if path.is_some() { "*" } else { "" })),
         For::Result => (format!("{get} let (a{i}, t{i}) = rt::Of::hold(a{i}, {mu})?;"), format!("unsafe {{ &{m}{deref}a{i} }}")),
+        For::Ever if mu => (format!("{get} let (a{i}, t{i}) = rt::Of::hold(a{i}, true)?; rt::keeps(&t{i});"), format!("unsafe {{ &mut *a{i} }}")),
         For::Ever => (format!("{get} let a{i} = rt::Of::stay(a{i});"), format!("&{m}{deref}a{i}")),
     })
+}
+/// The arguments, when the result may point into them and keeps them. What the interpreter made itself
+/// has no place that a `&mut` could point to, so it gets one, and that is what is kept.
+fn owned(pre: &str) -> String {
+    let mut s = pre.to_string();
+    for i in 0..12 { s = s.replace(&format!("= rt::Of::hold(a{i}, true)?;"), &format!("= rt::Of::house(a{i})?; let own = rt::housed(own, &t{i});")); }
+    format!("let own = rt::owners(a.as_slice()); {s}")
 }
 /// Like `to_v`, for a result that may point into the arguments (`own`).
 fn tied(t: &Type, e: &str, tie: bool) -> String { if tie { format!("{{ let r = {e}; let _l = lend_to(own); {} }}", to_v(t, "r")) } else { to_v(t, e) } }
@@ -1298,8 +1307,8 @@ impl Gen {
         let run = with_formatter(params.iter(), call(&e));
         let run = match &longer { Some(t) => format!("unsafe {{ rt::longer::<_, {}>({run}) }}", txt(t)), None => run };
         let tie = tie && !chain && it.is_none();
-        if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
-        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); let own = rt::owners(a.as_slice()); {pre}"); format!("{{ let r = {run}; if rt::is_there(&me, r as *const _ as *const ()) {{ me }} else {{ let _l = lend_to(own); {} }} }}", to_v(&ret, "r")) } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else if nameless { format!("::rustlive::any::gone_over({run})") } else { tied(&ret, &run, tie) };
+        if tie { pre = owned(&pre); }
+        let run = if chain { pre = format!("let me = a.as_slice()[0].clone(); {}", owned(&pre)); format!("{{ let r = {run}; if rt::is_there(&me, r as *const _ as *const ()) {{ me }} else {{ let _l = lend_to(own); {} }} }}", to_v(&ret, "r")) } else if wait { tied(&ret, &format!("{run}.await"), tie) } else if it.is_some() { format!("{{ let mut l__ = rt::vals(); for x in {run} {{ l__.push({}); }} rt::items(l__) }}", to_v(&ret, "x")) } else if nameless { format!("::rustlive::any::gone_over({run})") } else { tied(&ret, &run, tie) };
         let body = if wait { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
         // One of our own, which is generic as well: this is it, for this `T`.
         if let Some(k) = id.strip_prefix("fn ") { let id = format!("gen {k} {callee}"); return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: \"\", n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), test_of(&fit.join(" && ")), native(&body)), id, alt: None }); }
@@ -1663,7 +1672,7 @@ impl Gen {
         let name = &f.sig.ident;
         let callee = match &f.imp { None => format!("super::{name}"), Some(i) => match &i.1 { None => format!("<{}>::{name}", elided(&i.0)), Some(t) => format!("<{} as {}>::{name}", elided(&i.0), elided(t)) } };
         let run = tied(&ret, &with_formatter(ps.iter().map(|p| &p.1), format!("{callee}({}){}", e.join(", "), if f.sig.asyncness.is_some() { ".await" } else { "" })), tie);
-        if tie { pre = format!("let own = rt::owners(a.as_slice()); {pre}"); }
+        if tie { pre = owned(&pre); }
         let body = if f.sig.asyncness.is_some() { format!("rt::fut(async move {{ let mut a = a.into_iter(); {pre} Some({run}) }})") } else { format!("let mut a = a.into_iter(); {pre} Some({run})") };
         Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&body)), alt: None })
     }

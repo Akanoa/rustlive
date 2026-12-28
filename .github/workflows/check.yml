@@ -34,3 +34,17 @@ jobs:
         run: cargo build --release
       - name: Check
         run: ./check.sh
+  # Nothing is read or written after it was freed: see memory.sh.
+  memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Tools
+        run: sudo apt-get update -q && sudo apt-get install -qy valgrind
+      - name: Build
+        run: cargo build --release
+      - name: Check
+        run: ./memory.sh

@@ -355,7 +355,7 @@ impl In {
                 match &**at {
                     N::Local(i) => { let t = V::PStack((self.base + *i as usize) as u32); self.write(&t, new)?; }
                     N::Field(b, f) => { let b = self.reach(b)?; let (d, i) = self.field_mut(b, f)?; d.f.borrow_mut()[i as usize] = new; }
-                    N::Deref(x) => { let t = self.reach(x)?; self.write(&t, new)?; }
+                    N::Deref(x, _) => { let t = self.reach(x)?; self.write(&t, new)?; }
                     _ => return un(format!("assigning to the `{}` of this range", f.name)),
                 }
             }
@@ -364,7 +364,7 @@ impl In {
                 let me = self.reach(b)?; let at = home(&me); let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
                 match &b { V::A(a) => { let old = { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; let v = as_was(&a[i], v); std::mem::replace(&mut a[i], v) }; over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
             }
-            Pl::Deref(e) => { let t = self.spot(e)?; let t = self.target(t, Some(&v))?; self.write(&t, v)?; }
+            Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
             Pl::Wild => {}
             Pl::Temp(_) => return un("assigning to this expression"),
             Pl::Tuple(ps) => { let V::D(d) = &v else { return un("destructuring assignment") }; let f = d.f.borrow().clone(); for (p, v) in ps.iter().zip(f) { self.store(p, v)?; } }
@@ -412,8 +412,8 @@ impl In {
     fn settle(&mut self, n: usize) { while self.parts.len() > n { let (to, at, l) = self.parts.pop().unwrap(); let l = l.v.borrow().clone(); let mut to = to.v.borrow_mut(); if let Some(t) = to.get_mut(at..at + l.len()) { t.clone_from_slice(&l); } } }
     /// What `*e` changes. A `Box` is what is in it, so for `**x` that may be where `x` points to.
     fn spot(&mut self, e: &N) -> R {
-        fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x) | N::Field(x, _) => still(x), _ => false } }
-        if let Some(x) = if let N::Deref(x) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim.is_some()) { return Ok(v); } }
+        fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x, _) | N::Field(x, _) => still(x), _ => false } }
+        if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim.is_some()) { return Ok(v); } }
         self.reach(e)
     }
     /// What will be changed: on the way there, everything goes through `DerefMut`.
@@ -423,7 +423,7 @@ impl In {
             N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if v.is_obj() || v.is_ptr() { v } else { V::PField(d, i) }) } Err(b) => self.field_of(b, f) } }
             N::Index(b, i) => { let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.evd(i)?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.borrow().len())?; let c = l.v.borrow()[n].clone(); return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
             // `**x`, where `x` is a reference: the inner one only follows that.
-            N::Deref(x) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
+            N::Deref(x, _) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
             _ => self.ev(n),
         }
     }
@@ -451,7 +451,7 @@ impl In {
                 let n = self.idx(&i, a.v.borrow().len())?; let c = a.v.borrow()[n].clone();
                 if c.is_obj() || c.is_ptr() { c } else { V::PIdx(a.clone(), n as u32) }
             }
-            Pl::Deref(e) => self.spot(e)?,
+            Pl::Deref(e, _) => self.spot(e)?,
             Pl::Temp(e) => { let v = self.ev(e)?; if v.is_obj() || v.is_ptr() { v } else { V::PField(Rc::new(Data { tid: TUPLE, var: Cell::new(0), f: RefCell::new(vec![v]) }), 0) } }
             _ => return un("&mut of this"),
         })
@@ -651,9 +651,9 @@ impl In {
                 match p {
                     Pl::Local(s) => { let i = self.base + *s as usize; self.op_assign(*op, i, r)?; }
                     Pl::Field(at, f) if matches!(&*f.name, "start" | "end") && matches!(self.reach(at).map(|v| self.d(v))?, V::Range(_)) => { let V::Range(x) = self.evd(at)? else { return un("this range") }; let was = self.d(if &*f.name == "start" { x.0.clone() } else { x.1.clone() }); let v = self.bin(*op, was, r)?; self.store(p, v)?; }
-                    _ => { let t = self.ref_mut(p)?; let mut t = if let Pl::Deref(_) = p { self.target(t, None)? } else { t };
+                    _ => { let t = self.ref_mut(p)?; let mut t = if let Pl::Deref(_, false) = p { self.target(t, None)? } else { t };
                         // A guard of somebody else: what it points to.
-                        while let (Pl::Deref(_), V::Ext(x)) = (p, self.d(t.clone())) { let Some(i) = x.inner() else { break }; t = i; }
+                        while let (Pl::Deref(..), V::Ext(x)) = (p, self.d(t.clone())) { let Some(i) = x.inner() else { break }; t = i; }
                         if let V::S(s) = &t { if let Some(x) = str_of(&r) { s.borrow_mut().push_str(&x); return Ok(V::Unit); } } let c = self.d(t.clone()); if let Some(r) = self.assigned(*op, &t, &c, &r) { r?; } else { let v = self.bin(*op, c, r)?; self.write(&t, v)?; } }
                 }
                 V::Unit
@@ -672,9 +672,9 @@ impl In {
                 fn holds(v: &V) -> bool { match v { V::It(_) => true, V::D(d) if d.tid <= ERROR || d.tid == TUPLE => d.f.borrow().iter().any(holds), v => v.is_ptr() } }
                 let k = self.parts.len(); let v = self.ev(x)?; if !holds(&v) { self.settle(k); } return Ok(v);
             }
-            N::Deref(e) => { let v = self.ev(e)?; let v = self.strip(v);
+            N::Deref(e, plain) => { let v = self.ev(e)?; let v = self.strip(v);
                 // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
-                if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let V::D(d) = &v { let t = &self.p.types[d.tid as usize]; /* Only a `Copy` type can come out of a reference this way. */ if d.tid > ERROR && !t.copy && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
+                if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let (V::D(d), false) = (&v, plain) { let t = &self.p.types[d.tid as usize]; /* Only a `Copy` type can come out of a reference this way. */ if d.tid > ERROR && !t.copy && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
             N::RefMut(p) => return self.ref_mut(p),
             N::Method(r, m, name, a, h, cache) => {
                 let r = if self.p.guards && matches!(&**r, N::Field(..) | N::Index(..)) && changes(name.split('@').next().unwrap()) { self.reach(r)? } else { self.ev(r)? };

@@ -137,6 +137,14 @@ pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
 pub fn args(f: impl FnOnce() -> Vec<V>) -> Vec<V> { let _b = lend_to(None); f() }
 /// Turns a result into a value. If it borrows from the arguments, they stay alive with it.
 pub fn tied<X>(a: Option<Rc<Vec<V>>>, x: X, f: impl FnOnce(X) -> V) -> V { let _b = lend_to(a); f(x) }
+/// Somebody may keep a `&mut` to it for good.
+pub fn keeps(t: &Touch) { if let Some(V::Ext(x)) = &t.0 { x.keep(); } }
+/// And what an argument was put into for that.
+pub fn housed(own: Option<Rc<Vec<V>>>, t: &Touch) -> Option<Rc<Vec<V>>> {
+    let Some(V::Ext(x)) = &t.0 else { return own };
+    if own.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if Rc::ptr_eq(o, x))) { return own; }
+    let mut l = own.map_or(vec![], |o| o.to_vec()); l.push(V::Ext(x.clone())); Some(Rc::new(l))
+}
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
 pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }

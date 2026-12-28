@@ -272,7 +272,7 @@ fn read(b: &Block) -> Code {
 
 /// What we know about a function as it is now.
 #[derive(Default)]
-pub struct Known { /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At> }
+pub struct Known { /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)> }
 
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
@@ -280,7 +280,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     // As it was built: every place is where it was.
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known::default();
-        for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } }
+        for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } else if is_star(n) && facts.plain(n) { k.plain.insert((n.at, n.end)); } }
         for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
         return k;
@@ -289,6 +289,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     let mut c = Cx { p, f, same: false, book: &book, facts: &facts, was, now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default() };
     c.run()
 }
+fn is_star(n: &Node) -> bool { n.kind == 'd' && matches!(n.expr, Some(Expr::Unary(_))) }
 fn is_mut(t: &Type) -> bool {
     let Type::Reference(r) = t else { return false }; if r.mutability.is_none() { return false; }
     // A `Box` is what is in it.
@@ -359,6 +360,8 @@ impl Facts {
     pub fn on_own(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.
     pub fn implied(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && matches!(last(&s.path).split('@').next().unwrap(), "next" | "into_iter" | "from_iter" | "deref" | "deref_mut" | "index" | "index_mut" | "eq" | "ne" | "cmp" | "partial_cmp" | "add" | "sub" | "mul" | "div" | "rem" | "neg" | "not" | "add_assign" | "sub_assign" | "mul_assign" | "div_assign")).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
+    /// rustc has looked at this function, and has put no `deref` there.
+    fn plain(&self, n: &Node) -> bool { !(self.calls.is_empty() && self.vars.is_empty()) && !self.calls.get(&n.at).map_or(false, |l| l.iter().any(|s| s.end == n.end && matches!(last(&s.path).split('@').next(), Some("deref" | "deref_mut")))) }
     fn at(&self, n: &Node) -> Option<Rc<Site>> {
         let l = self.calls.get(&n.at)?;
         match n.kind { 'm' | 'p' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
@@ -391,6 +394,7 @@ impl Cx<'_> {
         let mut k = Known::default();
         for n in &self.now.nodes {
             if let Some(s) = self.site_of(n) { k.calls.insert((n.at, n.end), s.clone()); continue; }
+            if is_star(n) && self.plainly(n) { k.plain.insert((n.at, n.end)); }
             if let Some(w) = self.doubt(n) { if !k.unsure.contains(&w) { k.unsure.push(w); } }
         }
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
@@ -416,6 +420,13 @@ impl Cx<'_> {
         if self.p.said(t).is_some() { return None; }
         if p.qself.is_some() || p.path.segments.len() < 2 || matches!(p.path.segments.last().unwrap().ident.to_string().as_str(), "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo") || crate::prog::type_params(self.f).iter().any(|g| p.path.segments[0].ident == g.as_str()) { return None; }
         let mut s = S(self, false); visit::Visit::visit_type(&mut s, t); Some(!s.1)
+    }
+    /// `*x` is what `x` points to, and no `deref` of anybody.
+    fn plainly(&self, n: &Node) -> bool {
+        let mut was = self.was.nodes.iter().filter(|o| o.kind == n.kind && o.text == n.text).peekable();
+        if !n.uses.iter().any(|u| self.off.contains(u)) && was.peek().is_some() { return was.all(|o| self.facts.plain(o)); }
+        let Some(Expr::Unary(u)) = &n.expr else { return false };
+        self.type_of(&u.expr).map_or(false, |t| matches!(t, Type::Reference(_)) || ty_name(&t) == "Box")
     }
     fn site_of(&self, n: &Node) -> Option<&Rc<Site>> { self.found.get(&(n.at, n.kind, n.name.clone())) }
     /// The places that are as they were, and what they are.
