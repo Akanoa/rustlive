@@ -270,7 +270,8 @@ pub trait Of: Sized {
         let gone = vacant(p);
         let (mut old, mut fresh, mut changed) = (vec![], vec![], gone);
         for (k, v) in new {
-            let k = key(k)?;
+            // Our view of it stays, whether anything changes here or not, so nothing is taken out of there.
+            let k = key(match &k { V::Ext(x) if x.whole() => x.dup().unwrap_or(k), V::D(_) | V::A(_) | V::M(_) => k.twin().unwrap_or(k), _ => k })?;
             match if gone { None } else { get(p, &k) } {
                 Some(x) => { if !set_ { changed |= Of::put(unsafe { &mut *x }, &v, &see, &from)?; } old.push(k); }
                 None => fresh.push((k, from(v)?)),

@@ -206,6 +206,8 @@ thread_local! {
     // Left alone at the end of a thread, when there is nothing to write back to.
     static ALIASES: RefCell<std::mem::ManuallyDrop<Vec<Rc<Ext>>>> = const { RefCell::new(std::mem::ManuallyDrop::new(vec![])) };
     static SOME: Cell<bool> = const { Cell::new(false) };
+    /// Those that are being written just now. They can end while that happens, like all others.
+    static SETTLING: RefCell<Vec<Weak<Ext>>> = const { RefCell::new(vec![]) };
 }
 #[inline(always)]
 pub fn aliased() -> bool { SOME.with(|s| s.get()) }
@@ -215,11 +217,14 @@ fn used(v: &V) -> bool { match v { V::A(x) => Rc::strong_count(x) > 1, V::D(x) =
 /// The same, also of what is in the parts of it: the text in the second pair of a list.
 fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.borrow().iter().any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.borrow().values().any(in_use), _ => used(v) } }
 fn busy_in(x: &Ext) -> bool { x.seen.borrow().as_ref().map_or(false, in_use) }
+fn settling() -> bool { SETTLING.with(|s| !s.borrow().is_empty()) }
 /// Everything that was changed through one goes to memory, and whoever it was borrowed from sees it.
 /// `now`: these are used again, so that nobody can use what was borrowed from them any more.
 #[cold]
 pub fn settle_aliases(now: &[V]) {
     let l = ALIASES.with(|l| std::mem::take(&mut **l.borrow_mut())); let mut stay = vec![];
+    struct Done(usize); impl Drop for Done { fn drop(&mut self) { SETTLING.with(|s| s.borrow_mut().truncate(self.0)); } }
+    let _done = SETTLING.with(|s| { let mut s = s.borrow_mut(); let n = s.len(); s.extend(l.iter().map(Rc::downgrade)); Done(n) });
     for x in l {
         // Whoever it is a part of does that.
         let part = x.root.upgrade().map_or(false, |r| r.seen.borrow().is_some());
@@ -242,8 +247,20 @@ pub fn settle_aliases(now: &[V]) {
 pub struct Outer(Vec<Rc<Ext>>);
 impl Outer { pub fn new() -> Outer { Outer(if aliased() { SOME.with(|s| s.set(false)); ALIASES.with(|l| std::mem::take(&mut **l.borrow_mut())) } else { vec![] }) } }
 impl Drop for Outer { fn drop(&mut self) { if !aliased() && self.0.is_empty() { return; } let mine = ALIASES.with(|l| std::mem::replace(&mut **l.borrow_mut(), std::mem::take(&mut self.0))); SOME.with(|s| s.set(ALIASES.with(|l| !l.borrow().is_empty()))); if std::thread::panicking() { std::mem::forget(mine); } } }
-/// Its memory is not what they have seen of it any more.
-fn over_for(x: &Ext) { ALIASES.with(|l| l.borrow().iter().for_each(|a| if a.owner.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if std::ptr::eq(&**o, x) || o.at(x.addr(), x.vt.id))) { a.close(); })); }
+/// Its memory is not what they have seen of it any more: whatever they were borrowed from was changed, there
+/// or in a part of it, and not through one of them. So nobody can use them again, and what was in a list
+/// may be somewhere else by now.
+#[cold]
+fn over_for(x: &Ext) {
+    let from = |a: &Ext, f: &dyn Fn(&Ext) -> bool| a.owner.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if f(o)));
+    let (at, to) = (x.addr() as usize, x.addr() as usize + x.vt.size);
+    let changed = |o: &Ext| std::ptr::eq(o, x) || o.at(x.addr(), x.vt.id) || {
+        let start = o.addr() as usize;
+        (x.root.as_ptr() == o.me.as_ptr() || start != 0 && start <= at && to <= start + o.vt.size) && !from(x, &|b| std::ptr::eq(b, o))
+    };
+    let l: Vec<Rc<Ext>> = ALIASES.with(|l| l.borrow().iter().cloned().collect::<Vec<_>>()).into_iter().chain(SETTLING.with(|s| s.borrow().iter().filter_map(|a| a.upgrade()).collect::<Vec<_>>())).collect();
+    for a in l { if from(&a, &changed) { a.end(); } }
+}
 // ---- Whose is it? ----
 // An `Ext` stands for a value in its place as well as for a reference to one. Whoever takes one out
 // of a list, or puts something else there, has to know: the value is moved or dropped, and what a
@@ -559,6 +576,8 @@ impl Ext {
         let Some(s) = &vt.store else { return Some(()) };
         self.busy.set(true);
         if self.owners_first().is_none() { self.busy.set(false); return None; }
+        // That was the end of it.
+        if self.seen.borrow().is_none() { self.busy.set(false); return Some(()); }
         let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() });
         let was = FLUSH.with(|f| f.replace((id, 0)));
         let r = self.within(|| unsafe { s(p as *mut (), &v) });
@@ -567,7 +586,7 @@ impl Ext {
         let _end = End(was);
         self.busy.set(false);
         if r != Some(false) && self.outside() { crate::again::did(); }
-        if r? { self.refresh(); if aliased() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
+        if r? { self.refresh(); if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
     }
     /// Called before compiled code can see this value.
@@ -588,7 +607,9 @@ impl Ext {
         graft(&old, self.within(|| unsafe { vt.open.unwrap()(p) }));
     }
     /// The memory behind it is about to go away.
-    pub fn close(&self) { *self.seen.borrow_mut() = None; self.parts.borrow_mut().clear(); }
+    pub fn close(&self) { *self.seen.borrow_mut() = None; if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
+    /// The same for a reference that is over, and for all that is known of what is in there.
+    fn end(&self) { if let Ok(p) = self.parts.try_borrow() { for x in p.iter() { x.end(); } } self.close(); }
     /// Compiled code had a `&mut` to it.
     pub fn touched(&self) {
         if let Some(n) = self.now() { return n.touched(); }
