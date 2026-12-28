@@ -268,20 +268,27 @@ pub trait Of: Sized {
         let new: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
         if new.iter().any(|x| gone(&x.1)) { return Some(false); }
         let gone = vacant(p);
+        // One that is in there already does not have to be made again. It may have no `clone`.
+        enum Key<A> { There(*const A), Made(A) }
         let (mut old, mut fresh, mut changed) = (vec![], vec![], gone);
         for (k, v) in new {
+            let there = if gone { None } else { crate::value::in_here::<A>(&k) };
             // Our view of it stays, whether anything changes here or not, so nothing is taken out of there.
-            let k = key(match &k { V::Ext(x) if x.whole() => x.dup().unwrap_or(k), V::D(_) | V::A(_) | V::M(_) => k.twin().unwrap_or(k), _ => k })?;
-            match if gone { None } else { get(p, &k) } {
+            let k = match there { Some(k) => Key::There(k), None => Key::Made(key(match &k { V::Ext(x) if x.whole() => x.dup().unwrap_or(k), V::D(_) | V::A(_) | V::M(_) => k.twin().unwrap_or(k), _ => k })?) };
+            match if gone { None } else { get(p, match &k { Key::There(k) => unsafe { &**k }, Key::Made(k) => k }) } {
                 Some(x) => { if !set_ { changed |= Of::put(unsafe { &mut *x }, &v, &see, &from)?; } old.push(k); }
-                None => fresh.push((k, from(v)?)),
+                None => fresh.push((match k { Key::Made(k) => k, Key::There(_) => return None }, from(v)?)),
             }
         }
         changed |= !fresh.is_empty();
         if gone { Of::set(p, Self::default(), true, false); } else if old.len() < len(p) {
             // Some are gone. Like in a `Vec`, what was taken out may still be in use.
             let mut n = Self::default();
-            for k in old { if let Some(x) = get(p, &k) { let x = unsafe { std::ptr::read(x) }; add(&mut n, k, x); } }
+            for k in old {
+                let mut made = None;
+                let k = match k { Key::There(k) => k, Key::Made(k) => &**made.insert(std::mem::ManuallyDrop::new(k)) as *const A };
+                if let Some(x) = get(p, unsafe { &*k }) { let (k, x) = unsafe { (std::ptr::read(k), std::ptr::read(x)) }; add(&mut n, k, x); }
+            }
             std::mem::forget(std::mem::replace(p, n));
             changed = true;
         }

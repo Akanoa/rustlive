@@ -273,6 +273,12 @@ pub type Home = [*const Ext; 2];
 pub fn home(v: &V) -> Option<Home> { if let V::Ext(x) = v { Some(x.home()) } else { None } }
 /// It is a part of that, where it was from the start.
 fn at_home(v: &V, home: Option<Home>) -> bool { matches!((v, home), (V::Ext(x), Some(h)) if !x.shared && !x.far.get() && !x.alone() && h.contains(&x.root.as_ptr()) && !x.ptr.get().is_null()) }
+/// A key of the map that is being written: it was seen in there and is where it was.
+pub fn in_here<A>(v: &V) -> Option<*const A> {
+    let V::Ext(x) = v else { return None };
+    if !x.shared || x.whole() || !x.is::<A>() || !CTX.with(|c| c.borrow().as_ref().map_or(false, |c| c.root.as_ptr() == x.root.as_ptr())) { return None; }
+    Some(x.addr() as *const A)
+}
 /// Nobody else has it, or a part of it.
 fn lone(v: &V) -> bool {
     match v {
