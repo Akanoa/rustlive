@@ -189,12 +189,12 @@ impl In {
             V::D(d) if d.tid == OPTION || d.tid == RESULT => self.optm(&r0, d, m, &mut a, h, home(&me))?,
             V::D(d) if d.tid == ENTRY => {
                 let (V::M(mp), key) = (d.f.borrow()[0].clone(), d.f.borrow()[1].clone()) else { return un("entry") };
-                let has = mp.m.borrow().contains_key(&K(key.clone()));
+                let has = mp.m.has(&key);
                 // Not even the same as itself.
                 let _ = K(key.clone()).cmp(&K(key.clone())); if let Some(w) = odd() { return un(w); }
-                if m == M::and_modify { if has { let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone(); let p = if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) }; self.call_v(&a[0], vec![p])?; } return Ok(r0.clone()); }
-                if !has { let v = match m { M::or_insert => a.remove(0), M::or_insert_with => self.call_v(&a[0], vec![])?, _ => return un(format!("entry().{name}()")) }; mp.m.borrow_mut().insert(K(key.clone()), v); }
-                let c = mp.m.borrow().get(&K(key.clone())).unwrap().clone();
+                if m == M::and_modify { if has { let c = mp.m.get(&key).unwrap(); let p = if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) }; self.call_v(&a[0], vec![p])?; } return Ok(r0.clone()); }
+                if !has { let v = match m { M::or_insert => a.remove(0), M::or_insert_with => self.call_v(&a[0], vec![])?, _ => return un(format!("entry().{name}()")) }; mp.m.insert(key.clone(), v, None); }
+                let Some(c) = mp.m.get(&key) else { return un("an entry that is gone") };
                 Some(if c.is_obj() { c } else { V::PMap(Rc::new((mp, key))) })
             }
             V::D(d) if d.tid == ORDERING => { let o = self.ordering(&r0)?; Some(match m { M::reverse => ord(o.reverse()), M::then => if o.is_eq() { a.remove(0) } else { r0.clone() }, M::then_with => if o.is_eq() { self.call_v(&a[0], vec![])? } else { r0.clone() }, M::is_eq => V::Bool(o.is_eq()), M::is_lt => V::Bool(o.is_lt()), M::is_gt => V::Bool(o.is_gt()), M::is_le => V::Bool(o.is_le()), M::is_ge => V::Bool(o.is_ge()), _ => { let _ = d; return un(format!("Ordering::{name}")) } }) }
@@ -451,18 +451,18 @@ impl In {
         let ptr = |k: &V, x: &V, mutp: bool| if mutp && !x.is_obj() { V::PMap(Rc::new((v.clone(), k.clone()))) } else { x.clone() };
         let sel = |f: &dyn Fn(&K) -> bool| map(v.m.borrow().keys().filter(|k| f(k)).map(|k| (K(k.0.clone()), V::Unit)).collect(), true);
         Ok(Some(match m {
-            M::len => us(v.m.borrow().len()), M::is_empty => V::Bool(v.m.borrow().is_empty()), M::clear => { let l = std::mem::take(&mut *v.m.borrow_mut()); for x in l.into_values() { over(x, at); } V::Unit }
-            M::insert => if v.set { V::Bool(v.m.borrow_mut().insert(K(a.remove(0)), V::Unit).is_none()) } else { let x = a.remove(1); let k = K(a.remove(0)); /* The new one goes where that was. */ let old = v.m.borrow().get(&k).cloned(); let old = old.map(|x| leave(x, at)); v.m.borrow_mut().insert(k, x); opt(old) },
-            M::get | M::get_mut => { let k = a.remove(0); let b = v.m.borrow(); match b.get(&K(k.clone())) { Some(x) => some(if v.set { k } else { ptr(&k, x, m == M::get_mut) }), None => none() } }
+            M::len => us(v.m.len()), M::is_empty => V::Bool(v.m.is_empty()), M::clear => { v.m.clear(at); V::Unit }
+            M::insert => if v.set { V::Bool(v.m.insert(a.remove(0), V::Unit, at).is_none()) } else { let x = a.remove(1); let k = a.remove(0); opt(v.m.insert(k, x, at)) },
+            M::get | M::get_mut => { let k = a.remove(0); match v.m.get(&k) { Some(x) => some(if v.set { k } else { ptr(&k, &x, m == M::get_mut) }), None => none() } }
             M::take if v.set => { let k = K(a.remove(0)); let r = v.m.borrow_mut().remove_entry(&k); opt(r.map(|x| crate::value::out_key(x.0.0, at))) }
-            M::first | M::last if v.set => { let b = v.m.borrow(); let k = if m == M::first { b.keys().next() } else { b.keys().next_back() }; opt(k.map(|k| k.0.clone())) }
-            M::contains_key | M::contains => V::Bool(v.m.borrow().contains_key(&K(a.remove(0)))),
-            M::remove => { let r = v.m.borrow_mut().remove(&K(a.remove(0))); if v.set { V::Bool(r.is_some()) } else { opt(r.map(|x| out(x, at))) } }
+            M::first | M::last if v.set => opt(v.m.end(m == M::last)),
+            M::contains_key | M::contains => V::Bool(v.m.has(&a[0])),
+            M::remove => { let r = v.m.remove(&a[0], at); if v.set { V::Bool(r.is_some()) } else { opt(r) } }
             M::keys | M::into_keys => it(It::Own(v.m.borrow().keys().map(|k| k.0.clone()).collect())), M::values | M::into_values => it(It::Own(v.m.borrow().values().cloned().collect())),
             M::values_mut => it(It::Own(v.m.borrow().iter().map(|(k, x)| ptr(&k.0, x, true)).collect())),
             M::entry => data(ENTRY, 0, vec![V::M(v.clone()), a.remove(0)]),
             M::iter | M::into_iter => it(self.to_it(V::M(v.clone()), false)?), M::iter_mut => it(self.to_it(V::M(v.clone()), true)?),
-            M::extend => { let mut i = self.to_it(a.remove(0), false)?; while let Some(x) = self.next(&mut i)? { if v.set { v.m.borrow_mut().insert(K(self.d(x)), V::Unit); } else if let V::D(d) = &x { let d = d.f.borrow(); v.m.borrow_mut().insert(K(d[0].clone()), d[1].clone()); } } V::Unit }
+            M::extend => { let mut i = self.to_it(a.remove(0), false)?; while let Some(x) = self.next(&mut i)? { if v.set { let k = self.d(x); v.m.insert(k, V::Unit, at); } else if let V::D(d) = &x { let (k, x) = { let d = d.f.borrow(); (d[0].clone(), d[1].clone()) }; if let Some(old) = v.m.insert(k, x, at) { over(old, at); } } } V::Unit }
             M::is_subset | M::union | M::intersection | M::difference => {
                 let V::M(o) = &a[0] else { return un("set operation") }; let o = o.m.borrow();
                 match m { M::is_subset => V::Bool(v.m.borrow().keys().all(|k| o.contains_key(k))), M::intersection => { let s = sel(&|k| o.contains_key(k)); it(self.to_it(s, false)?) } M::difference => { let s = sel(&|k| !o.contains_key(k)); it(self.to_it(s, false)?) } _ => { let s = sel(&|_| true); if let V::M(s) = &s { for k in o.keys() { s.m.borrow_mut().insert(K(k.0.clone()), V::Unit); } } it(self.to_it(s, false)?) } }

@@ -19,7 +19,7 @@ thread_local! {
 }
 pub fn did() { DID.with(|d| d.set(true)); UNDO.with(|u| u.borrow_mut().clear()); }
 /// How to take back what was changed right in memory.
-enum Undo { Bytes(*mut (), usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Add(*mut (), unsafe fn(*mut (), usize, V) -> bool, usize, V), Swap(*mut (), unsafe fn(*mut (), usize, usize), usize, usize) }
+enum Undo { Bytes(*mut (), usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Add(*mut (), unsafe fn(*mut (), usize, V) -> bool, usize, V), Swap(*mut (), unsafe fn(*mut (), usize, usize), usize, usize), Do(Box<dyn FnOnce()>) }
 thread_local!(static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(vec![]) });
 fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
 /// Something plain of that size is written there.
@@ -30,6 +30,7 @@ pub fn waits() -> bool { UNDO.with(|u| !u.borrow().is_empty()) }
 pub fn grows(p: *mut (), cut: unsafe fn(*mut (), usize), n: usize) { note(Undo::Cut(p, cut, n)); }
 pub fn shrinks(p: *mut (), add: unsafe fn(*mut (), usize, V) -> bool, i: usize, v: &V) { note(Undo::Add(p, add, i, v.clone())); }
 pub fn swaps(p: *mut (), swap: unsafe fn(*mut (), usize, usize), i: usize, j: usize) { note(Undo::Swap(p, swap, i, j)); }
+pub fn undoes(f: impl FnOnce() + 'static) { note(Undo::Do(Box::new(f))); }
 pub fn born() -> u64 { BORN.with(|b| { b.set(b.get() + 1); b.get() }) }
 pub fn since() -> u64 { SINCE.with(|s| s.get()) }
 #[inline(always)]
@@ -43,7 +44,7 @@ impl Try {
     pub fn undo(&self) {
         loop {
             let Some(u) = UNDO.with(|u| { let mut u = u.borrow_mut(); if u.len() > self.2 { u.pop() } else { None } }) else { break };
-            unsafe { match u { Undo::Bytes(p, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Add(p, f, i, v) => { f(p, i, v); } Undo::Swap(p, f, i, j) => f(p, i, j), } }
+            unsafe { match u { Undo::Bytes(p, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Add(p, f, i, v) => { f(p, i, v); } Undo::Swap(p, f, i, j) => f(p, i, j), Undo::Do(f) => f(), } }
         }
     }
     pub fn changed(&self) -> bool { UNDO.with(|u| u.borrow().len()) > self.2 }
@@ -62,13 +63,13 @@ pub fn kept(v: &V) -> V {
         V::S(s) => V::S(Rc::new(RefCell::new(s.borrow().clone()))),
         V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy, part: false })),
         V::D(d) => V::D(Rc::new(Data { tid: d.tid, var: Cell::new(d.var.get()), f: RefCell::new(d.f.borrow().iter().map(kept).collect()) })),
-        V::M(m) => V::M(Rc::new(MapV { m: RefCell::new(m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), kept(v))).collect()), set: m.set })),
+        V::M(m) => V::M(Rc::new(MapV { m: Pairs::new(m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), kept(v))).collect()), set: m.set })),
         v => v.clone(),
     }
 }
 /// Can it be kept like that? Iterators and closures go on where they were.
-pub fn keeps(v: &V) -> bool { match v { V::It(_) | V::Clo(_) | V::PStack(_) => false, V::A(a) => a.v.every(keeps), V::D(d) => d.f.borrow().iter().all(keeps), V::M(m) => m.m.borrow().values().all(keeps), _ => true } }
-fn outside(v: &V) -> bool { match v { V::Ext(x) => x.outside(), V::A(a) => a.v.place().map_or_else(|| a.v.any(outside), |x| x.outside()), V::D(d) => d.f.borrow().iter().any(outside), V::M(m) => m.m.borrow().values().any(outside), V::It(_) | V::Clo(_) => true, _ => false } }
+pub fn keeps(v: &V) -> bool { match v { V::It(_) | V::Clo(_) | V::PStack(_) => false, V::A(a) => a.v.every(keeps), V::D(d) => d.f.borrow().iter().all(keeps), V::M(m) => m.m.every(keeps), _ => true } }
+fn outside(v: &V) -> bool { match v { V::Ext(x) => x.outside(), V::A(a) => a.v.place().map_or_else(|| a.v.any(outside), |x| x.outside()), V::D(d) => d.f.borrow().iter().any(outside), V::M(m) => m.m.place().map_or_else(|| m.m.any(outside), |x| x.outside()), V::It(_) | V::Clo(_) => true, _ => false } }
 
 /// Compiled code with this name (`fs::write`, or a method of what comes first) gets these.
 /// `args` are the types that it takes.

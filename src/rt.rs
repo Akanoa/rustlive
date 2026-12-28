@@ -247,7 +247,7 @@ pub(crate) struct Looks(bool);
 impl Looks { pub(crate) fn set(on: bool) -> Looks { Looks(LENT.with(|l| l.replace(on))) } }
 impl Drop for Looks { fn drop(&mut self) { LENT.with(|l| l.set(self.0)); } }
 /// Compiled code has taken nothing out of it.
-pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => a.v.every(intact), V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)), _ => true } }
+pub fn intact(v: &V) -> bool { match v { V::Ext(_) => !gone(v), V::A(a) => if let Some(x) = a.v.place() { !gone(&V::Ext(x)) } else { a.v.every(intact) }, V::D(d) => d.f.borrow().iter().all(intact), V::M(m) => if let Some(x) = m.m.place() { !gone(&V::Ext(x)) } else { m.m.borrow().iter().all(|(k, v)| intact(&k.0) && intact(v)) }, _ => true } }
 pub(crate) fn inside(v: &V) -> bool { matches!(v, V::Ext(x) if x.opens()) }
 pub(crate) enum Before { Done(Option<bool>), Vacant, Look }
 pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
@@ -302,7 +302,7 @@ pub trait Known: Sized {
     const VT: &'static Vt;
     fn table() -> &'static Vt { Self::VT }
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, make: None, assign: None, source: None, deref: None, row: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: <Self as Of>::unbox, drops: std::mem::needs_drop::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: None, open: None, store: None, make: None, assign: None, source: None, deref: None, row: None, book: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
     const SHAPED: Vt = Vt { prim: None, open: None, store: None, assign: Some((<Self as Of>::replace, How { plain: false, from: None })), key: "", me: None, source: None, deref: None, ..*Self::VT };
     /// How to make one from a value of the interpreter.
@@ -340,10 +340,10 @@ pub(crate) fn pointing(vt: &'static Vt, next: fn() -> &'static Vt) -> &'static V
 /// The table of a type whose shape we know, but whose parts may be anything: `Vec`,
 /// `Option`, tuples...
 #[macro_export]
-macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr $(; $row:expr)?) => {{
+macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr $(; $kind:ident $row:expr)?) => {{
     fn open($x: &$t) -> $crate::value::V { $open }
     fn store($y: &mut $t, $v: &$crate::value::V) -> Option<bool> { $store }
-    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), $(row: Some($row),)? ..<$t as $crate::rt::Known>::SHAPED };
+    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), $($kind: Some($row),)? ..<$t as $crate::rt::Known>::SHAPED };
     S
 }} }
 /// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to

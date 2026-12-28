@@ -266,7 +266,7 @@ impl In {
             V::PStack(i) => self.stack[*i as usize].clone(),
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
             V::PIdx(a, i) => a.v.get(*i as usize).unwrap_or(V::Unit),
-            V::PMap(m) => m.0.m.borrow().get(&K(m.1.clone())).cloned().unwrap_or(V::Unit),
+            V::PMap(m) => m.0.m.get(&m.1).unwrap_or(V::Unit),
             v => v.clone(),
         }
     }
@@ -275,7 +275,7 @@ impl In {
             V::PStack(i) => self.stack[*i as usize].clone(),
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
             V::PIdx(a, i) => a.v.get(*i as usize).unwrap_or(V::Unit),
-            V::PMap(m) => m.0.m.borrow().get(&K(m.1.clone())).cloned().unwrap_or(V::Unit),
+            V::PMap(m) => m.0.m.get(&m.1).unwrap_or(V::Unit),
             V::Ext(x) if x.vt.prim.is_some() => return x.prim().unwrap_or(v),
             V::Ext(x) if x.opens() => return x.open().unwrap_or(v),
             _ => return v,
@@ -335,7 +335,7 @@ impl In {
             (V::A(a), V::Int(..)) => { let i = self.idx(&i, a.v.len())?; match a.v.get(i) { Some(v) => Ok(v), None => un("an element that is gone") } }
             (V::A(a), V::Range(r)) => { let (s, e) = self.bounds(r, a.v.len())?; Ok(a.v.slice(s..e, false).unwrap_or_else(|| arr(a.v.some(s..e)))) }
             (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
-            (V::M(m), _) => match m.m.borrow().get(&K(i.clone())) { Some(v) => Ok(v.clone()), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
+            (V::M(m), _) => match m.m.get(&i) { Some(v) => Ok(v), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
             // `bytes[found]`: somebody gave lists an index of their own kind.
             _ => match { let h = self.host.clone(); h.method(self, &b, "index", &mut vec![i.clone()], None) } { Some(r) => r, None => match if let V::Ext(x) = &b { x.inner().or_else(|| crate::rt::through(&b)) } else { None } { Some(t) => { let t = self.d(t); self.index(t, i) } None => { let of = if let V::Ext(x) = &b { format!("{}{}", x.vt.rust(), if x.addr().is_null() { ", which is gone" } else { "" }) } else { self.type_name(&b) }; un(format!("indexing a value of the type {of}")) } } },
@@ -384,11 +384,11 @@ impl In {
             (V::PField(d, i), _) => { let x = &mut d.f.borrow_mut()[*i as usize]; *x = as_was(x, v); }
             (V::PIdx(a, i), _) => { let i = *i as usize; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if !a.v.set(i, &v) { a.v.borrow_mut()[i] = v; } }
             (V::S(a), V::Str(b)) => *a.borrow_mut() = b.to_string(),
-            (V::PMap(m), _) => { m.0.m.borrow_mut().insert(K(m.1.clone()), v); }
+            (V::PMap(m), _) => { m.0.m.insert(m.1.clone(), v, None); }
             (V::D(a), V::D(b)) => if !Rc::ptr_eq(a, b) { let f = b.f.borrow().clone(); a.var.set(b.var.get()); *a.f.borrow_mut() = f; },
             (V::A(a), V::A(b)) => if !Rc::ptr_eq(a, b) { let f = b.v.borrow().clone(); *a.v.borrow_mut() = f; },
             (V::S(a), V::S(b)) => if !Rc::ptr_eq(a, b) { let f = b.borrow().clone(); *a.borrow_mut() = f; },
-            (V::M(a), V::M(b)) => if !Rc::ptr_eq(a, b) { let f = std::mem::take(&mut *b.m.borrow_mut()); *a.m.borrow_mut() = f; },
+            (V::M(a), V::M(b)) => if !Rc::ptr_eq(a, b) { let f = b.m.take(); *a.m.borrow_mut() = f; },
             // One of ours gets what is in one of theirs, which stays where it is as long as somebody has a part of it.
             (V::D(_) | V::A(_) | V::S(_) | V::M(_), V::Ext(_)) => { let o = self.d(v.clone()); if let V::Ext(_) = o { return un("assigning through this reference"); } return self.write(t, o); }
             _ => return un("assigning through this reference"),

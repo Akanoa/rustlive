@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
-pub use crate::list::Items;
+pub use crate::list::{Items, Pairs};
 
 /// Integer types. `Lit` is an integer literal whose type is not pinned down yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +130,8 @@ pub struct Vt {
     pub open: Option<Open>,
     /// It is a list.
     pub row: Option<crate::list::Row>,
+    /// It is a map or a set.
+    pub book: Option<crate::list::Book>,
     pub store: Option<Store>,
     /// A new one, from a value of ours, where there is none.
     pub make: Option<unsafe fn(*mut (), V) -> bool>,
@@ -159,9 +161,10 @@ pub struct Ext {
     ptr: Cell<*mut ()>,
     mem: Option<Rc<Mem>>,
     seen: RefCell<Option<V>>,
-    /// The list that is this one, if somebody has it. It keeps us, and not the other way round, as
+    /// The list or map that is this one, if somebody has it. It keeps us, and not the other way round, as
     /// long as it has nothing itself. With its elements that somebody has.
     arr: RefCell<Weak<Arr>>,
+    map: RefCell<Weak<MapV>>,
     pub(crate) kids: RefCell<crate::list::Kids>,
     /// Its fields that somebody asked for, if only compiled code can look into it.
     parts: RefCell<Vec<Rc<Ext>>>,
@@ -224,8 +227,8 @@ impl V { fn hold(&self) { if let V::Ext(x) = self { ALIASES.with(|l| l.borrow_mu
 /// Does somebody else have what is in it, or a part of that?
 fn used(v: &V) -> bool { match v { V::A(x) => Rc::strong_count(x) > 1, V::D(x) => Rc::strong_count(x) > 1 || x.f.borrow().iter().any(|v| !matches!(v, V::Ext(_)) && used(v)), V::M(x) => Rc::strong_count(x) > 1, V::S(x) => Rc::strong_count(x) > 1, _ => false } }
 /// The same, also of what is in the parts of it: the text in the second pair of a list.
-fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.borrow().values().any(in_use), _ => used(v) } }
-fn busy_in(x: &Ext) -> bool { x.arr.borrow().strong_count() > 0 || x.kids.borrow().any(in_use) || x.seen.borrow().as_ref().map_or(false, in_use) }
+fn in_use(v: &V) -> bool { match v { V::Ext(x) => Rc::strong_count(x) > 1 || busy_in(x), V::A(a) => used(v) || a.v.any(in_use), V::D(d) => used(v) || d.f.borrow().iter().any(in_use), V::M(m) => used(v) || m.m.any(in_use), _ => used(v) } }
+fn busy_in(x: &Ext) -> bool { x.viewed() || x.kids.borrow().any(in_use) || x.seen.borrow().as_ref().map_or(false, in_use) }
 fn settling() -> bool { SETTLING.with(|s| !s.borrow().is_empty()) }
 /// Everything that was changed through one goes to memory, and whoever it was borrowed from sees it.
 /// `now`: these are used again, so that nobody can use what was borrowed from them any more.
@@ -242,10 +245,10 @@ pub fn settle_aliases(now: &[V]) {
         if over { x.close(); continue; }
         if part { stay.push(x); continue; }
         // Parts of it that somebody has go on without it.
-        if !x.seen.borrow().as_ref().map_or(false, used) && x.arr.borrow().strong_count() == 0 {
+        if !x.seen.borrow().as_ref().map_or(false, used) && !x.viewed() {
             let seen = x.seen.borrow_mut().take();
             for (_, k) in x.kids.take().all() { if let V::Ext(k) = k { if !k.shared && k.opens() && (Rc::strong_count(&k) > 1 || busy_in(&k)) { stay.push(k); } } }
-            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if !x.shared && x.opens() && (Rc::strong_count(x) > 1 || busy_in(x)) { out.push(x.clone()); } }; match v { V::A(a) => { a.v.any(|v| { one(v); false }); } V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => m.m.borrow().values().for_each(&mut one), _ => {} } }
+            fn parts(v: &V, out: &mut Vec<Rc<Ext>>) { let mut one = |v: &V| if let V::Ext(x) = v { if !x.shared && x.opens() && (Rc::strong_count(x) > 1 || busy_in(x)) { out.push(x.clone()); } }; match v { V::A(a) => { a.v.any(|v| { one(v); false }); } V::D(d) => d.f.borrow().iter().for_each(&mut one), V::M(m) => { m.m.any(|v| { one(v); false }); } _ => {} } }
             if let Some(v) = &seen { parts(v, &mut stay); }
             if Rc::strong_count(&x) == 1 { continue; }
         }
@@ -292,7 +295,7 @@ pub fn in_here<A>(v: &V) -> Option<*const A> {
 /// Nobody else has it, or a part of it.
 pub(crate) fn lone(v: &V) -> bool {
     match v {
-        V::A(a) => Rc::strong_count(a) == 1 && a.v.lone(), V::D(d) => Rc::strong_count(d) == 1 && d.f.borrow().iter().all(lone), V::M(m) => Rc::strong_count(m) == 1 && m.m.borrow().values().all(lone), V::S(s) => Rc::strong_count(s) == 1,
+        V::A(a) => Rc::strong_count(a) == 1 && a.v.lone(), V::D(d) => Rc::strong_count(d) == 1 && d.f.borrow().iter().all(lone), V::M(m) => Rc::strong_count(m) == 1 && m.m.lone(), V::S(s) => Rc::strong_count(s) == 1,
         V::Ext(x) => x.shared || x.far.get() || lone_part(x),
         _ => true,
     }
@@ -342,7 +345,7 @@ impl Drop for Stored { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
 impl Ext {
     /// It is a part of something that is still there, maybe for the last time.
     fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
-    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
+    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
     pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
@@ -361,7 +364,7 @@ impl Ext {
         let me = same_one(&v);
         PLACES.with(|p| { let mut p = p.borrow_mut();
             if p.len() > 64 { p.retain(|_, x| x.strong_count() > 0); }
-            if let Some(old) = p.insert(me, self.me.clone()).and_then(|x| x.upgrade()) { if !std::ptr::eq(&*old, self) && old.is_view(me) { *old.seen.borrow_mut() = None; *old.arr.borrow_mut() = Weak::new(); } }
+            if let Some(old) = p.insert(me, self.me.clone()).and_then(|x| x.upgrade()) { if !std::ptr::eq(&*old, self) && old.is_view(me) { *old.seen.borrow_mut() = None; *old.arr.borrow_mut() = Weak::new(); *old.map.borrow_mut() = Weak::new(); } }
         });
         self.sees(v);
     }
@@ -370,21 +373,26 @@ impl Ext {
     pub fn has(&self, v: &V) -> bool { at_home(v, Some(self.home())) }
     pub fn sees_same(&self, o: &Ext) -> bool { self.now().map_or(false, |n| n.sees_same(o)) || o.seen().map_or(false, |v| same_one(&v) != 0 && self.is_view(same_one(&v))) }
     fn is_view(&self, of: usize) -> bool { self.seen().map_or(false, |v| same_one(&v) == of) }
-    fn seen(&self) -> Option<V> { self.seen.borrow().clone().or_else(|| self.arr.borrow().upgrade().map(V::A)) }
+    fn seen(&self) -> Option<V> { self.seen.borrow().clone().or_else(|| self.arr.borrow().upgrade().map(V::A)).or_else(|| self.map.borrow().upgrade().map(V::M)) }
+    /// Somebody has it as a list or map, and that is only the place.
+    fn viewed(&self) -> bool { self.arr.borrow().strong_count() > 0 || self.map.borrow().strong_count() > 0 }
+    /// `v` is nothing but the place where this is.
+    fn is_seen_by(&self, v: &V) -> bool { match v { V::A(a) => a.v.views(self), V::M(m) => m.m.views(self), _ => false } }
     /// From now on, that is what the interpreter sees of it.
     fn sees(&self, v: V) {
-        let old = if let V::A(a) = &v { if a.v.views(self) { *self.arr.borrow_mut() = Rc::downgrade(a); self.seen.borrow_mut().take() } else { *self.arr.borrow_mut() = Weak::new(); self.seen.replace(Some(v)) } } else { self.seen.replace(Some(v)) };
-        drop(old);
+        let me = self.is_seen_by(&v);
+        *self.arr.borrow_mut() = match &v { V::A(a) if me => Rc::downgrade(a), _ => Weak::new() }; *self.map.borrow_mut() = match &v { V::M(m) if me => Rc::downgrade(m), _ => Weak::new() };
+        let old = if me { self.seen.borrow_mut().take() } else { self.seen.replace(Some(v)) }; drop(old);
     }
-    /// The list that is this one has its elements itself now.
-    pub fn asks(&self, l: &Items) {
-        if let Some(a) = self.arr.borrow().upgrade() { if std::ptr::eq(&a.v, l) { let k = self.kids.take(); *self.seen.borrow_mut() = Some(V::A(a)); drop(k); } else { return; } } else { return; }
-        *self.arr.borrow_mut() = Weak::new();
+    /// The list or map that is this one has everything itself now.
+    pub fn asks(&self, l: *const ()) {
+        let v = if let Some(a) = self.arr.borrow().upgrade() { if &a.v as *const Items as *const () != l { return; } V::A(a) } else if let Some(m) = self.map.borrow().upgrade() { if &m.m as *const Pairs as *const () != l { return; } V::M(m) } else { return };
+        let k = self.kids.take(); self.sees(v); drop(k);
     }
     /// The interpreter knows something that is in there, or knew it a moment ago.
     fn knows(&self) -> bool { self.seen.borrow().is_some() || !self.parts.borrow().is_empty() || !self.kids.borrow().is_empty() }
     /// Nobody has anything that is in there.
-    fn lone_in(&self) -> bool { self.arr.borrow().strong_count() == 0 && self.parts.borrow().iter().all(lone_part) && !self.kids.borrow().any(|k| !lone(k)) && self.seen.borrow().as_ref().map_or(true, lone) }
+    fn lone_in(&self) -> bool { !self.viewed() && self.parts.borrow().iter().all(lone_part) && !self.kids.borrow().any(|k| !lone(k)) && self.seen.borrow().as_ref().map_or(true, lone) }
     pub fn within<X>(&self, f: impl FnOnce() -> X) -> X {
         let root = if self.has_root() { self.root.clone() } else { self.me.clone() };
         struct Back(Option<Ctx>);
@@ -504,17 +512,20 @@ impl Ext {
     }
     /// What is in there now. A list is not read, only where it is.
     fn fresh(&self, p: *const (), vt: &'static Vt) -> V {
+        if let (Some(b), true) = (&vt.book, lists()) { if let Some(me) = self.me.upgrade() { return V::M(Rc::new(MapV { m: Pairs::of(me), set: b.set })); } }
         if let (Some(r), true) = (&vt.row, lists()) { if let Some(me) = self.me.upgrade() { return V::A(Rc::new(Arr { v: Items::of(me), copy: false, part: r.part })); } }
         self.within(|| unsafe { vt.open.unwrap()(p) })
     }
     /// Where the list is that this is, or that it leads to.
     pub fn row(&self) -> Option<(*const (), crate::list::Row)> { if let Some(n) = self.now() { return n.row(); } let (p, vt) = self.level()?; Some((p, vt.row?)) }
+    /// The same for a map.
+    pub fn book(&self) -> Option<(*const (), crate::list::Book)> { if let Some(n) = self.now() { return n.book(); } let (p, vt) = self.level()?; Some((p, vt.book?)) }
     /// The same element, which may be somewhere else now.
     pub fn is_at(&self, n: &Ext) { if self.ptr.get().is_null() { return; } if self.ptr.get() != n.ptr.get() { self.ptr.set(n.ptr.get()); } self.refresh(); }
     /// Something in here was changed right in memory.
     pub fn wrote(&self) { if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) { o.touched(); } } } }
     /// What is here goes, and who still has the list keeps what is in it.
-    fn leave(&self) { let a = self.arr.borrow().upgrade(); if let Some(a) = a { if a.v.views(self) { a.v.all(); } } }
+    fn leave(&self) { let (a, m) = (self.arr.borrow().upgrade(), self.map.borrow().upgrade()); if let Some(a) = a { if a.v.views(self) { a.v.all(); } } if let Some(m) = m { if m.m.views(self) { m.m.all(); } } }
     /// What a guard or smart pointer of another crate points to.
     pub fn inner(&self) -> Option<V> {
         if let Some(n) = self.now() { return n.inner(); }
@@ -564,7 +575,7 @@ impl Ext {
         let Some(o) = self.open() else { return vec![] };
         let (home, mut l) = (Some(self.home()), vec![]);
         let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(x) = v { if x.vt.drops { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } } };
-        match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => if let Some(V::Ext(_)) = a.v.first() { a.v.borrow_mut().iter_mut().for_each(one) }, V::M(m) => m.m.borrow_mut().values_mut().for_each(one), _ => {} }
+        match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => if let Some(V::Ext(_)) = a.v.first() { a.v.borrow_mut().iter_mut().for_each(one) }, V::M(m) => if m.m.borrow().values().any(|v| matches!(v, V::Ext(_))) { m.m.borrow_mut().values_mut().for_each(one) }, _ => {} }
         l.into_iter().filter_map(|x| x.ended()).collect()
     }
     /// All of a value that belongs to us.
@@ -581,7 +592,11 @@ impl Ext {
         self.ptr.set(std::ptr::null_mut()); *self.went.borrow_mut() = Rc::downgrade(to);
         let (seen, parts, kids) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take());
         if let Some(o) = seen.filter(|o| !lone(o)) { if let Some(n) = to.open() { follow(&o, &n, true); } }
-        if kids.any(|k| !lone(k)) { if let Some(V::A(n)) = to.open() { for (i, k) in kids.all() { if lone(&k) { continue; } if let Some(n) = n.v.get(i) { follow(&k, &n, true); } } } }
+        if kids.any(|k| !lone(k)) { match to.open() {
+            Some(V::A(n)) => for (i, k) in kids.all() { if lone(&k) { continue; } if let Some(n) = n.v.get(i) { follow(&k, &n, true); } },
+            Some(V::M(n)) => for (key, k) in kids.known() { if lone(&k) { continue; } if let Some(n) = n.m.get(&key) { follow(&k, &n, true); } },
+            _ => {}
+        } }
         let Some(base) = self.mem.as_ref().map(|m| m.ptr.get() as usize) else { return };
         for p in parts { let d = (p.ptr.get() as usize).wrapping_sub(base); if d >= self.vt.size.max(1) || lone_part(&p) { continue; }
             let root = if to.root.strong_count() > 0 { to.root.clone() } else { to.me.clone() };
@@ -598,7 +613,7 @@ impl Ext {
                 V::Ext(x) => if !x.shared && !x.ptr.get().is_null() && x.far.get() || at_home(v, home) { x.ptr.set(std::ptr::null_mut()); x.gone(); },
                 V::D(d) => if let Ok(f) = d.f.try_borrow() { f.iter().for_each(|v| all(v, home)) },
                 V::A(a) => { a.v.any(|v| { all(v, home); false }); }
-                V::M(m) => if let Ok(m) = m.m.try_borrow() { m.values().for_each(|v| all(v, home)) },
+                V::M(m) => { m.m.any(|v| { all(v, home); false }); }
                 _ => {}
             }
         }
@@ -663,7 +678,12 @@ impl Ext {
         let Some((p, vt)) = self.level() else { return Some(()) };
         let Some(s) = &vt.store else { return Some(()) };
         let (r, _end) = self.storing(false, || unsafe { s(p as *mut (), &v) });
-        if let (Some(false), V::A(a), Some(me)) = (r, &v, self.me.upgrade()) { let had = self.seen.borrow_mut().take(); let one = Rc::strong_count(a) <= 2; if if one { a.v.lone() } else { a.v.back(me) } { *self.arr.borrow_mut() = Rc::downgrade(a); drop(had); } else { *self.seen.borrow_mut() = had; } }
+        // Nobody has to have all of it any more.
+        if let (Some(false), Some(me)) = (r, self.me.upgrade()) { if matches!(&v, V::A(_) | V::M(_)) {
+            let had = self.seen.borrow_mut().take();
+            let ok = match &v { V::A(a) => if Rc::strong_count(a) <= 2 { a.v.lone() } else { a.v.back(me) }, V::M(m) => if Rc::strong_count(m) <= 2 { m.m.lone() } else { m.m.back(me) }, _ => false };
+            if !ok { *self.seen.borrow_mut() = had; } else if self.is_seen_by(&v) { drop(had); self.sees(v.clone()); }
+        } }
         if r? { self.refresh(); if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
     }
@@ -685,7 +705,7 @@ impl Ext {
         let Some((p, vt)) = self.level() else { return };
         graft(&old, self.fresh(p, vt));
         // A list may be nothing but the place where it is again.
-        if matches!(&old, V::A(a) if a.v.views(self)) { self.sees(old); }
+        if self.is_seen_by(&old) { self.sees(old); }
     }
     /// The memory behind it is about to go away.
     pub fn close(&self) { self.leave(); let k = (self.seen.borrow_mut().take(), self.kids.take()); drop(k); if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
@@ -813,7 +833,7 @@ fn follow(old: &V, new: &V, part: bool) {
     match (old, open.as_ref().unwrap_or(new)) {
         (V::D(a), V::D(b)) if a.tid == b.tid && a.var.get() == b.var.get() => for (a, b) in a.f.borrow().iter().zip(b.f.borrow().iter()) { follow(a, b, part); },
         (V::A(a), V::A(b)) => a.v.pairs(&b.v, |a, b| follow(a, b, part)),
-        (V::M(a), V::M(b)) => for (k, a) in a.m.borrow().iter() { if let Some(b) = b.m.borrow().get(k) { follow(a, b, part); } },
+        (V::M(a), V::M(b)) => for (k, a) in a.m.borrow().iter() { if let Some(b) = b.m.get(&k.0) { follow(a, &b, part); } },
         _ => {}
     }
 }
@@ -856,8 +876,8 @@ fn graft_in(old: &V, new: V) {
         (V::D(a), V::D(b)) => { if a.var.get() == b.var.get() { list(&a.f, &b.f) } else { a.var.set(b.var.get()); a.f.swap(&b.f) } }
         (V::S(a), V::S(b)) if !Rc::ptr_eq(a, b) => a.swap(b),
         (V::A(a), V::A(b)) if !Rc::ptr_eq(a, b) => if a.v.become_(&b.v) { if let Some(x) = a.v.place() { x.sees(old.clone()); } } else { let r = mix(a.v.take(), b.v.take()); *a.v.borrow_mut() = r; },
-        (V::M(a), V::M(b)) if !Rc::ptr_eq(a, b) => {
-            let o = std::mem::take(&mut *a.m.borrow_mut()); let n = std::mem::take(&mut *b.m.borrow_mut());
+        (V::M(a), V::M(b)) if !Rc::ptr_eq(a, b) => if a.m.become_(&b.m) { if let Some(x) = a.m.place() { x.sees(old.clone()); } } else {
+            let o = a.m.take(); let n = b.m.take();
             let r = n.into_iter().map(|(k, n)| { let v = match o.get(&k) { Some(o) => kept_as(o, n), None => n }; (k, v) }).collect();
             *a.m.borrow_mut() = r;
         }
@@ -903,7 +923,7 @@ pub fn same(new: &V, old: &V) -> bool {
 }
 pub struct Arr { pub v: Items, pub copy: bool, /** Of a `&mut [T]`, so it stays as long as it is. */ pub part: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
-pub struct MapV { pub m: RefCell<BTreeMap<K, V>>, pub set: bool }
+pub struct MapV { pub m: Pairs, pub set: bool }
 pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
 
 pub const TUPLE: u32 = 0;
@@ -977,12 +997,12 @@ fn move_in() {
 pub fn written_back(a: &mut [V]) {
     // `f(&list, &list[0])`: the one argument is in the other, which will be moved into something that is made for this call.
     if a.len() > 1 && a.iter().any(|v| matches!(v, V::A(_) | V::M(_) | V::D(_))) {
-        fn within(x: &Rc<Ext>, v: &V) -> bool { match v { V::Ext(y) => Rc::ptr_eq(x, y), V::A(a) => a.v.any(|v| within(x, v)), V::D(d) => d.f.borrow().iter().any(|v| within(x, v)), V::M(m) => m.m.borrow().iter().any(|(k, v)| within(x, &k.0) || within(x, v)), _ => false } }
+        fn within(x: &Rc<Ext>, v: &V) -> bool { match v { V::Ext(y) => Rc::ptr_eq(x, y), V::A(a) => a.v.any(|v| within(x, v)), V::D(d) => d.f.borrow().iter().any(|v| within(x, v)), V::M(m) => if m.m.is_view() { m.m.any(|v| within(x, v)) } else { m.m.borrow().iter().any(|(k, v)| within(x, &k.0) || within(x, v)) }, _ => false } }
         for i in 0..a.len() { let c = match &a[i] { V::Ext(x) if x.whole() && Rc::strong_count(x) > 1 && a.iter().any(|v| !matches!(v, V::Ext(_)) && within(x, v)) => x.dup(), _ => None }; if let Some(c) = c { a[i] = c; } }
     }
     // One that the interpreter has made may be waiting in that list, too: `l.push(x); l[0].cmp(&l[1])`.
     if a.len() < 2 || !a.iter().any(|v| match v { V::Ext(x) => x.whole(), v => same_one(v) != 0 }) { return; }
-    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, V::D(d) => d.f.borrow().iter().for_each(sync), V::A(a) => if let Some(x) = a.v.place() { if !x.whole() { x.sync(); } } else { let l = a.v.borrow(); if l.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { l.iter().for_each(sync) } } V::M(m) => m.m.borrow().iter().for_each(|(k, v)| { sync(&k.0); sync(v) }), _ => {} } }
+    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, V::D(d) => d.f.borrow().iter().for_each(sync), V::A(a) => if let Some(x) = a.v.place() { if !x.whole() { x.sync(); } } else { let l = a.v.borrow(); if l.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { l.iter().for_each(sync) } } V::M(m) => if let Some(x) = m.m.place() { if !x.whole() { x.sync(); } } else { m.m.borrow().iter().for_each(|(k, v)| { sync(&k.0); sync(v) }) }, _ => {} } }
     a.iter().for_each(sync);
     if went_any() { for v in a { *v = here(v.clone()); } }
 }
@@ -1097,7 +1117,7 @@ pub fn string(s: impl Into<String>) -> V { V::S(Rc::new(RefCell::new(s.into())))
 pub fn sstr(s: &str) -> V { V::Str(Rc::from(s)) }
 pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: Items::new(v), copy: false, part: false })) }
 pub fn us(n: usize) -> V { V::Int(n as i64, T::Usize) }
-pub fn map(m: BTreeMap<K, V>, set: bool) -> V { V::M(Rc::new(MapV { m: RefCell::new(m), set })) }
+pub fn map(m: BTreeMap<K, V>, set: bool) -> V { V::M(Rc::new(MapV { m: Pairs::new(m), set })) }
 pub fn ord(o: Ordering) -> V { data(ORDERING, match o { Ordering::Less => 0, Ordering::Equal => 1, _ => 2 }, vec![]) }
 pub fn it(i: It) -> V { V::It(Rc::new(RefCell::new(i))) }
 
