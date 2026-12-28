@@ -9,7 +9,9 @@ export T B=$(sed -n 's/.*Executable .*(\(.*\))$/\1/p' $T/build | tail -1)
 export LIVE=all LIVE_QUIET=1 LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take
 some() { valgrind --max-stackframe=100000000 --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$T/log.$$" 2>&1; }
 export -f some
-LIVE= $B --list 2>/dev/null | sed -n 's/: test$//p' | grep "${1:-.}" > $T/list
+# `PART=1/2` takes every second one, for two machines.
+at=${PART:-1/1}
+LIVE= $B --list 2>/dev/null | sed -n 's/: test$//p' | grep "${1:-.}" | sed -n "${at%/*}~${at#*/}p" > $T/list
 [ -s $T/list ] || { echo "no tests in $B"; exit 1; }
 # Most of the time goes into starting, so several tests share a program.
 xargs -P "$(nproc)" -n 12 bash -c 'some "$@"' _ < $T/list

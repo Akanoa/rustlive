@@ -1,4 +1,5 @@
-# 151 right, 1 again, 51 refused
+# 151 right, 52 refused
+# all at once: 61 right
 right ()::try_from
 right Result::from@value::Value
 right String::try_from
@@ -200,5 +201,5 @@ right value::Value::is_number
 right value::Value::is_string
 right value::Value::is_tuple
 right value::Value::str_from
-again value::numeric_types::default_numeric_types::DefaultNumericTypes::int_as_float
+refused value::numeric_types::default_numeric_types::DefaultNumericTypes::int_as_float
 right value::value_type::ValueType::from@value::Value

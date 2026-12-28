@@ -1,4 +1,6 @@
 # 43 right, 16 refused, 1 slow
+# all at once: 32 right, 1 slow
+slow all at once: test_identifier@tests/test_identifier.rs test_new
 right display::digits
 right error::Position::fmt@Display
 right error::QuotedChar::fmt@Display

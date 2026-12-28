@@ -1,4 +1,7 @@
 # 144 right, 19 refused, 11 slow
+# all at once: 310 right, 2 slow
+slow all at once: api@tests/api.rs deeply_nested_elements
+slow all at once: api@tests/api.rs too_many_attributes_on_one_element
 right char::is_xml_char
 right char::is_xml_name
 right char::is_xml_name_start
@@ -154,8 +157,8 @@ right tokenizer::Stream::range_from
 right tokenizer::Stream::skip_name
 right tokenizer::Stream::skip_spaces
 right tokenizer::Stream::skip_string
-slow tokenizer::Stream::slice_back
-right tokenizer::Stream::slice_back_span
+right tokenizer::Stream::slice_back
+slow tokenizer::Stream::slice_back_span
 right tokenizer::Stream::starts_with
 right tokenizer::Stream::starts_with_space
 right tokenizer::Stream::try_consume_byte

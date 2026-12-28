@@ -1,4 +1,5 @@
 # 80 right
+# all at once: 66 right
 right Vec::get_all_values
 right Vec::get_first_value
 right addrparse::GroupInfo::fmt@Display

@@ -1,4 +1,5 @@
 # 502 right, 261 refused, 2 slow
+# all at once: 237 right, 1 slow
 right ()::check
 right ()::from_values
 right Result::into_result
@@ -10,6 +11,7 @@ right String::from_value
 right String::from_value_owned
 right Vec::from_state_and_values
 right Vec::from_state_and_values_mut
+slow all at once: minijinja@src/lib.rs value::ops::tests::test_repeated_seq_add_does_not_overflow_stack
 right compiler::ast::Call::identify_call
 right compiler::ast::Expr::as_const
 right compiler::ast::Expr::span

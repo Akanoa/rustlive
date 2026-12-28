@@ -1,4 +1,5 @@
 # 66 right, 22 refused
+# all at once: 69 right
 right lib::EscapePolicy::escape_basics
 right lib::EscapePolicy::escape_reserved
 right lib::EscapePolicy::escape_unicode

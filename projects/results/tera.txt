@@ -1,6 +1,60 @@
 # 293 right, 3 again, 137 refused
+# all at once: 43 right, 53 again
 right Result::into_result#2
 right Vec::from_value#2
+again all at once: basic@tests/basic.rs can_get_value_if_key_contains_period
+again all at once: basic@tests/basic.rs can_render_to_write
+again all at once: basic@tests/basic.rs filter_is_safe_skips_autoescape
+again all at once: basic@tests/basic.rs filter_not_safe_gets_autoescaped
+again all at once: basic@tests/basic.rs function_is_safe_skips_autoescape
+again all at once: basic@tests/basic.rs nested_includes_borrow_the_callers_scope
+again all at once: basic@tests/basic.rs render_str_can_use_locally_defined_component
+again all at once: basic@tests/basic.rs rendering_include_ok
+again all at once: basic@tests/basic.rs rendering_realistic_benchmark
+again all at once: basic@tests/basic.rs var_access_by_loop_index
+again all at once: basic@tests/basic.rs var_access_by_loop_index_with_set
+again all at once: basic@tests/basic.rs var_access_by_square_brackets
+again all at once: introspection@tests/introspection.rs negative_component_defaults_preserve_value_and_type
+again all at once: introspection@tests/introspection.rs test_get_component_definition
+again all at once: introspection@tests/introspection.rs test_get_referenced_templates
+again all at once: introspection@tests/introspection.rs test_get_template_variables
+again all at once: tera@src/lib.rs snapshot_tests::build_errors::build_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::render_capture_body_safety
+again all at once: tera@src/lib.rs snapshot_tests::rendering::render_str_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_components_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_components_ok
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_custom_delimiters
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_escaping_ok
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_include_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_include_ok
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_inheritance_errors
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_inheritance_ok
+again all at once: tera@src/lib.rs snapshot_tests::rendering::rendering_ok
+again all at once: tera@src/lib.rs template::tests::can_find_parents
+again all at once: tera@src/lib.rs template::tests::detects_circular_extends
+again all at once: tera@src/lib.rs tera::tests::add_raw_template_failure_preserves_existing
+again all at once: tera@src/lib.rs tera::tests::add_template_file_errors_on_non_utf8_path
+again all at once: tera@src/lib.rs tera::tests::adding_template_re_resolves_lineage_properly
+again all at once: tera@src/lib.rs tera::tests::custom_delimiters
+again all at once: tera@src/lib.rs tera::tests::fallback_prefix_exact_match_takes_priority
+again all at once: tera@src/lib.rs tera::tests::fallback_prefixes_resolve_templates
+again all at once: tera@src/lib.rs tera::tests::global_context
+again all at once: tera@src/lib.rs tera::tests::render_block_inside_capture
+again all at once: tera@src/lib.rs tera::tests::render_block_stops_after_the_block
+again all at once: tera@src/lib.rs tera::tests::render_block_works
+again all at once: tera@src/lib.rs tera::tests::render_str
+again all at once: tera@src/lib.rs tera::tests::render_str_autoescape
+again all at once: tera@src/lib.rs tera::tests::render_str_errors_on_blocks
+again all at once: tera@src/lib.rs tera::tests::render_str_errors_on_extends
+again all at once: tera@src/lib.rs tera::tests::rendering_invalid_utf8_bytes_does_not_panic
+again all at once: tera@src/lib.rs tera::tests::test_component_duplicate_error_same_priority
+again all at once: tera@src/lib.rs tera::tests::test_component_override_chain
+again all at once: tera@src/lib.rs tera::tests::test_fallback_template_resolution
+again all at once: tera@src/lib.rs tera::tests::test_get_template_priority
+again all at once: tera@src/lib.rs tera::tests::test_render_component
+again all at once: tera@src/lib.rs vm::state::tests::can_handle_escaping
+again all at once: undefined@tests/undefined.rs handles_undefined_correctly
 refused args::Kwargs::from@Vec
 refused args::Kwargs::must_get
 refused args::Kwargs::new

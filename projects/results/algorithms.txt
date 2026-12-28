@@ -1,6 +1,15 @@
 # 924 right, 2 again, 215 refused, 17 slow
+# all at once: 2491 right, 8 slow
 right String::into_pressure_unit
 right String::into_weight_unit
+slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
+slow all at once: the_algorithms_rust@src/lib.rs data_structures::probabilistic::bloom_filter::tests::a_multi_binary_bloom_filter_must_not_return_false_negatives
+slow all at once: the_algorithms_rust@src/lib.rs general::permutations::naive::tests::test_some_elements
+slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
+slow all at once: the_algorithms_rust@src/lib.rs graph::lowest_common_ancestor::tests::small_binary_tree
+slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
+slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_sine_frequency_range
+slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_unharmonic_sines
 right backtracking::all_combination_of_size_k::backtrack
 right backtracking::all_combination_of_size_k::generate_all_combinations
 right backtracking::graph_coloring::GraphColoring::find_colorings
@@ -376,7 +385,7 @@ refused data_structures::linked_list::LinkedList::insert_at_ith
 refused data_structures::linked_list::LinkedList::insert_at_tail
 refused data_structures::linked_list::LinkedList::new
 right data_structures::linked_list::Node::new
-right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::contains
+slow data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::contains
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::from_estimate
 slow data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::with_dimensions
@@ -512,7 +521,7 @@ right dynamic_programming::task_assignment::count_task_assignments::count_ways_u
 right dynamic_programming::trapped_rainwater::calculate_max_values
 right dynamic_programming::trapped_rainwater::create_iter
 right dynamic_programming::trapped_rainwater::trapped_rainwater
-slow dynamic_programming::word_break::search
+right dynamic_programming::word_break::search
 refused dynamic_programming::word_break::word_break
 right financial::depreciation::diminishing_balance_depreciation
 right financial::depreciation::double_declining_balance_depreciation

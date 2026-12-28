@@ -26,7 +26,7 @@ finds the few functions that it takes.
 It is an error if a function or a test `fails` that did not before, or if a function is `refused`
 that was interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
 clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
-import collections, concurrent.futures as futures, glob, json, os, random, re, shutil, subprocess, sys, tempfile, time
+import collections, concurrent.futures as futures, contextlib, glob, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -40,6 +40,27 @@ ALL = 'all at once'
 ENV = dict(os.environ, LIVE_QUIET='1')
 ENV.setdefault('RUSTUP_TOOLCHAIN', 'stable')  # and not what a project asks for
 ENV.setdefault('SQLX_OFFLINE', 'true')  # what its queries give is in the repository of zero2prod
+
+
+class Folder:
+    """Who works in it: many at a time, or one alone. Tests may write files into it, with the same names."""
+    def __init__(self): self.free, self.busy, self.waiting = threading.Condition(), 0, 0
+
+    @contextlib.contextmanager
+    def use(self, alone):
+        with self.free:
+            self.waiting += alone
+            self.free.wait_for(lambda: self.busy == 0 if alone else self.busy >= 0 and not self.waiting)
+            self.waiting -= alone
+            self.busy = -1 if alone else self.busy + 1
+        try: yield
+        finally:
+            with self.free:
+                self.busy = 0 if alone else self.busy - 1
+                self.free.notify_all()
+
+
+MINE = threading.local()  # .alone: this thread wants nobody else in the folder
 
 
 def projects():
@@ -136,11 +157,12 @@ class Project:
                 self.programs[j['target']['name'] + '@' + os.path.relpath(src, self.dir)] = (j['executable'], os.path.dirname(j['manifest_path']))
         if not self.programs:
             sys.exit(f'{self.name}: no tests\n{r.stderr[-2000:]}')
+        self.folders = {cwd: Folder() for exe, cwd in self.programs.values()}
 
     def run(self, program, tests, limit, **env):
         exe, cwd = self.programs[program]
         # Several run at the same time, and their tests may all write to `/tmp/test.txt`.
-        with tempfile.TemporaryDirectory(dir=self.tmp) as own:
+        with self.folders[cwd].use(getattr(MINE, 'alone', False)), tempfile.TemporaryDirectory(dir=self.tmp) as own:
             try: return subprocess.run([exe, '--exact', *tests], cwd=cwd, env=dict(ENV, TMPDIR=own, **env), capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=limit)
             except subprocess.TimeoutExpired: return None
 
@@ -241,15 +263,19 @@ def measure(p, part, only, keep):
     project = Project(p)
     reach = project.reached()
     keys = [k for k in sorted(reach) if not only or only in k][part[0] - 1::part[1]]
-    got, why, begin = {}, {}, time.time()
-    def one(k):
-        r = project.alone(k, reach)
-        # A test may fail now and then, or because the machine is busy.
-        if r[0] == 'fails': r = max(r, project.alone(k, reach), key=lambda r: r[0] != 'fails')
-        return r
-    def every(t):
-        r = project.at_once(*t)
-        return max(r, project.at_once(*t), key=lambda r: r[0] != 'fails') if r[0] == 'fails' else r
+    got, why, begin, twice = {}, {}, time.time(), []
+    def try_twice(name, f):
+        r = f()
+        if r[0] != 'fails': return r
+        # A test may fail now and then, or because the same program runs next to it: once more, alone.
+        MINE.alone = True
+        try: s = f()
+        finally: MINE.alone = False
+        if s[0] == 'fails': return s
+        twice.append(f'`{name}`: {r[1][:200]}'.replace('\n', ' '))
+        return s
+    def one(k): return try_twice(k, lambda: project.alone(k, reach))
+    def every(t): return try_twice(f'{ALL}: {t[0]} {t[1]}', lambda: project.at_once(*t))
     # Every machine has to have the same order, or some would run twice and others never.
     good = [t for t in sorted(project.good) if not only][part[0] - 1::part[1]]
     with futures.ThreadPoolExecutor(CORES) as pool:
@@ -261,6 +287,7 @@ def measure(p, part, only, keep):
     fns, tests = split(got)
     head = f'{p["name"]}' + (f' {part[0]}/{part[1]}' if part[1] > 1 else '')
     out = [f'### {head}', '', f'{said(fns)} ({time.time() - begin:.0f} s)', ''] + ([f'Its tests, {ALL}: {said(tests)}', ''] if tests else [])
+    if twice: out += [f'Failed next to others, and not alone: {len(twice)}', ''] + [f'- {l}' for l in twice] + ['']
     was = expected(p['name'])
     worse, other = [], []
     for k, v in got.items():

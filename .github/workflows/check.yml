@@ -36,6 +36,11 @@ jobs:
         run: ./check.sh
   # Nothing is read or written after it was freed: see memory.sh.
   memory:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/2, 2/2]
+    name: memory ${{ matrix.part }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -47,7 +52,7 @@ jobs:
       - name: Build
         run: cargo build --release
       - name: Check
-        run: ./memory.sh
+        run: PART=${{ matrix.part }} ./memory.sh
   # Every method of `std` in daily use, for values of many kinds: see std.sh.
   std:
     runs-on: ubuntu-latest

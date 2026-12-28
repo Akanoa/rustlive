@@ -1,4 +1,5 @@
-# 53 right, 4 again, 5 refused
+# 53 right, 9 refused
+# all at once: 164 right
 right char_traits::as_hex
 right char_traits::is_alpha
 right char_traits::is_anchor_char
@@ -18,14 +19,14 @@ right char_traits::is_yaml_non_break
 right char_traits::is_yaml_non_space
 right char_traits::is_z
 right emitter::YamlEmitter::compact
-again emitter::YamlEmitter::dump
-again emitter::YamlEmitter::emit_array
+refused emitter::YamlEmitter::dump
+refused emitter::YamlEmitter::emit_array
 refused emitter::YamlEmitter::emit_hash
 refused emitter::YamlEmitter::emit_literal_block
 refused emitter::YamlEmitter::emit_node
-again emitter::YamlEmitter::emit_val
+refused emitter::YamlEmitter::emit_val
 right emitter::YamlEmitter::multiline_strings
-again emitter::YamlEmitter::write_indent
+refused emitter::YamlEmitter::write_indent
 right emitter::need_quotes
 right emitter::need_quotes::need_quotes_spaces
 right parser::Event::empty_scalar

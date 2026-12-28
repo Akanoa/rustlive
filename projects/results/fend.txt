@@ -1,4 +1,5 @@
-# 215 right, 318 refused, 1 slow
+# 216 right, 318 refused
+# all at once: 1171 right
 refused String::deserialize
 right Vec::serialize
 refused Vec::serialize#2
@@ -136,7 +137,7 @@ refused num::bigrat::BigRat::atan2
 refused num::bigrat::BigRat::atanh
 refused num::bigrat::BigRat::bitwise
 refused num::bigrat::BigRat::ceil
-slow num::bigrat::BigRat::cmp
+right num::bigrat::BigRat::cmp
 refused num::bigrat::BigRat::combination
 refused num::bigrat::BigRat::cos
 refused num::bigrat::BigRat::cosh

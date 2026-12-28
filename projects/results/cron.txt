@@ -1,5 +1,67 @@
-# 81 right, 4 again, 12 refused
+# 84 right, 1 again, 12 refused
+# all at once: 24 right, 61 again
 right String::from@schedule::Schedule
+again all at once: cron@src/lib.rs parsing::test::test_from_str
+again all at once: cron@src/lib.rs parsing::test::test_try_from_cow_str_borrowed
+again all at once: cron@src/lib.rs parsing::test::test_try_from_cow_str_owned
+again all at once: cron@src/lib.rs parsing::test::test_try_from_str
+again all at once: cron@src/lib.rs parsing::test::test_try_from_string
+again all at once: cron@src/lib.rs schedule::test::test_display_schedule
+again all at once: cron@src/lib.rs schedule::test::test_dst_ambiguous_time_after
+again all at once: cron@src/lib.rs schedule::test::test_dst_ambiguous_time_before
+again all at once: cron@src/lib.rs schedule::test::test_invalid_from_str
+again all at once: cron@src/lib.rs schedule::test::test_next_after
+again all at once: cron@src/lib.rs schedule::test::test_next_after_past_date_next_year
+again all at once: cron@src/lib.rs schedule::test::test_next_and_prev_from
+again all at once: cron@src/lib.rs schedule::test::test_no_panic_on_leap_day_time_after
+again all at once: cron@src/lib.rs schedule::test::test_no_panic_on_nonexistent_time_after
+again all at once: cron@src/lib.rs schedule::test::test_no_panic_on_nonexistent_time_before
+again all at once: cron@src/lib.rs schedule::test::test_prev_from
+again all at once: cron@src/lib.rs schedule::test::test_schedule_to_string
+again all at once: cron@src/lib.rs schedule::test::test_time_unit_spec_equality
+again all at once: cron@src/lib.rs schedule::test::test_upcoming_local
+again all at once: cron@src/lib.rs schedule::test::test_upcoming_rev_utc
+again all at once: cron@src/lib.rs schedule::test::test_upcoming_rev_utc_owned
+again all at once: cron@src/lib.rs schedule::test::test_upcoming_utc
+again all at once: cron@src/lib.rs schedule::test::test_upcoming_utc_owned
+again all at once: cron@src/lib.rs schedule::test::test_valid_from_str
+again all at once: lib@tests/lib.rs tests::test_anything_goes
+again all at once: lib@tests/lib.rs tests::test_daily
+again all at once: lib@tests/lib.rs tests::test_dst_iteration_cases_backward
+again all at once: lib@tests/lib.rs tests::test_dst_iteration_cases_forward
+again all at once: lib@tests/lib.rs tests::test_first_ordinals_not_in_set_1
+again all at once: lib@tests/lib.rs tests::test_first_ordinals_not_in_set_2
+again all at once: lib@tests/lib.rs tests::test_hourly
+again all at once: lib@tests/lib.rs tests::test_includes
+again all at once: lib@tests/lib.rs tests::test_invalid_step
+again all at once: lib@tests/lib.rs tests::test_is_all
+again all at once: lib@tests/lib.rs tests::test_monthly
+again all at once: lib@tests/lib.rs tests::test_next_utc
+again all at once: lib@tests/lib.rs tests::test_not_enough_fields
+again all at once: lib@tests/lib.rs tests::test_parse_too_many_fields
+again all at once: lib@tests/lib.rs tests::test_parse_with_lists
+again all at once: lib@tests/lib.rs tests::test_parse_with_seconds_list
+again all at once: lib@tests/lib.rs tests::test_parse_with_year
+again all at once: lib@tests/lib.rs tests::test_parse_without_year
+again all at once: lib@tests/lib.rs tests::test_period_values_all_seconds
+again all at once: lib@tests/lib.rs tests::test_period_values_any_dom
+again all at once: lib@tests/lib.rs tests::test_period_values_any_dow
+again all at once: lib@tests/lib.rs tests::test_period_values_named_range
+again all at once: lib@tests/lib.rs tests::test_period_values_point
+again all at once: lib@tests/lib.rs tests::test_period_values_range
+again all at once: lib@tests/lib.rs tests::test_period_values_range_days
+again all at once: lib@tests/lib.rs tests::test_period_values_range_hours
+again all at once: lib@tests/lib.rs tests::test_period_values_range_months
+again all at once: lib@tests/lib.rs tests::test_period_values_range_years
+again all at once: lib@tests/lib.rs tests::test_prev_utc
+again all at once: lib@tests/lib.rs tests::test_readme
+again all at once: lib@tests/lib.rs tests::test_step_schedule
+again all at once: lib@tests/lib.rs tests::test_time_unit_spec_days_of_month
+again all at once: lib@tests/lib.rs tests::test_time_unit_spec_months
+again all at once: lib@tests/lib.rs tests::test_time_unit_spec_years
+again all at once: lib@tests/lib.rs tests::test_upcoming_iterator
+again all at once: lib@tests/lib.rs tests::test_weekly
+again all at once: lib@tests/lib.rs tests::test_yearly
 right error::Error::fmt@Display
 right error::Error::from@error::ErrorKind
 right parsing::T::count
@@ -36,13 +98,13 @@ refused schedule::Schedule::after
 refused schedule::Schedule::after_owned
 right schedule::Schedule::eq
 right schedule::Schedule::fmt@Display
-again schedule::Schedule::from_str
+right schedule::Schedule::from_str
 right schedule::Schedule::includes
 right schedule::Schedule::new
 right schedule::Schedule::timeunitspec_eq
 again schedule::Schedule::try_from
-again schedule::Schedule::try_from#2
-again schedule::Schedule::try_from#3
+right schedule::Schedule::try_from#2
+right schedule::Schedule::try_from#3
 refused schedule::Schedule::upcoming
 refused schedule::Schedule::upcoming_owned
 right schedule::ScheduleFields::new

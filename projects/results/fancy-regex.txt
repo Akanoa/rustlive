@@ -1,4 +1,5 @@
-# 397 right, 2 again, 65 refused, 5 slow
+# 376 right, 1 again, 65 refused, 27 slow
+# all at once: 806 right, 1 again, 2 slow
 right String::as_bytes
 right String::is_char_boundary
 right String::len
@@ -16,6 +17,9 @@ refused Vec::len
 right Vec::make_match
 right Vec::make_match#2
 right Vec::prev_codepoint_ix
+slow all at once: finding@tests/finding.rs hard_variable_lookbehind_finds_match_with_many_candidates
+slow all at once: matching@tests/matching.rs backtrack_limit_hit_when_not_seeking
+again all at once: replace@tests/replace.rs replacer_cow
 right analyze::Analyzer::check_left_recursion
 right analyze::Analyzer::check_unbounded_recursion
 right analyze::Analyzer::compute_reachable_groups
@@ -29,10 +33,10 @@ right analyze::Info::is_literal_get_casei
 right analyze::Info::push_literal
 right analyze::Info::push_literal_chars
 right analyze::Info::start_group
-right analyze::analyze
+slow analyze::analyze
 right analyze::can_compile_as_anchored
 right analyze::collect_groups
-right analyze::literal_const_size
+slow analyze::literal_const_size
 right byte_set::ByteSet::contains
 right byte_set::ByteSet::insert
 right byte_set::ByteSet::intersection
@@ -64,7 +68,7 @@ right bytes::MatchBytes::end
 right bytes::MatchBytes::new
 right bytes::MatchBytes::start
 right bytes::Range::from@lib::Match
-right compile::CompileOptions::default
+slow compile::CompileOptions::default
 right compile::Compiler::can_compile_repeat_nonbacktracking
 right compile::Compiler::capture_slot
 right compile::Compiler::compile_call
@@ -107,12 +111,12 @@ refused compile::class_seq_matcher_from_hirs
 refused compile::class_seq_matcher_from_hirs::collect
 right compile::compile
 right compile::compile_inner
-right compile::compile_inner_from_hir
+slow compile::compile_inner_from_hir
 right compile::elem_first_ranges
 right compile::elem_nullable
 right compile::lookbehind_alt_as_delegate
 refused compile::options_to_rabuilder
-right compile::options_to_raconfig
+slow compile::options_to_raconfig
 right compile::populate_group_info_map
 right compile::ranges_overlap
 right compile::reads_own_captures
@@ -153,7 +157,7 @@ right input::S::len
 refused input::S::make_match
 refused input::S::prev_codepoint_ix
 right input::next_input_pos
-right lib::Assertion::is_always_hard
+slow lib::Assertion::is_always_hard
 right lib::Assertion::is_hard_in_lookbehind
 refused lib::CaptureMatches::next
 right lib::CaptureMatches::regex
@@ -210,8 +214,8 @@ right lib::Regex::fmt@Display
 right lib::Regex::from_str
 refused lib::Regex::is_match
 refused lib::Regex::is_match_input
-right lib::Regex::new
-right lib::Regex::new_options
+slow lib::Regex::new
+slow lib::Regex::new_options
 refused lib::Regex::replace
 refused lib::Regex::replace_all
 refused lib::Regex::replacen
@@ -290,23 +294,23 @@ right optimize::check_concat_repeat_triplet
 right optimize::check_repeated_concat
 right optimize::compose_repeat
 right optimize::downgrade_to_optional
-right optimize::is_backref_or_subroutine_atom
+slow optimize::is_backref_or_subroutine_atom
 right optimize::is_bounded_repeat
 right optimize::is_self_absorbing
-right optimize::is_simple_seek_merge_atom
+slow optimize::is_simple_seek_merge_atom
 right optimize::is_unbounded_repeat
 slow optimize::merge_adjacent_backref_subroutine_runs
 right optimize::merge_adjacent_seek_repeat_runs
-right optimize::optimize
-right optimize::optimize_ambiguous_concat_repeats
-right optimize::optimize_keepout
+slow optimize::optimize
+slow optimize::optimize_ambiguous_concat_repeats
+slow optimize::optimize_keepout
 right optimize::optimize_merge_adjacent_atoms
-right optimize::optimize_nested_repeats
+slow optimize::optimize_nested_repeats
 right optimize::optimize_trailing_lookahead
 right optimize::quantifier_kind
 right optimize::repeat_parts_for_merge
-right optimize::rewrite_concat_repeat_windows
-right optimize::try_merge_adjacent_repeat_pair
+slow optimize::rewrite_concat_repeat_windows
+slow optimize::try_merge_adjacent_repeat_pair
 right optimize::try_merge_adjacent_seek_repeat
 right parse::ClassRange::after_char
 right parse::ClassRange::after_non_char
@@ -329,7 +333,7 @@ right parse::Parser::parse_control_char
 right parse::Parser::parse_delimited_backref
 right parse::Parser::parse_delimited_subroutine_call
 right parse::Parser::parse_escape
-right parse::Parser::parse_flags
+slow parse::Parser::parse_flags
 right parse::Parser::parse_group
 right parse::Parser::parse_hex
 right parse::Parser::parse_numbered_backref
@@ -339,7 +343,7 @@ right parse::Parser::parse_oniguruma_digit_escape
 right parse::Parser::parse_piece
 right parse::Parser::parse_quantifier
 right parse::Parser::parse_re
-right parse::Parser::parse_repeat
+slow parse::Parser::parse_repeat
 right parse::Parser::parse_unrestricted_subroutine_call
 right parse::Parser::parse_with_flags
 right parse::Parser::parse_word_boundary_brace
@@ -353,12 +357,12 @@ right parse::is_hex_digit
 right parse::is_id_char
 right parse::make_ast_group
 refused parse::make_group
-right parse::make_literal
+slow parse::make_literal
 right parse::make_literal_case_insensitive
 right parse::parse_id
 right parse::parse_unicode_posix_bracket
 right parse::parse_unrestricted_name
-right parse::parse_usize
+slow parse::parse_usize
 right parse::remap_unicode_property_if_necessary
 refused regexset::RegexSet::match_pattern_at_input_position
 refused regexset::RegexSet::matches
@@ -436,14 +440,14 @@ right vm::ClassSeqMatcher::match_len
 right vm::ClassSeqMatcher::new
 right vm::ClassSeqMatcher::run
 right vm::Prog::debug_print
-again vm::Prog::new
+right vm::Prog::new
 right vm::SeqLook::matches
 right vm::State::backtrack_count
 right vm::State::backtrack_cut
 right vm::State::get
 right vm::State::new
 slow vm::State::pop
-right vm::State::push
+slow vm::State::push
 right vm::State::reset
 slow vm::State::save
 right vm::State::stack_pop
@@ -456,7 +460,7 @@ right vm::codepoint_len_at
 right vm::count_after_empty_iteration
 right vm::find_unanchored_first
 refused vm::first_insn_fails
-right vm::matches_literal
+slow vm::matches_literal
 refused vm::matches_literal_casei
 right vm::matches_literal_casei_unicode
 right vm::matches_literal_folded

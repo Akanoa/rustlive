@@ -83,6 +83,69 @@ Your sources are never modified. The generated copy is in `target/rustlive/app`.
 
 2 cores, Rust 1.97, debug builds, medians.
 
+### Code it had never seen
+
+Whether an edit can be trusted should not depend on the project. So `projects/run.py` takes real
+projects, interprets every function that their tests reach, each one alone with everything else
+compiled, and runs those tests.
+
+The first look is the one that counts. These five were new, and nothing had been changed for them:
+
+| First look at getopts, rust-ini, mailparse, yaml-rust2 and ron | |
+|---|---|
+| Functions reached | 628 |
+| Right | 477 |
+| Refused before running, so they would be compiled | 99 |
+| Got stuck and started over as compiled code | 6 |
+| Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
+| Too slow for the time limit | 2 |
+
+What failed there is fixed. These are 21 projects now, at commit b2f09f0:
+
+| Project | Reached | Right | Compiled instead | Too slow |
+|---|---|---|---|---|
+| getopts | 33 | 31 | 2 | 0 |
+| rust-ini | 88 | 66 | 22 | 0 |
+| mailparse | 80 | 80 | 0 | 0 |
+| yaml-rust2 | 62 | 53 | 9 | 0 |
+| cron | 97 | 84 | 13 | 0 |
+| humantime | 26 | 26 | 0 | 0 |
+| evalexpr | 203 | 151 | 52 | 0 |
+| semver | 60 | 43 | 16 | 1 |
+| pastel | 164 | 140 | 24 | 0 |
+| rust-csv | 253 | 186 | 67 | 0 |
+| roxmltree | 174 | 144 | 19 | 11 |
+| handlebars | 220 | 184 | 36 | 0 |
+| tera | 433 | 293 | 140 | 0 |
+| fancy-regex | 469 | 376 | 66 | 27 |
+| ron | 373 | 261 | 98 | 14 |
+| fend | 534 | 216 | 318 | 0 |
+| similar | 407 | 198 | 148 | 61 |
+| minijinja | 765 | 502 | 261 | 2 |
+| algorithms | 1,158 | 924 | 217 | 17 |
+| exercism | 370 | 351 | 14 | 5 |
+| zero2prod | 69 | 38 | 19 | 12 |
+| **all** | **6,038** | **4,347** | **1,541** | **150** |
+
+Nothing stops halfway and no result is wrong. "Compiled instead" is what is refused before it
+runs, and the few that start over. The slow ones need more than 30 seconds, or their tests measure
+time themselves. At most 120 tests run for each function. What each function did is in
+`projects/results`, and every pull request is compared with that.
+
+One function at a time is not how anybody works. So every test also runs with everything interpreted
+that can be, and three times with a random part of that. Of 8,413 tests, 8,025 are right,
+366 are right after something started over, 22 are too slow, and none fails. mdBook builds
+the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
+13 command lines in 30.
+
+This says nothing about all code. The next new project can still show something that none of these
+has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
+
+The same for `std`: `demo/matrix` writes small functions, one for each method in daily use, with
+values of many types, in every way that a value can get into a function, and calls of functions with
+type parameters. Of 17,293, 16,507 are right, 754 are refused and would be compiled, 32
+start over, and none is wrong. `./std.sh` runs them, and so does every pull request.
+
 ### actix-web + sqlx + Postgres
 
 zero2prod (github.com/LukeMathWalker/zero-to-production, commit 970987c), 2,100
@@ -90,13 +153,13 @@ lines, with no code written for it:
 
 | | rustlive | cargo |
 |---|---|---|
-| Edit a handler, get the new HTTP response | 4.2 ms | 3.2 s (build + restart) |
+| Edit a handler, get the new HTTP response | 2 to 5 ms | 3.2 s (build + restart) |
 | Edit an SQL query, get the new HTTP response | 4.8 ms | not measured |
-| Edit that needs a call never compiled before | 0.8 s, no restart | not measured |
-| Edit with `json!`, `select!` or a thread | 0.8 to 1.1 s, no restart | not measured |
+| Edit that needs a call never compiled before | 0.9 to 1.0 s, no restart | not measured |
+| Edit with `json!`, `select!` or a thread | 0.9 to 1.0 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
-| Changed signature | 8 to 9 s, the old version answers meanwhile | not measured |
-| First run, in a project that plain cargo built before | 22 s, 0.6 GB more | |
+| Changed signature | 9 to 10 s, the old version answers meanwhile | not measured |
+| First run, in a project that plain cargo built before | 33 s, 0.6 GB more | |
 | First run, from an empty folder | 1.8 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
@@ -121,47 +184,47 @@ answers to 21 requests.
 ### mdBook, a workspace
 
 mdBook (github.com/rust-lang/mdBook, commit fa459cc) has 8 crates that the program
-uses. 270 of their 326 functions can be edited live, in all 8.
+uses. 277 of their 326 functions can be edited live, in all 8.
 
 | | rustlive | cargo |
 |---|---|---|
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
-| Edit that needs new compiled code | 1 to 2.5 s, no restart | |
-| Changed signature, 3 files | 5 to 7 s, the old version runs meanwhile | not measured |
-| New field in a type of the core crate | 11 to 13 s, the old version runs meanwhile | 6.5 s |
-| First run, in a project that plain cargo built before | 44 s, 1.1 GB more | |
+| Edit that needs new compiled code | 1 to 2.5 s, no restart (the first one after a start: 5 s) | |
+| Changed signature, 3 files | 7 to 10 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 18 to 21 s, the old version runs meanwhile | 6.5 s |
+| First run, in a project that plain cargo built before | 63 s, 1.2 GB more | |
 | The guide, built with nothing edited | 78 files, all identical | 78 files |
 
-So a changed type in a crate that all others use takes about twice as long as with cargo.
+So a changed type in a crate that all others use takes three times as long as with cargo (issue #12).
 
-Building the guide with each of the 270 interpreted alone:
+Building the guide with each of the 277 interpreted alone:
 
 | Functions | |
 |---|---|
-| 105 | reached, and all 78 files are identical |
-| 88 | not reached by this |
-| 60 | refused before running, so they would be compiled |
-| 17 | stop while running, with an error that says why |
+| 120 | reached, and all 78 files are identical |
+| 55 | refused before running, so they would be compiled |
+| 6 | got stuck and started over as compiled code, and all 78 files are identical |
+| 96 | not reached by this |
 
 ### ripgrep
 
 ripgrep (github.com/BurntSushi/ripgrep, commit 496a9db) has 10 crates, many generic
-functions, and a program without a library in `crates/core/main.rs`. 2,130 of its 2,335
-functions can be edited live. The first run takes 89 s after a plain build of 17 s, and
-1.1 GB more. Nothing edited, its 504 tests pass.
+functions, and a program without a library in `crates/core/main.rs`. 2,131 of its 2,328
+functions can be edited live. The first run takes 2.2 minutes after a plain build of 17 s, and
+1.5 GB more. Nothing edited, its 504 tests pass.
 
-Each of the 2,130 interpreted alone, on 13 command lines, compared with the real `rg`:
+Each of the 2,131 interpreted alone, on 13 command lines, compared with the real `rg`:
 
 | Functions | |
 |---|---|
-| 1,204 | reached, and output and exit code are the same |
-| 671 | not reached |
-| 214 | refused before running, so they would be compiled |
-| 41 | stop while running, with an error that says why |
+| 1,217 | reached, and output and exit code are the same |
+| 156 | refused before running, so they would be compiled |
+| 4 | got stuck and started over as compiled code, and the output is the same |
+| 754 | not reached |
 
 ### just
 
-`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 511 of its 542
+`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 510 of its 541
 functions can be edited live.
 
 | | rustlive | cargo |
@@ -180,13 +243,13 @@ same: 506 and 922 pass. Those 11 use something that is not supported, and say so
 If they are too much for the interpreter, most can be compiled alone: 383 of 447 when
 that was last counted. That they compile was checked, not that they behave the same.
 
-Interpreting each of the 511 alone, and running the 506 unit tests each time:
+Interpreting each of the 510 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
-| 294 | reached by these tests, and all 506 pass |
-| 176 | not reached by these tests |
-| 41 | refused before running, so they would be compiled |
+| 280 | reached by these tests, and all 506 pass |
+| 169 | not reached by these tests |
+| 61 | refused before running, so they would be compiled |
 
 ## Limits
 
@@ -207,8 +270,10 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
   It fails if they use something new from another module.
 - What the check misses shows when the code runs. Mostly the function starts over as
   compiled code. If it had already changed something, that one call panics, and the next
-  one gets the compiled version. A wrong result without a word is possible too. How often
-  all of this happens is measured above.
+  one gets the compiled version. A wrong result without a word, or a crash, is possible too:
+  none in the projects above, but code differs.
+- A function that returns a `&mut` to a text or a number is compiled: the interpreter has a copy
+  of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
   rustlive is not sure about is tried there, so one call may fail before the new build.
 - A long text is copied whenever an interpreted function reads it, so a parser gets slow
@@ -259,6 +324,10 @@ Interpreting each of the 511 alone, and running the 506 unit tests each time:
     ./target/release/rustlive run demo/misc.rs
     ./target/release/rustlive watch-test demo/calc/src     # edit demo/calc/src/main.rs
     ./check.sh                                             # everything below, and more
+    ./std.sh                                               # all of `std` in daily use, some minutes
+    python3 projects/run.py ron                            # a real project, function by function
+    python3 projects/mix.py target/../deps/ron-1234 100    # a program with tests, in 100 random mixes
+    ./memory.sh                                            # is anything used after it was freed?
     ./demo/live/run.sh                                     # edit a program while it runs
     ./demo/many/run.sh                                     # the same with a workspace
     ./demo/solo/run.sh                                     # and with a program without a library
