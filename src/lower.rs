@@ -622,6 +622,8 @@ impl<'p> Lw<'p> {
             Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
             Expr::Cast(c) if matches!(&*c.ty, Type::Ptr(_)) => N::Unsupported("a raw pointer".into()),
             Expr::Cast(c) if matches!(&*c.ty, Type::Infer(_)) => { let n = h.map(|h| ty_name(h)).filter(|n| T::parse(n).is_some() || matches!(n.as_str(), "f32" | "f64")).unwrap_or("_".into()); N::Cast(bx(self.e(&c.expr, None)), Rc::from(n)) }
+            // `x as Word`, where only the other crate knows what a `Word` is.
+            Expr::Cast(c) if matches!(&*c.ty, Type::Path(_)) && { let n = self.ty_of(&ty_name(&c.ty)); T::parse(&n).is_none() && !matches!(n.as_str(), "f64" | "f32" | "char" | "bool" | "Box" | "Rc" | "Arc" | "c_int" | "c_uint" | "c_long" | "c_ulong" | "c_short" | "c_ushort" | "c_schar" | "c_uchar") } => N::Unsupported(format!("`as {}`", quote::ToTokens::to_token_stream(&c.ty))),
             Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
             Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let s = t.question_token.spans[0].start(); let at = ((s.line, s.column + 1), (s.line, s.column + 2));
                 // Rustc said what the error has to become.
@@ -862,7 +864,8 @@ impl<'p> Lw<'p> {
         if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Who::any()); } }
         // A function in an `Rc<dyn Fn()>` is that function.
         if let ("Rc" | "Arc" | "Box", "new", [N::Closure(..) | N::Const(V::Clo(_) | V::FnP(_) | V::Ctor(..))]) = (t, f, a.as_slice()) { return a.remove(0); }
-        if let ("Cow", "Borrowed" | "Owned", 1) = (t, f, a.len()) { return a.remove(0); }
+        if let ("Cow", "Borrowed", 1) = (t, f, a.len()) { return N::Builtin("borrowed", a, None); }
+        if let ("Cow", "Owned", 1) = (t, f, a.len()) { return a.remove(0); }
         // Somebody has a wrapper to put a closure or something else into a box. We need none.
         if self.p.provided.contains(&path) && !ours && !mine && path != "Box::new" { return N::Host(Rc::from(path), a, h.cloned().map(Rc::new)); }
         let b = |n: &'static str, a| N::Builtin(n, a, h.cloned().map(Rc::new));
@@ -881,7 +884,6 @@ impl<'p> Lw<'p> {
             ("hint", "black_box") => a.remove(0),
             ("iter", "repeat_with") => b("repeat_with", a), ("iter", "repeat") => b("repeat", a), ("iter", "repeat_n") if a.len() == 2 => b("repeat_n", a), ("iter", "from_fn") => b("from_fn", a), ("iter", "successors") if a.len() == 2 => b("successors", a),
             ("iter", "once" | "empty") => N::Method(bx(N::Array(a, false)), crate::eval::M::into_iter, Rc::from("into_iter"), vec![], None, Who::any()),
-            ("Cow", "Owned" | "Borrowed") if a.len() == 1 => a.remove(0),
             ("iter", "successors") => N::Unsupported(format!("std::iter::{f}")),
             ("Display" | "Debug", "fmt") if a.len() == 2 => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(if t == "Debug" { "fmt Debug" } else { "fmt" }), a, None, Who::any()) }
             ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()),

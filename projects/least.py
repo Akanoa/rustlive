@@ -2,10 +2,11 @@
 """The smallest set of functions that have to be interpreted for a test to fail.
 
     projects/least.py PROGRAM TEST [SKIP,SKIP..]
+    projects/least.py PROGRAM - [SKIP,SKIP..] ARGUMENT..
 
 PROGRAM is what rustlive built, for instance the newest target/rustlive/target/debug/deps/ron-*.
 It starts with everything that the test reaches, and leaves out more and more while it still fails.
-With `-` as TEST the program itself has to fail, without arguments."""
+With `-` as TEST the program itself has to fail, with these arguments."""
 import os, subprocess, sys, tempfile
 
 
@@ -13,7 +14,7 @@ def main():
     if len(sys.argv) < 3: return print(__doc__)
     program, test = os.path.abspath(sys.argv[1]), sys.argv[2]
     never = set((sys.argv[3] if len(sys.argv) > 3 else '').split(',')) - {''}
-    command = [program] if test == '-' else [program, '--exact', test]
+    command = [program, *sys.argv[4:]] if test == '-' else [program, '--exact', test]
     trace = tempfile.mktemp()
     def run(**env):
         try: return subprocess.run(command, env=dict(os.environ, LIVE_QUIET='1', **env), capture_output=True, text=True, errors='replace', timeout=120)

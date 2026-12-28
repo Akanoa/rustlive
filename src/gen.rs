@@ -625,6 +625,8 @@ fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> {
         ("RangeFrom" | "RangeTo" | "RangeToInclusive", [x]) => { let n = ty_name(t); let (a, b) = if n == "RangeFrom" { (0, 1) } else { (1, 0) }; format!("(::rustlive::fits!({}; {v}, {by_ref}) || matches!({v}, V::Range(r) if r.2 == {} && matches!(r.{b}, V::Unit) && {}))", fixed(t), n == "RangeToInclusive", fits(x, &format!("&r.{a}"), by_ref)?) }
         ("RangeFull", []) => format!("matches!({v}, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit)))"),
         ("Box", [x]) if boxed(t) => fits(x, v, by_ref)?,
+        // What the interpreter has is what is in there: a text.
+        ("Cow", [x]) if matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr") => format!("(::rustlive::fits!({}; {v}, {by_ref}) || rt::str_ok({v}))", fixed(t)),
         ("Error", _) if txt(t).replace(' ', "").ends_with("anyhow::Error") => format!("(::rustlive::fits!({}; {v}, {by_ref}) || matches!({v}, V::D(d) if d.tid == ERROR))", fixed(t)),
         _ if open(t) => format!("::rustlive::any::fits::<{}>({v}, {by_ref})", txt(t)),
         _ if hashed(t) => format!("::rustlive::any::fits::<{}>({v}, {by_ref})", fixed(t)),

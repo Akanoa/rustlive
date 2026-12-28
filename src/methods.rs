@@ -4,7 +4,7 @@ fn sift(v: &Rc<Arr>, stay: Vec<bool>, at: Home) { let l = std::mem::take(&mut *v
 /// What is in it, moved out. It has to look unchanged until that is done.
 fn lift(d: &Data, at: Home) -> Vec<V> { let l = d.f.borrow().clone(); l.into_iter().map(|v| leave(v, at)).collect() }
 /// What a list or an `Option` is a part of, if it is in compiled memory.
-type Home = Option<*const Ext>;
+type Home = Option<crate::value::Home>;
 /// Methods of the standard library that take `&mut self`, for what a type can point to.
 pub fn changes(name: &str) -> bool {
     name.ends_with("_mut") || name.starts_with("sort") || name.starts_with("get_or_insert") || name.starts_with("make_ascii") || matches!(name, "push" | "push_str" | "push_back" | "push_front" | "pop" | "pop_back" | "pop_front" | "clear" | "insert" | "insert_str" | "remove" | "truncate" | "swap_remove" | "swap" | "extend" | "extend_from_slice" | "extend_from_within" | "append" | "dedup" | "dedup_by" | "dedup_by_key" | "reverse" | "swap_with_slice" | "drain" | "retain" | "resize" | "resize_with" | "reserve" | "shrink_to_fit" | "fill" | "fill_with" | "split_off" | "splice" | "entry" | "remove_entry" | "take" | "replace" | "copy_from_slice" | "clone_from_slice" | "rotate_left" | "rotate_right" | "next" | "next_back" | "write_str" | "write_fmt" | "write_all" | "write" | "flush" | "read_line" | "read_to_end" | "read_to_string")
@@ -73,7 +73,7 @@ impl In {
         } } }
         // `Vec` fast paths, no argument vector.
         if let V::A(v) = &r0 {
-            match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; v.v.borrow_mut().push(x); return Ok(V::Unit); } _ => {} }
+            match m { M::len => return Ok(us(v.v.borrow().len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; let put = matches!(me, V::Ext(_)) && crate::value::lends(&x); v.v.borrow_mut().push(x); if put { crate::value::put_in(&me); } return Ok(V::Unit); } _ => {} }
         }
         let mut a = self.args(an)?;
         if let ("write_all", [b]) = (&**name, &a[..]) {
@@ -171,6 +171,7 @@ impl In {
         // What any `Ord` has. The second one if they are equal, for `max`.
         if let (M::max | M::min, [_], false) = (m, &a[..], matches!(r0, V::It(_) | V::Int(..) | V::F(_) | V::F32(_))) { let b = a.remove(0); let b0 = self.strip(b.clone()); let o = self.cmp_as(&me, &b0, true)?; return Ok(if (m == M::max) == o.is_gt() { r } else { b }); }
         if let (M::clamp, [_, _], false) = (m, &a[..], matches!(r0, V::It(_) | V::Int(..) | V::F(_) | V::F32(_))) { let (hi, lo) = (a.pop().unwrap(), a.pop().unwrap()); let (h0, l0) = (self.strip(hi.clone()), self.strip(lo.clone())); return Ok(if self.cmp_as(&me, &l0, true)?.is_lt() { lo } else if self.cmp_as(&me, &h0, true)?.is_gt() { hi } else { r }); }
+        let put = matches!(me, V::Ext(_)) && a.iter().any(crate::value::lends);
         let res = match &r0 {
             V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
             V::F32(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.small(*x, m, &a)? }
@@ -210,7 +211,7 @@ impl In {
             V::Range(rg) if m == M::len => { let (V::Int(a, _), V::Int(b, _)) = (&rg.0, &rg.1) else { return un("len") }; Some(us((b - a + rg.2 as i64).max(0) as usize)) }
             _ => None,
         };
-        if let Some(v) = res { return Ok(v); }
+        if let Some(v) = res { if put { crate::value::put_in(&me); } return Ok(v); }
         if matches!(&r0, V::Range(_)) || matches!(&r0, V::D(d) if d.tid <= ERROR || self.p.method(&self.p.types[d.tid as usize].key, "next").is_some()) { let i = self.to_it(me.clone(), false)?; return self.finish_iter(i, m, &mut a, h, &format!("{}::{name}", self.type_name(&r0))); }
         // A method of a trait of ours, with a name that some type of `std` uses as well.
         if who.to != To::Std && !matches!(r0, V::D(_)) && m != M::Other { let t = self.type_name(&r0); if let Some(f) = self.p.method(&t, name).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) { a.insert(0, me); return self.call(f, a); } }

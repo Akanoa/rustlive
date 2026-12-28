@@ -13,8 +13,8 @@ LIVE= $B --list 2>/dev/null | sed -n 's/: test$//p' | grep "${1:-.}" > $T/list
 [ -s $T/list ] || { echo "no tests in $B"; exit 1; }
 # Most of the time goes into starting, so several tests share a program.
 xargs -P "$(nproc)" -n 12 bash -c 'some "$@"' _ < $T/list
-all=$(wc -l < $T/list); ok=$(sed -n 's/^test result: .* \([0-9]*\) passed.*/\1/p' $T/log.* | paste -sd+ | bc)
-echo "$all tests, $ok of them ok, $(cat $T/log.* | grep -ac "free'd") uses of freed memory"
+all=$(wc -l < $T/list); ok=$(sed -n 's/^test result: .* \([0-9]*\) passed; .* \([0-9]*\) ignored.*/\1\n\2/p' $T/log.* | paste -sd+ | bc)
+echo "$all tests, $ok of them ok or ignored, $(cat $T/log.* | grep -ac "free'd") uses of freed memory"
 bad=$(grep -la "free'd" $T/log.*)
 for f in $bad; do echo "== one of:"; grep -a "^test .*::" $f; grep -a -m1 -B45 "free'd" $f | grep "Invalid\| by \| at \|Address" | grep -v "corosensei\|stack_call\|LocalKey\|???" | cut -c1-200 | head -40; done
 [ -z "$bad" ] && [ "$all" = "$ok" ]

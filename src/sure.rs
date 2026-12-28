@@ -353,6 +353,8 @@ impl Facts {
         let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.iter().any(|t| parse(t).map_or(false, |t| mentions(p, &t).iter().any(|i| of.contains(i))))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l
     }
     /// The types with a `T` that functions give back which run interpreted.
+    /// `write!` into something behind a `dyn`, which nobody has a wrapper for.
+    pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt") }
     pub fn vague(&self, p: &Prog) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F').filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
     pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').filter_map(|s| s.params.first()).filter(|p| p.contains("collections::BTree")).filter_map(|p| parse(p)).collect() }

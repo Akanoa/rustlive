@@ -812,7 +812,7 @@ fn callback_in<X>(i: *mut In, f: &Kept, a: impl FnOnce() -> Vec<V>, back: impl F
 fn looked(a: &[V]) -> Vec<std::rc::Weak<crate::value::Ext>> { a.iter().filter_map(|v| if let V::Ext(x) = v { x.looked() } else { None }).collect() }
 fn given(l: Vec<std::rc::Weak<crate::value::Ext>>) { for x in l { if let Some(x) = x.upgrade() { x.gone(); } } }
 /// Calls compiled code with these. What it took is not ours any more, with everything in it.
-fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<V> { let l = looked(&a); let r = at_home(|| call(a)); given(l); r }
+pub(crate) fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<V> { let l = looked(&a); let r = at_home(|| call(a)); given(l); r }
 /// All that is left in it, which may run closures.
 pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     let n = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == cur()).map(|x| x.1))?;
@@ -1123,7 +1123,7 @@ impl Auto {
         if matches!((path, &a[..]), ("mem::drop" | "drop", [V::It(_) | V::Clo(_) | V::FnP(_) | V::Ctor(..)])) { return Some(Ok(V::Unit)); }
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { let f = l.iter().find(|x| x.0 == p)?.1; return Some(Ok(at_home(|| f()))); } } }
         if aliased() { settle_aliases(a); }
-        let whole = a.clone();
+        moved_in(); let whole = a.clone();
         let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(here(v.clone()), &mut back); }
         if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
         let l = g.statics.get(path)?;
@@ -1135,6 +1135,7 @@ impl Auto {
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let l = g.methods.get(name)?;
+        moved_in();
         let mut all = vec![here(r.clone())];
         let mut back = vec![]; for v in a.iter() { all.push(i.lend(here(v.clone()), &mut back)); }
         if aliased() { settle_aliases(&all); }
@@ -1204,6 +1205,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         }
     }
     if let Some(b) = &p.book { for t in b.facts(&p.fns[id].key).trees() { odd_keys(p, &t)?; } }
+    if p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).writes_dyn()) { return Err("writes into something behind a `dyn`".into()); }
     if let Some(w) = p.book.as_ref().and_then(|b| b.facts(&p.fns[id].key).lost.first().cloned()) { return Err(format!("makes {w}")); }
     // Whoever calls it knows which closure that is, and it is not one of ours.
     if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { struct F(bool); impl<'a> syn::visit::Visit<'a> for F { fn visit_type_impl_trait(&mut self, t: &'a syn::TypeImplTrait) { self.0 |= t.bounds.iter().any(|b| if let syn::TypeParamBound::Trait(b) = b { b.path.segments.last().map_or(false, |s| matches!(s.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce")) } else { false }); } } let mut f = F(false); syn::visit::Visit::visit_type(&mut f, t); if f.0 { return Err("returns a closure".into()); } }

@@ -18,20 +18,21 @@ compiled, and the tests that reach it run. What comes out is compared with `resu
     slow      the tests did not end in time, or measure time themselves
     fails     it stopped halfway, or a test failed
 
-Then every test runs once more, alone, with everything interpreted that can be: some things only go
-wrong if several functions are. In `results/` these are the lines with `all at once`, and only
+Then every test runs once more, alone, with everything interpreted that can be, and three times with
+a random part of that: some things only go wrong if certain functions are, and certain others not. In `results/` these are the lines with `all at once`, and only
 those that are not right. `least.py` finds the few functions that it takes.
 
 It is an error if a function or a test `fails` that did not before, or if a function is `refused`
 that was interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
 clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
-import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, tempfile, time
+import collections, concurrent.futures as futures, glob, json, os, random, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(ROOT, 'target', 'projects')
 RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
 CORES = os.cpu_count() or 2
+MIXES = int(os.environ.get('MIXES', '3'))
 LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program
 KINDS = ('right', 'again', 'refused', 'slow', 'fails')
 ALL = 'all at once'
@@ -156,7 +157,7 @@ class Project:
         with futures.ThreadPoolExecutor(CORES) as pool:
             for (x, t), l in zip(todo, pool.map(one, range(len(todo)))):
                 if l is None: bad += 1
-                elif l: self.good.append((x, t))
+                elif l: self.good.append((x, t, sorted(l)))
                 for k in l or (): reach[k][x].append(t)
         print(f'{self.name}: {len(todo)} tests in {len(self.programs)} programs, {bad} of them fail or are left out by themselves, {len(reach)} functions reached', flush=True)
         return reach
@@ -185,10 +186,21 @@ class Project:
         return ('slow', '') if slow else ('again', again[0]) if again else ('right', '')
 
 
-    def at_once(self, x, test):
-        """A test with everything interpreted that can be."""
-        log = os.path.join(self.tmp, f'{self.name}-all-{abs(hash((x, test)))}')
-        r = self.run(x, [test], 2 * LIMIT, LIVE='all', LIVE_ERRORS=log)
+    def at_once(self, x, test, keys):
+        """A test with everything interpreted that can be, and then with a part of that in a few random mixes."""
+        first = self.mix(x, test, [])
+        for n in range(MIXES if first[0] in ('right', 'again') else 0):
+            # The same each time, so that it can be repeated.
+            some = random.Random(f'{x} {test} {n}')
+            skip = [k for k in keys if some.random() < (0.5, 0.2, 0.8)[n % 3]]
+            if not 0 < len(skip) < len(keys): continue
+            r = self.mix(x, test, skip)
+            if r[0] == 'fails': return r[0], f'{r[1][:300]} [with LIVE_SKIP={",".join(skip)}]'
+        return first
+
+    def mix(self, x, test, skip):
+        log = os.path.join(self.tmp, f'{self.name}-all-{abs(hash((x, test, *skip)))}')
+        r = self.run(x, [test], 2 * LIMIT, LIVE='all', LIVE_ERRORS=log, LIVE_SKIP=','.join(skip))
         said = open(log).read().splitlines() if os.path.exists(log) else []
         if os.path.exists(log): os.remove(log)
         again, stuck = [l for l in said if l.startswith('again: ')], [l for l in said if not l.startswith(('again: ', 'refused: '))]
@@ -243,8 +255,8 @@ def measure(p, part, only, keep):
         for n, (k, r) in enumerate(zip(keys, pool.map(one, keys))):
             got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
             if n % 100 == 99: print(f'{p["name"]}: {n + 1} of {len(keys)}, {time.time() - begin:.0f} s', flush=True)
-        for (x, t), r in zip(good, pool.map(every, good)):
-            k = f'{ALL}: {x} {t}'; got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
+        for (x, t, _), r in zip(good, pool.map(every, good)):
+            k = f'{ALL}: {x} {t}'; got[k], why[k] = r[0], r[1].replace('\n', ' ')[:3000]
     fns, tests = split(got)
     head = f'{p["name"]}' + (f' {part[0]}/{part[1]}' if part[1] > 1 else '')
     out = [f'### {head}', '', f'{said(fns)} ({time.time() - begin:.0f} s)', ''] + ([f'Its tests, {ALL}: {said(tests)}', ''] if tests else [])

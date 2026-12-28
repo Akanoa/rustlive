@@ -25,7 +25,23 @@ pub fn late(n: usize, r: &Rc<u32>) -> (usize, usize) {
     let a = m.count(); let b = m.l.iter().map(|s| match s { Step::Split(x, y) => x + y, _ => 9 }).sum::<usize>(); if let Step::Split(x, _) = &mut m.l[1] { *x = 50; }
     for i in 0..n { m.l.push(Step::Jump(i)); m.l.push(Step::Shared(r.clone())); m.names.push(format!("{i}")); } (a, b)
 }
+// ---- A list in a list, behind a `Deref`, that grows and is then taken out ----
+#[derive(Clone, Debug, PartialEq)] pub enum Tok { Lit(char), Any, Alt(Vec<Toks>) }
+#[derive(Clone, Debug, Default, PartialEq)] pub struct Toks(Vec<Tok>);
+impl std::ops::Deref for Toks { type Target = Vec<Tok>; fn deref(&self) -> &Vec<Tok> { &self.0 } }
+impl std::ops::DerefMut for Toks { fn deref_mut(&mut self) -> &mut Vec<Tok> { &mut self.0 } }
+#[derive(Debug, PartialEq)] pub struct Glob { pub text: String, pub re: String, pub toks: Toks }
+pub struct Reader<'a> { all: Vec<Toks>, deep: Vec<usize>, chars: std::iter::Peekable<std::str::Chars<'a>>, now: Option<char> }
+impl Reader<'_> {
+    fn next(&mut self) -> Option<char> { self.now = self.chars.next(); self.now }
+    fn put(&mut self, t: Tok) -> Result<(), String> { if let Some(ref mut l) = self.all.last_mut() { return Ok(l.push(t)); } Err("nowhere".into()) }
+    fn read(&mut self) -> Result<(), String> { while let Some(c) = self.next() { match c { '*' => self.put(Tok::Any)?, '{' => { self.deep.push(self.all.len()); self.all.push(Toks::default()) } '}' => self.end()?, ',' if !self.deep.is_empty() => self.all.push(Toks::default()), c => self.put(Tok::Lit(c))? } } Ok(()) }
+    fn end(&mut self) -> Result<(), String> { let Some(at) = self.deep.pop() else { return Err("no {".into()) }; let l = Tok::Alt(self.all.drain(at..).collect()); self.put(l) }
+}
+impl Toks { pub fn re(&self) -> String { let mut s = String::from("^"); self.some(&self.0, &mut s); s.push('$'); s } fn some(&self, l: &[Tok], s: &mut String) { for t in l.iter() { match *t { Tok::Lit(c) => s.push(c), Tok::Any => s.push_str(".*"), Tok::Alt(ref l) => { let mut p = vec![]; for x in l { let mut a = String::new(); self.some(x, &mut a); p.push(a); } s.push_str(&format!("({})", p.join("|"))); } } } } }
+pub fn glob(g: &str) -> Result<Glob, String> { let mut r = Reader { all: vec![Toks::default()], deep: vec![], chars: g.chars().peekable(), now: None }; r.read()?; if r.all.len() != 1 { return Err(format!("{} open", r.deep.len())); } let toks = r.all.pop().unwrap(); Ok(Glob { text: g.into(), re: toks.re(), toks }) }
 #[cfg(test)] mod tests { use super::*;
     #[test] fn t_last() { let r = Rc::new(5); let d = make(6, &r).unwrap(); assert_eq!((d.l.len(), &d.l[0], &d.l[11], d.first, d.names.len(), Rc::strong_count(&r)), (14, &Step::Split(1, 14), &Step::Jump(10), None, 7, 7)); drop(d); assert_eq!(Rc::strong_count(&r), 1); assert_eq!(make(30, &r), Err("too many".into())); assert_eq!(Rc::strong_count(&r), 1); assert_eq!(drops(&r), 12); assert_eq!(Rc::strong_count(&r), 1); let d = make(0, &r).unwrap(); assert_eq!((d.first, d.l.len()), (Some(1), 2)); }
     #[test] fn t_late() { let r = Rc::new(1); assert_eq!(late(20, &r), (4, 12)); assert_eq!(Rc::strong_count(&r), 1); assert_eq!(late(0, &r), (4, 12)); }
+    #[test] fn t_glob() { let g = glob("src/*.{rs,toml,{a,bcdefg}x}~long").unwrap(); assert_eq!((g.re.as_str(), g.toks.len(), g.text.len()), ("^src/.*.(rs|toml|(a|bcdefg)x)~long$", 12, 32)); assert_eq!((glob("a}"), glob("{a,b")), (Err("no {".into()), Err("1 open".into()))); assert_eq!(g, glob(&g.text).unwrap()); }
 }

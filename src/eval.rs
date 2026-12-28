@@ -94,6 +94,9 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
     }
 }
 
+/// What compiled code gets to compare: the value where it is, and not what is in there one by one.
+fn itself(v: &V, open: &V) -> V { if matches!((v, open), (V::Ext(x), V::D(_)) if x.opens() && !x.vt.key.is_empty()) { v.clone() } else { open.clone() } }
+
 impl In {
     pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
@@ -116,16 +119,16 @@ impl In {
         // Where its `static` is, only the function itself can say. It comes back to us as well.
         if self.live && !direct && f.scope != f.module && f.native.get().is_some() && self.p.globals.iter().any(|g| g.fixed && g.module == f.scope) {
             let n = f.native.get().unwrap();
-            let mut back = vec![];
-            let mut a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(v, &mut back)).collect(); written_back(&mut a);
+            let mut back = vec![]; moved_in();
+            let mut a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(here(v), &mut back)).collect(); written_back(&mut a);
             let key = f.key.clone();
             self.host.note(&key); if aliased() { settle_aliases(&a); }
-            crate::again::did(); let r = crate::rt::at_home(|| n(a)); if let Some(r) = &r { self.back(back, r)?; }
+            crate::again::did(); let r = crate::rt::give(n, a); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
         if self.live && !direct && which.as_deref() != Some("!") && crate::prog::is_generic(f) {
-            let mut back = vec![];
-            let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(v.clone(), &mut back)).collect();
+            let mut back = vec![]; moved_in();
+            let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(here(v.clone()), &mut back)).collect();
             let h = self.host.clone();
             let key = f.key.clone();
             if aliased() { settle_aliases(&a); }
@@ -133,11 +136,11 @@ impl In {
         }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
-            let had = self.stack.split_off(nb); let mut back = vec![];
-            let mut a: Vec<V> = had.iter().map(|v| self.lend(v.clone(), &mut back)).collect(); written_back(&mut a);
+            moved_in(); let had = self.stack.split_off(nb); let mut back = vec![];
+            let mut a: Vec<V> = had.iter().map(|v| self.lend(here(v.clone()), &mut back)).collect(); written_back(&mut a);
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
             let loud = crate::again::calls_ours(&self.p, id, &a);
-            let r = crate::rt::at_home(|| n(a.clone())); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
+            let r = crate::rt::give(n, a.clone()); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
             if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
@@ -359,9 +362,9 @@ impl In {
                     _ => return un(format!("assigning to the `{}` of this range", f.name)),
                 }
             }
-            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
+            Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } if matches!(b, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&b); } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
             Pl::Index(b, i) => {
-                let me = self.reach(b)?; let at = home(&me); let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
+                let me = self.reach(b)?; if matches!(me, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&me); } let at = home(&me); let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
                 match &b { V::A(a) => { let old = { let mut a = a.v.borrow_mut(); let i = self.idx(&i, a.len())?; let v = as_was(&a[i], v); std::mem::replace(&mut a[i], v) }; over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
             }
             Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
@@ -878,9 +881,9 @@ impl In {
         match (a, b) { (V::F(x), V::F(y)) => return Ok(x == y), (V::F32(x), V::F32(y)) => return Ok(x == y), (V::F32(x), V::F(y)) | (V::F(y), V::F32(x)) => return Ok(*x == *y as f32), _ => {} }
         if let (V::Ext(x), V::S(_) | V::Str(_)) = (a, b) { if let Some(p) = x.find::<std::ffi::OsString>() { return Ok(unsafe { &*p }.as_os_str() == std::ffi::OsStr::new(&*str_of(b).unwrap())); } }
         if let Err(e) = self.comparable(a, b) { return match self.compiled(a, "eq", vec![b.clone()]) { Some(r) => Ok(matches!(r?, V::Bool(true))), None => Err(e) }; }
-        let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
+        let (oa, ob) = (self.d(a.clone()), self.d(b.clone())); let both = || vec![itself(a, &oa), itself(b, &ob)];
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.eq.is_some()) { (a, b) } else { (&oa, &ob) };
-        if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, vec![a.clone(), b.clone()])?, V::Bool(true))); } if self.p.way(d.tid, crate::prog::EQ) { return un(format!("comparing two {}, which has its own way", self.p.types[d.tid as usize].key)); } }
+        if let (V::D(d), _) = (a, b) { if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, "eq", &self.type_name(b)) { return Ok(matches!(self.call(f, both())?, V::Bool(true))); } if self.p.way(d.tid, crate::prog::EQ) { return un(format!("comparing two {}, which has its own way", self.p.types[d.tid as usize].key)); } }
         if let Some(o) = plainly(|| crate::value::same_v(a, b)) { return Ok(o); }
         // Something in there wants to be asked. Each part by itself, then.
         Ok(match (a, b) {
@@ -940,10 +943,10 @@ impl In {
     pub fn cmp_as(&mut self, a: &V, b: &V, full: bool) -> R<Ordering> {
         let (a, b) = (&here(a.clone()), &here(b.clone())); let (a, b) = (&self.guarded(a, b), &self.guarded(b, a));
         self.comparable(a, b)?;
-        let (oa, ob) = (self.d(a.clone()), self.d(b.clone()));
+        let (oa, ob) = (self.d(a.clone()), self.d(b.clone())); let both = || vec![itself(a, &oa), itself(b, &ob)];
         let (a, b) = if matches!((a, b), (V::Ext(x), V::Ext(y)) if x.vt.id == y.vt.id && x.vt.cmp.is_some()) { (a, b) } else { (&oa, &ob) };
         if let (V::D(d), V::D(_)) = (a, b) {
-            if d.tid > ERROR { let tb = self.type_name(b); let has = self.p.types[d.tid as usize].derived; if full && has & crate::prog::FULL_ORD != 0 { let (V::D(x), V::D(y)) = (a, b) else { unreachable!() }; if x.tid == y.tid { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); return self.cmp_all(&x, &y); } } for m in ["cmp", "partial_cmp"] { if full && m == "partial_cmp" { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, vec![a.clone(), b.clone()])?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
+            if d.tid > ERROR { let tb = self.type_name(b); let has = self.p.types[d.tid as usize].derived; if full && has & crate::prog::FULL_ORD != 0 { let (V::D(x), V::D(y)) = (a, b) else { unreachable!() }; if x.tid == y.tid { let o = x.var.get().cmp(&y.var.get()); if o.is_ne() { return Ok(o); } let (x, y) = (x.f.borrow().clone(), y.f.borrow().clone()); return self.cmp_all(&x, &y); } } for m in ["cmp", "partial_cmp"] { if full && m == "partial_cmp" { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } if let Some(f) = self.p.method_arg(&self.p.types[d.tid as usize].key, m, &tb) { let v = self.call(f, both())?; return self.ordering(&v); } } if self.p.types[d.tid as usize].derived & crate::prog::ORD == 0 { return un(format!("the order of {}, which has its own", self.p.types[d.tid as usize].key)); } }
         }
         if let (V::Ext(x), V::Ext(y)) = (a, b) { if x.vt.cmp.is_none() { if let Some(Some(o)) = x.partly(y) { return Ok(o); } } }
         if let Some(o) = ordered(a, b) { return Ok(o); }
@@ -1057,6 +1060,8 @@ impl In {
         // Values of others: only compiled code can make another one, or put one where another was.
         if matches!(b, "take" | "swap" | "replace") && matches!(self.d(a[0].clone()), V::Ext(_)) { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("mem::{b}\nstd::mem::{b}"), &mut a, None) { return r; } }
         Ok(match b {
+            // Compiled code that gets this takes it, and whoever lent it still has it.
+            "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.borrow().iter().any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); if ours(&v) { v.twin().unwrap_or(v) } else { v } }
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
             "take" => { let now = self.d(a[0].clone()); let fixed = matches!(self.strip(a[0].clone()), V::Ext(x) if x.vt.rust().starts_with('[')); let e = match &now { V::A(l) if fixed => { let l = l.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } arr(o) } V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.fill(&a[0], e, &old)?; old }
             "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.fill(&a[0], v, &old)?; old }
