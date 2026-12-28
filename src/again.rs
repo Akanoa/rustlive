@@ -19,7 +19,7 @@ thread_local! {
 }
 pub fn did() { DID.with(|d| d.set(true)); UNDO.with(|u| u.borrow_mut().clear()); }
 /// How to take back what was changed right in memory.
-enum Undo { Bytes(*mut (), usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Push(*mut (), unsafe fn(*mut (), V) -> bool, V) }
+enum Undo { Bytes(*mut (), usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Add(*mut (), unsafe fn(*mut (), usize, V) -> bool, usize, V), Swap(*mut (), unsafe fn(*mut (), usize, usize), usize, usize) }
 thread_local!(static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(vec![]) });
 fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
 /// Something plain of that size is written there.
@@ -28,7 +28,8 @@ pub fn writes(p: *mut (), n: usize) { if n > 16 { return did(); } let mut b = [0
 pub fn waits() -> bool { UNDO.with(|u| !u.borrow().is_empty()) }
 /// This list gets longer, or shorter by this one.
 pub fn grows(p: *mut (), cut: unsafe fn(*mut (), usize), n: usize) { note(Undo::Cut(p, cut, n)); }
-pub fn shrinks(p: *mut (), push: unsafe fn(*mut (), V) -> bool, v: &V) { note(Undo::Push(p, push, v.clone())); }
+pub fn shrinks(p: *mut (), add: unsafe fn(*mut (), usize, V) -> bool, i: usize, v: &V) { note(Undo::Add(p, add, i, v.clone())); }
+pub fn swaps(p: *mut (), swap: unsafe fn(*mut (), usize, usize), i: usize, j: usize) { note(Undo::Swap(p, swap, i, j)); }
 pub fn born() -> u64 { BORN.with(|b| { b.set(b.get() + 1); b.get() }) }
 pub fn since() -> u64 { SINCE.with(|s| s.get()) }
 #[inline(always)]
@@ -42,7 +43,7 @@ impl Try {
     pub fn undo(&self) {
         loop {
             let Some(u) = UNDO.with(|u| { let mut u = u.borrow_mut(); if u.len() > self.2 { u.pop() } else { None } }) else { break };
-            unsafe { match u { Undo::Bytes(p, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Push(p, f, v) => { f(p, v); } } }
+            unsafe { match u { Undo::Bytes(p, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), p as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Add(p, f, i, v) => { f(p, i, v); } Undo::Swap(p, f, i, j) => f(p, i, j), } }
         }
     }
     pub fn changed(&self) -> bool { UNDO.with(|u| u.borrow().len()) > self.2 }

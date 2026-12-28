@@ -86,11 +86,13 @@ const fn row<T: List, const S: bool>() -> Row {
     unsafe fn at<T: List>(p: *const (), i: usize) -> *const () { (*(p as *const T)).nth(i) as *const () }
     unsafe fn look<X, const S: bool>(p: *const ()) -> V { Shape::see(&*(p as *const X), S) }
     unsafe fn put<X>(p: *mut (), v: &V) -> Option<bool> { Of::put(&mut *(p as *mut X), v, see, from) }
-    unsafe fn push<T: List>(p: *mut (), v: V) -> bool { match from::<T::X>(v) { Some(x) => { (*(p as *mut T)).add(x); true } None => false } }
+    unsafe fn add<T: List>(p: *mut (), i: usize, v: V) -> bool { match from::<T::X>(v) { Some(x) => { (*(p as *mut T)).add(i, x); true } None => false } }
+    unsafe fn lose<T: List>(p: *mut (), i: usize, drop: bool) { let x = (*(p as *mut T)).take(i); if !drop { std::mem::forget(x); } }
+    unsafe fn swap<T: List>(p: *mut (), i: usize, j: usize) { (*(p as *mut T)).turn(i, j) }
     unsafe fn cut<T: List>(p: *mut (), n: usize) { (*(p as *mut T)).cut(n) }
     unsafe fn some<X>(p: *const (), n: usize) -> V { Shape::to_v(std::slice::from_raw_parts(p as *const X, n)) }
     unsafe fn some_mut<X>(p: *mut (), n: usize) -> V { Shape::to_v(std::slice::from_raw_parts_mut(p as *mut X, n)) }
-    Row { id: id_of::<T::X>(), size: std::mem::size_of::<T::X>(), len: len::<T>, at: at::<T>, flat: T::FLAT, see: look::<T::X, S>, put: put::<T::X>, push: push::<T>, cut: cut::<T>, grows: T::GROWS, some: some::<T::X>, some_mut: some_mut::<T::X>, part: T::PART }
+    Row { id: id_of::<T::X>(), size: std::mem::size_of::<T::X>(), len: len::<T>, at: at::<T>, flat: T::FLAT, see: look::<T::X, S>, put: put::<T::X>, add: add::<T>, lose: lose::<T>, cut: cut::<T>, swap: swap::<T>, grows: T::GROWS, some: some::<T::X>, some_mut: some_mut::<T::X>, part: T::PART }
 }
 shape!([X] Vec<X>, |x| own(x.into_iter()), |v| Of::vec_from(v, from));
 impl<X> Look for Vec<X> { const ROW: Option<Row> = Some(row::<Self, false>()); fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_vec(x, v, see, from) } }

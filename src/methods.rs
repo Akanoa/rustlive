@@ -386,21 +386,21 @@ impl In {
         if !matches!(m, M::push | M::push_back | M::push_front) { for x in a.iter_mut() { *x = if matches!(m, M::insert | M::resize | M::fill) { self.strip(x.clone()) } else { self.d(x.clone()) }; } }
         Ok(Some(match m {
             M::is_empty => V::Bool(len == 0), M::capacity => us(len),
-            M::push | M::push_back => { let x = a.remove(0); if !v.v.push(&x) { v.v.borrow_mut().push(x); } V::Unit } M::push_front => { v.v.borrow_mut().insert(0, a.remove(0)); V::Unit }
-            M::pop | M::pop_back => { if let Some(x) = v.v.pop() { return Ok(Some(some(x))); } let x = v.v.borrow_mut().pop(); opt(x.map(|x| out(x, at))) } M::pop_front => if len == 0 { none() } else { let x = v.v.borrow_mut().remove(0); some(out(x, at)) },
-            M::insert => { let x = a.remove(1); let i = n(&a[0]); if i > len { return pn(format!("insertion index (is {i}) should be <= len (is {len})")); } v.v.borrow_mut().insert(i, x); V::Unit }
-            M::remove => { let i = n(&a[0]); if i >= len { return pn(format!("removal index (is {i}) should be < len (is {len})")); } let x = v.v.borrow_mut().remove(i); out(x, at) }
-            M::swap_remove => { let i = self.idx(&a[0], len)?; let x = v.v.borrow_mut().swap_remove(i); out(x, at) }
-            M::truncate | M::clear => { let n = if m == M::clear { 0 } else { n(&a[0]).min(len) }; let l = v.v.borrow_mut().split_off(n); for x in l { over(x, at); } V::Unit }
-            M::extend | M::extend_from_slice => { let mut i = self.to_it(a.remove(0), false)?; let xs = self.drain(&mut i)?; let mut l = vec![]; for x in xs { let x = self.strip(x); l.push(if m == M::extend_from_slice { self.cloned(&x)? } else { x }); } v.v.borrow_mut().extend(l); V::Unit }
+            M::push | M::push_back => { let x = a.remove(0); if !v.v.push(&x) { v.v.borrow_mut().push(x); } V::Unit } M::push_front => { let x = a.remove(0); if !v.v.insert(0, &x) { v.v.borrow_mut().insert(0, x); } V::Unit }
+            M::pop | M::pop_back => { if let Some(x) = v.v.pop() { return Ok(Some(some(x))); } let x = v.v.borrow_mut().pop(); opt(x.map(|x| out(x, at))) } M::pop_front => if len == 0 { none() } else if let Some(x) = v.v.remove(0) { some(x) } else { let x = v.v.borrow_mut().remove(0); some(out(x, at)) },
+            M::insert => { let x = a.remove(1); let i = n(&a[0]); if i > len { return pn(format!("insertion index (is {i}) should be <= len (is {len})")); } if !v.v.insert(i, &x) { v.v.borrow_mut().insert(i, x); } V::Unit }
+            M::remove => { let i = n(&a[0]); if i >= len { return pn(format!("removal index (is {i}) should be < len (is {len})")); } if let Some(x) = v.v.remove(i) { return Ok(Some(x)); } let x = v.v.borrow_mut().remove(i); out(x, at) }
+            M::swap_remove => { let i = self.idx(&a[0], len)?; if v.v.is_view() && v.v.swap(i, len - 1) { if let Some(x) = v.v.pop() { return Ok(Some(x)); } v.v.swap(i, len - 1); } let x = v.v.borrow_mut().swap_remove(i); out(x, at) }
+            M::truncate | M::clear => { let n = if m == M::clear { 0 } else { n(&a[0]).min(len) }; if v.v.truncate(n) { return Ok(Some(V::Unit)); } let l = v.v.borrow_mut().split_off(n); for x in l { over(x, at); } V::Unit }
+            M::extend | M::extend_from_slice => { let mut i = self.to_it(a.remove(0), false)?; let xs = self.drain(&mut i)?; let mut l = vec![]; for x in xs { let x = self.strip(x); l.push(if m == M::extend_from_slice { self.cloned(&x)? } else { x }); } let done = l.iter().take_while(|x| v.v.push(x)).count(); if done < l.len() { v.v.borrow_mut().extend(l.drain(done..)); } V::Unit }
             M::append => { let V::A(o) = &a[0] else { return un("append") }; let x = std::mem::take(&mut *o.v.borrow_mut()); let from = first; let mut x = x.into_iter().map(|x| out(x, from)).collect(); v.v.borrow_mut().append(&mut x); V::Unit }
-            M::deque_remove => { let i = n(&a[0]); if i >= len { none() } else { let x = v.v.borrow_mut().remove(i); some(out(x, at)) } }
+            M::deque_remove => { let i = n(&a[0]); if i >= len { none() } else if let Some(x) = v.v.remove(i) { some(x) } else { let x = v.v.borrow_mut().remove(i); some(out(x, at)) } }
             M::front_mut => self.elem(v, 0, true), M::back_mut => self.elem(v, len.wrapping_sub(1), true),
             M::first | M::front => self.elem(v, 0, false), M::last | M::back => self.elem(v, len.wrapping_sub(1), false), M::first_mut => self.elem(v, 0, true), M::last_mut => self.elem(v, len.wrapping_sub(1), true),
             M::get => match &a[0] { V::Range(r) => match self.bounds(r, len) { Ok((x, y)) => some(v.v.slice(x..y, false).unwrap_or_else(|| arr(v.v.some(x..y)))), Err(_) => none() }, i => self.elem(v, n(i), false) },
             M::get_mut => self.elem(v, n(&a[0]), true),
-            M::contains => { let xs = v.v.borrow().clone(); for x in &xs { if self.eq(x, &a[0])? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
-            M::starts_with => { let V::A(o) = &a[0] else { return un("starts_with") }; let (x, y) = (v.v.borrow().clone(), o.v.borrow().clone()); if x.len() < y.len() { return Ok(Some(V::Bool(false))); } for (x, y) in x.iter().zip(&y) { if !self.eq(x, y)? { return Ok(Some(V::Bool(false))); } } V::Bool(true) }
+            M::contains => { for i in 0..len { let Some(x) = v.v.get(i) else { break }; if self.eq(&x, &a[0])? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
+            M::starts_with => { let V::A(o) = &a[0] else { return un("starts_with") }; let (x, y) = (v.v.some(0..len.min(o.v.len())), o.v.borrow().clone()); if x.len() < y.len() { return Ok(Some(V::Bool(false))); } for (x, y) in x.iter().zip(&y) { if !self.eq(x, y)? { return Ok(Some(V::Bool(false))); } } V::Bool(true) }
             M::sort | M::sort_unstable | M::sort_by | M::sort_unstable_by | M::sort_by_key | M::sort_unstable_by_key => {
                 // It stays as it is until that is done: whoever compares looks at it, too.
                 let mut xs = v.v.borrow().clone();
@@ -413,7 +413,7 @@ impl In {
                 if let Some(e) = e { return Err(e); } *v.v.borrow_mut() = xs.into_iter().map(here).collect(); V::Unit
             }
             M::dedup => { let l = v.v.borrow().clone(); let mut stay: Vec<bool> = vec![]; let mut last: Option<&V> = None; for x in &l { let twice = match last { Some(y) => self.eq(x, y)?, None => false }; if !twice { last = Some(x); } stay.push(!twice); } drop(l); sift(v, stay, at); V::Unit } M::reverse => { v.v.borrow_mut().reverse(); V::Unit }
-            M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); v.v.borrow_mut().swap(i, j); V::Unit }
+            M::swap => { let (i, j) = (self.idx(&a[0], len)?, self.idx(&a[1], len)?); if !v.v.swap(i, j) { v.v.borrow_mut().swap(i, j); } V::Unit }
             M::join => {
                 let xs = v.v.borrow().clone(); let sep = self.d(a[0].clone());
                 // Lists of lists: with something, or with a few of those, in between.
@@ -435,7 +435,7 @@ impl In {
             // Only arrays have it.
             M::map if a.len() == 1 => { let xs = v.v.borrow().clone(); let mut out = Vec::with_capacity(xs.len()); for x in xs { out.push(self.call_v(&a[0], vec![x])?); } arr(out) }
             M::to_vec => { let V::A(x) = V::A(v.clone()).deep() else { return un("to_vec") }; let xs = x.v.borrow().clone(); arr(xs) }
-            M::binary_search => match v.v.borrow().binary_search_by(|x| cmp_v(x, &a[0])) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) },
+            M::binary_search => { let ix: Vec<usize> = (0..len).collect(); match ix.binary_search_by(|i| v.v.get(*i).map_or(Ordering::Equal, |x| cmp_v(&x, &a[0]))) { Ok(i) => ok(us(i)), Err(i) => err(us(i)) } }
             M::splice => { let r = self.d(a[0].clone()); let V::Range(r) = &r else { return un("splice") }; let (x, y) = self.bounds(r, len)?; let mut i = self.to_it(a[1].clone(), false)?; let new = self.drain(&mut i)?; let l = v.v.borrow_mut().splice(x..y, new).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
             M::drain => { let V::Range(r) = &a[0] else { return un("drain") }; let (x, y) = self.bounds(r, len)?; let l = v.v.borrow_mut().drain(x..y).collect::<Vec<_>>(); it(It::Own(l.into_iter().map(|x| out(x, at)).collect())) }
             M::retain => { let xs = v.v.borrow().clone(); let mut stay = vec![]; for x in xs { stay.push(self.test(&a[0], x)?); } sift(v, stay, at); V::Unit }

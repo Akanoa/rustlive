@@ -577,7 +577,7 @@ impl Ext {
     /// The one that this went into.
     #[inline]
     fn now(&self) -> Option<Rc<Ext>> { if !self.ptr.get().is_null() { return None; } let n = self.went.borrow().upgrade()?; n.now().or(Some(n)) }
-    fn follow(&self, to: &Rc<Ext>) {
+    pub(crate) fn follow(&self, to: &Rc<Ext>) {
         self.ptr.set(std::ptr::null_mut()); *self.went.borrow_mut() = Rc::downgrade(to);
         let (seen, parts, kids) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take());
         if let Some(o) = seen.filter(|o| !lone(o)) { if let Some(n) = to.open() { follow(&o, &n, true); } }
@@ -638,11 +638,12 @@ impl Ext {
         Some(())
     }
     /// While `f` writes something in here. `Some(false)`: it was there already.
-    pub(crate) fn storing(&self, f: impl FnOnce() -> Option<bool>) -> (Option<bool>, Option<Stored>) {
+    /// `new`: nobody here knew it before, and who calls this says what it did.
+    pub(crate) fn storing(&self, new: bool, f: impl FnOnce() -> Option<bool>) -> (Option<bool>, Option<Stored>) {
         self.busy.set(true);
         if self.owners_first().is_none() { self.busy.set(false); return (None, None); }
         // That was the end of it.
-        if !self.knows() { self.busy.set(false); return (Some(false), None); }
+        if !new && !self.knows() { self.busy.set(false); return (Some(false), None); }
         let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() });
         // What goes to where it belongs is moved, whatever we do that for.
         let _l = crate::rt::Looks::set(false);
@@ -650,7 +651,7 @@ impl Ext {
         let r = self.within(f);
         FLUSH.with(|f| f.set((was.0, id)));
         self.busy.set(false);
-        if r != Some(false) && self.outside() { crate::again::did(); }
+        if !new && r != Some(false) && self.outside() { crate::again::did(); }
         (r, Some(Stored(was)))
     }
     /// Memory gets what the interpreter changed. `None` if that is not possible.
@@ -661,7 +662,7 @@ impl Ext {
         let Some(v) = self.seen.borrow().clone() else { return Some(()) };
         let Some((p, vt)) = self.level() else { return Some(()) };
         let Some(s) = &vt.store else { return Some(()) };
-        let (r, _end) = self.storing(|| unsafe { s(p as *mut (), &v) });
+        let (r, _end) = self.storing(false, || unsafe { s(p as *mut (), &v) });
         if let (Some(false), V::A(a), Some(me)) = (r, &v, self.me.upgrade()) { let had = self.seen.borrow_mut().take(); let one = Rc::strong_count(a) <= 2; if if one { a.v.lone() } else { a.v.back(me) } { *self.arr.borrow_mut() = Rc::downgrade(a); drop(had); } else { *self.seen.borrow_mut() = had; } }
         if r? { self.refresh(); if aliased() || settling() { over_for(self); } for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.touched(); } } }
         Some(())
