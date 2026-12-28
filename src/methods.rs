@@ -26,10 +26,12 @@ impl In {
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.
         let r0 = if let V::Ext(_) = &me { self.d(me.clone()) } else { me.clone() };
+        // A number is where it is, for a method of ours that changes it.
+        let placed = crate::value::placed(&r) && !me.is_obj(); let at = if placed { r.clone() } else { me.clone() };
         // Several traits have it, and this is the one that is meant.
         let own; let name = if let Some((n, tr)) = name.split_once('@') {
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
-            if let Some(f) = self.p.method_of(&t, tr, n).or_else(|| if t == "String" { self.p.method_of("str", tr, n) } else { None }) { let mut a = self.args(an)?; a.insert(0, me); return self.call(f, a); }
+            if let Some(f) = self.p.method_of(&t, tr, n).or_else(|| if t == "String" { self.p.method_of("str", tr, n) } else { None }) { let mut a = self.args(an)?; a.insert(0, at); return self.call(f, a); }
             own = Rc::from(n); &own
         } else { name };
         // Rustc said it is this one. It may take a few `deref` to get to what it is for.
@@ -37,7 +39,7 @@ impl In {
             let e = &self.p.fns[f as usize];
             let there = match (&r0, &e.self_ty) { (V::D(d), Some(t)) if d.tid > ERROR => self.p.types[d.tid as usize].key == *t || self.deref_fn(d.tid).is_none(), _ => true };
             if there {
-                if !e.live.get() && e.native.get().is_none() && who.which.is_none() && self.host.knows(name) { let mut a = self.args(an)?; let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } a.insert(0, if let V::D(_) = &r0 { me } else { r }); return self.call(f, a); }
+                if !e.live.get() && e.native.get().is_none() && who.which.is_none() && self.host.knows(name) { let mut a = self.args(an)?; let host = self.host.clone(); if let Some(r) = host.method(self, if placed { &at } else { &me }, name, &mut a, said) { return r; } a.insert(0, if let V::D(_) = &r0 { me } else { r }); return self.call(f, a); }
                 let nb = self.stack.len();
                 self.stack.push(if let V::D(_) = &r0 { me } else { r });
                 for x in an { let v = self.ev(x)?; self.stack.push(v); }
@@ -51,7 +53,7 @@ impl In {
             let mut a = self.args(an)?; let host = self.host.clone();
             if let Some(r) = host.method_bound(self, &r, name, &mut a, said) { return r; }
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
-            return match self.p.method(&t, name) { Some(f) => { a.insert(0, me); self.call(f, a) } None => host.method(self, &me, name, &mut a, said).unwrap_or_else(|| un(format!("`{name}` of a type parameter"))) };
+            return match self.p.method(&t, name) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, name, &mut a, said).unwrap_or_else(|| un(format!("`{name}` of a type parameter"))) };
         }
         if let (V::D(d), To::Any | To::Bound | To::Here) = (&r0, who.to) {
             let (k, f) = who.hit.get();
@@ -91,7 +93,7 @@ impl In {
             if let Some(f) = foreign.or_else(|| self.p.method(&t, name)).or_else(|| if t == "String" { self.p.method("str", name) } else { None }) {
                 // Nobody edited it, and there is compiled code for it: no need to run it ourselves.
                 let e = &self.p.fns[f as usize];
-                if !e.live.get() && e.native.get().is_none() && self.host.knows(name) { let host = self.host.clone(); if let Some(r) = host.method(self, &me, name, &mut a, said) { return r; } }
+                if !e.live.get() && e.native.get().is_none() && self.host.knows(name) { let host = self.host.clone(); if let Some(r) = host.method(self, if placed { &at } else { &me }, name, &mut a, said) { return r; } }
                 a.insert(0, if foreign.is_some() { me } else { r }); return self.call(f, a);
             }
         }
@@ -116,7 +118,7 @@ impl In {
         // Another `Option`, with references to what is in this one.
         if let (M::as_ref | M::as_mut | M::as_deref | M::as_deref_mut, V::D(d)) = (m, &r0) { if d.tid == OPTION || d.tid == RESULT { let f = d.f.borrow().iter().enumerate().map(|(i, x)| if matches!(m, M::as_mut) && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), i as u32) } else { x.clone() }).collect(); return Ok(data(d.tid, d.var.get(), f)); } }
         let same = a.is_empty() && (matches!(m, M::as_ref | M::as_mut | M::borrow | M::borrow_mut) || matches!(&**name, "deref" | "deref_mut")) && !matches!(&r0, V::S(_) | V::Str(_)) && match &me { V::Ext(x) => x.open().is_some(), _ => true };
-        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, &me, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
+        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, if placed { &at } else { &me }, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
             M::clone | M::to_owned => { if let Some(c) = x.dup().or_else(|| if x.opens() && x.vt.key.is_empty() { Some(self.cloned(&r0)) } else { None }.map(|r| r.ok()).flatten()) { return Ok(c); } return match crate::rt::through(&me) { /* A guard has no `clone`, so that is one of what it guards. */ Some(t) => self.again(t, m, name, a, h, who.to), None => un(format!("cloning {}", x.vt.rust())) }; }
             M::to_string if !matches!(r0, V::S(_)) => { let mut s = String::new(); self.show(&me, &mut s)?; return Ok(string(s)); }

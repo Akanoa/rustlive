@@ -330,6 +330,8 @@ fn housed_in<X: Of>(mut a: Arg<X>) -> Option<(*mut X, Touch)> {
     let v = look(v.clone());
     // For a `S` that is a `&mut Names`: only the reference was made for this, and what it points to is where it was.
     if let (V::Ext(_), true) = (&v, std::any::type_name::<X>().starts_with("&mut ")) { return Some((Box::into_raw(Box::new(x.take()?)), Touch(Some(v)))); }
+    // A `S` that is a `&str`, or a `&Names`: the same, and it is looked at afterwards.
+    if std::any::type_name::<X>().starts_with('&') && !matches!(v, V::A(_)) && std::mem::size_of::<X>() <= 16 { let p = Box::into_raw(Box::new(x.take()?)); crate::value::watch(p as *const (), std::mem::size_of::<X>()); return Some((p, Touch(None))); }
     // The address of a function: nothing changes in there, and nobody has to see it.
     if let V::FnP(_) = v { return Some((Box::into_raw(Box::new(x.take()?)), Touch(None))); }
     if !matches!(v, V::D(_) | V::A(_) | V::M(_) | V::S(_)) { return None; }

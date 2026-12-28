@@ -493,6 +493,12 @@ impl<'p> Lw<'p> {
         P::Seq(v, rest, slot, tup)
     }
 
+    /// `&'a mut u32`, or `&'a mut T`, which may be one.
+    fn changes_plain(&self, p: &str) -> bool {
+        let Some(t) = p.strip_prefix('&') else { return false }; let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
+        let Some(t) = t.strip_prefix("mut ") else { return false };
+        T::parse(t).is_some() || matches!(t, "bool" | "char" | "f64" | "f32") || t.starts_with('&') && !t.contains("mut ") && (t.ends_with(" str") || t == "&str" || t.ends_with(']')) || self.open.iter().any(|o| o == t)
+    }
     fn is_place(e: &Expr) -> bool {
         match e { Expr::Field(_) | Expr::Index(_) | Expr::Unary(ExprUnary { op: UnOp::Deref(_), .. }) => true, Expr::Path(p) => p.path.get_ident().is_some(), Expr::Paren(p) => Self::is_place(&p.expr), _ => false }
     }
@@ -941,6 +947,8 @@ impl<'p> Lw<'p> {
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        // `s.eat()` with a `&str` or a number in `s`, which changes `s`.
+        let r = if !to_part && Self::is_place(on) && self.known.get(&(place, (0, 0))).map_or(false, |s| s.params.first().map_or(false, |p| self.changes_plain(p))) { N::RefMut(self.place(on)) } else { r };
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };
         let a = self.args(&m.args, &ptys);
         // `collect::<Counter<_>>()`: rustc knows the rest of it.

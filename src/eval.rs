@@ -375,7 +375,7 @@ impl In {
         Ok(())
     }
     /// `*target = v`
-    fn write(&mut self, t: &V, v: V) -> R<()> {
+    pub fn write(&mut self, t: &V, v: V) -> R<()> {
         let now = if crate::value::went_any() { crate::value::now_at(t, false) } else { None }; let t = now.as_ref().unwrap_or(t);
         match (t, &v) {
             (V::Ext(x), _) if !x.hole() && !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); return self.write(&i, v); }

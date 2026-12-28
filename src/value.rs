@@ -818,8 +818,22 @@ fn graft_in(old: &V, new: V) {
     }
 }
 thread_local!(static LOST: Cell<bool> = const { Cell::new(false) });
+/// Where a plain value is, and not the value.
+pub fn placed(v: &V) -> bool { matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(v, V::Ext(x) if x.vt.prim.is_some() && !x.shared) }
 /// Did compiled code change something that could not be handed back?
-pub fn lost() -> bool { LOST.with(|l| l.replace(false)) }
+pub fn lost() -> bool {
+    let at = GIVEN.with(|g| g.get());
+    let moved = WATCHED.with(|w| { let mut w = w.borrow_mut(); let mut any = false; w.retain(|x| if x.0 <= at { true } else { any |= unsafe { words(x.1, x.2) } != x.3; false }); any });
+    LOST.with(|l| l.replace(false)) || moved
+}
+thread_local!(/** How many calls of compiled code we are in. */ static GIVEN: Cell<usize> = const { Cell::new(0) });
+thread_local!(/** References that were made for a call, and what they were: which call, where, how many words. */ static WATCHED: RefCell<Vec<(usize, *const usize, usize, [usize; 2])>> = const { RefCell::new(vec![]) });
+unsafe fn words(p: *const usize, n: usize) -> [usize; 2] { let mut w = [0; 2]; for i in 0..n.min(2) { w[i] = *p.add(i); } w }
+/// `&mut &str`: compiled code may let it point to something else, and nobody would see that.
+pub fn watch(p: *const (), size: usize) { let (p, n) = (p as *const usize, size / std::mem::size_of::<usize>()); let at = GIVEN.with(|g| g.get()); WATCHED.with(|w| w.borrow_mut().push((at, p, n, unsafe { words(p, n) }))); }
+pub struct Given;
+impl Given { pub fn new() -> Given { GIVEN.with(|g| g.set(g.get() + 1)); Given } }
+impl Drop for Given { fn drop(&mut self) { GIVEN.with(|g| g.set(g.get() - 1)); } }
 /// Is `old`, which the interpreter may have changed, still what memory says?
 /// Only for plain values; what lives in memory is compared by address.
 pub fn same(new: &V, old: &V) -> bool {

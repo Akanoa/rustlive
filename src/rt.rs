@@ -323,6 +323,8 @@ pub(crate) fn copy_of(p: *const (), vt: &'static Vt) -> V { let b = Ext::lend(p,
 pub(crate) fn cell(v: &V) -> Option<V> {
     macro_rules! at { ($t:ty, $n:expr) => { Ext::own($n as $t, <$t as Known>::VT) } }
     Some(match v {
+        // `s: &mut &str`, which says where the rest of it begins.
+        V::Str(_) => Ext::own(leak(v)?, <&'static str as Known>::VT),
         V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f), V::F32(f) => at!(f32, *f),
         V::Int(n, t) => match t { T::I8 => at!(i8, *n), T::I16 => at!(i16, *n), T::I32 => at!(i32, *n), T::I64 => at!(i64, *n), T::Isize => at!(isize, *n), T::U8 => at!(u8, *n), T::U16 => at!(u16, *n), T::U32 => at!(u32, *n), T::U64 => at!(u64, *n), T::Usize => at!(usize, *n), T::Lit => return None },
         _ => return None,
@@ -821,7 +823,7 @@ fn callback_in<X>(i: *mut In, f: &Kept, a: impl FnOnce() -> Vec<V>, back: impl F
 fn looked(a: &[V]) -> Vec<std::rc::Weak<crate::value::Ext>> { a.iter().filter_map(|v| if let V::Ext(x) = v { x.looked() } else { None }).collect() }
 fn given(l: Vec<std::rc::Weak<crate::value::Ext>>) { for x in l { if let Some(x) = x.upgrade() { x.gone(); } } }
 /// Calls compiled code with these. What it took is not ours any more, with everything in it.
-pub(crate) fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<V> { let l = looked(&a); let r = at_home(|| call(a)); given(l); r }
+pub(crate) fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<V> { let l = looked(&a); let r = { let _g = crate::value::Given::new(); at_home(|| call(a)) }; given(l); r }
 /// All that is left in it, which may run closures.
 pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     let n = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == cur()).map(|x| x.1))?;
@@ -1123,6 +1125,8 @@ impl Host for Auto {
     }
     fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; give(s.call, vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
 }
+/// `& 'static mut & str,usize`: what the first one points to, if it may be changed.
+fn changed_by(args: &str) -> Option<&str> { let t = args.strip_prefix('&')?.trim_start(); let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t }; t.strip_prefix("mut ") }
 impl Auto {
     fn call_in(&self, g: &Reg, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         if a.is_empty() && path.starts_with("static ") { if let Some(v) = KNOWN.with(|k| k.borrow().iter().find(|x| x.0.0 == cur() && x.0.1 == path).map(|x| x.1.clone())) { return Some(Ok(v)); } }
@@ -1145,13 +1149,22 @@ impl Auto {
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let l = g.methods.get(name)?;
         moved_in();
-        let mut all = vec![here(r.clone())];
+        let mut all = vec![if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) }];
         let mut back = vec![]; for v in a.iter() { all.push(i.lend(here(v.clone()), &mut back)); }
         if aliased() { settle_aliases(&all); }
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
+        // A number, or a `&str`, that is in a variable of ours: `n.eat()` changes it there.
+        let (was, mut own, mut rest, mut lent) = (all[0].clone(), vec![], None, false);
+        if crate::value::placed(r) { if let Some(t) = changed_by(s.args) {
+            if t.starts_with('&') && t.contains('[') { if let V::A(l) = i.strip(r.clone()) { let c = arr(l.v.borrow().clone()); all[0] = c.clone(); rest = Some(c); } } else { all[0] = i.lend(here(r.clone()), &mut own); lent = true; }
+        } }
         let loud = crate::again::calls(name, s.args, &all);
-        let r = { let _on = Active::new(i); written_back(&mut all); give(s.call, all) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let mut had = if !lent { None } else { let mut l = all.clone(); l[0] = was; Some(l) };
+        let mut r_ = { let _on = Active::new(i); written_back(&mut all); give(s.call, all) };
+        if let (None, Some(mut l)) = (&r_, had.take()) { if l.iter().all(intact) { own.clear(); let _on = Active::new(i); written_back(&mut l); r_ = give(s.call, l); } }
+        if let Some(got) = &r_ { if let Err(e) = i.back(own, got) { return Some(Err(e)); } if let Some(c) = rest { if let Err(e) = i.write(r, c) { return Some(Err(e)); } } }
+        let r = r_; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }

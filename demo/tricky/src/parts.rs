@@ -58,6 +58,25 @@ pub mod stay { use super::{Bare, Own};
     pub fn d5(mut k: Has<Box<u8>>) -> u8 { *k.x += 1; let r = &mut k.x; **r += 1; let q = &mut *k.x; *q += 1; *k.x }
     pub fn deep(h: &mut Has<Box<f64>>, g: &mut Has<Box<&'static str>>, k: Has<Box<u8>>) -> f64 { **(&mut g.x) = "a"; let old = std::mem::replace(&mut **(&mut h.x), 1.0); *h.x += 0.5; *g.x = if *g.x == "a" { "b" } else { "c" }; let mut k = k; *k.x += 1; old + *k.x as f64 }
 }
+/// Names that come from the module above, in the type of a function that is called.
+pub mod above { use super::*; pub fn twice(f: fn(u64) -> Option<Duration>) -> Option<Duration> { let a = f(1)?; f(a.as_secs() + 1) } pub fn run() -> (Option<Duration>, Option<Duration>) { (twice(|n| Some(Duration::from_secs(n * 2))), twice(late)) } fn late(n: u64) -> Option<Duration> { if n > 5 { None } else { Some(Duration::from_secs(n + 10)) } } }
+/// Methods that change a plain value, which is in a variable here.
+pub mod eats { use std::borrow::Cow; use std::io::Read;
+    pub trait Eat { fn eat(&mut self) -> Option<char>; fn rest(&mut self) -> Cow<'_, str>; }
+    impl<'a> Eat for &'a str { fn eat(&mut self) -> Option<char> { let mut c = self.chars(); let r = c.next(); *self = c.as_str(); r } fn rest(&mut self) -> Cow<'_, str> { *self = self.trim_start(); Cow::Borrowed(self) } }
+    impl Eat for u32 { fn eat(&mut self) -> Option<char> { let r = char::from_digit(*self % 10, 10); *self /= 10; r } fn rest(&mut self) -> Cow<'_, str> { *self += 1; Cow::Owned(self.to_string()) } }
+    impl Eat for char { fn eat(&mut self) -> Option<char> { Some(std::mem::replace(self, 'z')) } fn rest(&mut self) -> Cow<'_, str> { self.make_ascii_uppercase(); self.to_string().into() } }
+    pub fn all<E: Eat>(mut e: E, n: usize) -> String { let mut s = String::new(); for _ in 0..n { if let Some(c) = e.eat() { s.push(c); } } s.push('/'); s.push_str(&e.rest()); s.push('/'); s.extend(e.eat()); s }
+    pub fn more<E: Eat>(e: &mut E) -> usize { e.eat(); let n = e.rest().len(); e.eat(); n }
+    pub fn plain(s: &str) -> String { let mut t = s; let mut n = 4321u32; let mut c = 'q'; let a = (t.eat(), n.eat(), c.eat()); let l = t.rest().len() + n.rest().len() + c.rest().len(); format!("{a:?} {l} {t} {n} {c} {} {t} {n}", more(&mut t) + more(&mut n)) }
+    /// The place of what it gives is in what it was given, and it changes that as well.
+    pub trait Next<'a> { fn word(&mut self) -> Option<&'a str>; fn peek(&mut self) -> &str; fn upto<'s>(&'s mut self, n: usize) -> Cow<'s, str>; }
+    impl<'a> Next<'a> for &'a str { fn word(&mut self) -> Option<&'a str> { let s = self.trim_start(); if s.is_empty() { return None; } let n = s.find(' ').unwrap_or(s.len()); *self = &s[n..]; Some(&s[..n]) } fn peek(&mut self) -> &str { *self = self.trim(); &self[..1] } fn upto<'s>(&'s mut self, n: usize) -> Cow<'s, str> { Cow::Borrowed(&self[..n]) } }
+    pub fn words<'a, W: Next<'a>>(mut w: W) -> (Vec<&'a str>, String) { let a = w.word(); let mut p = w.peek().to_string(); p.push_str(&w.upto(2)); let mut l: Vec<&'a str> = a.into_iter().collect(); while let Some(x) = w.word() { l.push(x); } (l, p) }
+    pub fn next_word<'a>(s: &mut &'a str) -> &'a str { let r = s.word().unwrap_or(""); if s.word().is_none() { *s = "end"; } r }
+    pub fn all_words(t: &str) -> (Vec<&str>, usize) { let mut s = t; let mut l = vec![]; while s != "end" { l.push(next_word(&mut s)); } (l, s.len()) }
+    pub fn bytes(mut b: &[u8]) -> std::io::Result<(Vec<u8>, usize)> { let mut two = [0; 2]; b.read_exact(&mut two)?; let k = b.len(); let mut v = two.to_vec(); b.read_to_end(&mut v)?; Ok((v, k * 10 + b.len())) }
+}
 /// The parts of a pattern, where the same ones next to each other become one.
 pub mod runs { #[derive(Debug, Clone, PartialEq)] pub enum Ex { Empty, Lit(String), Any { nl: bool }, All(Vec<Ex>), Rep { child: Box<Ex>, lo: usize, hi: usize } }
     pub struct Info<'a> { pub ex: &'a Ex, pub kids: Vec<Info<'a>> }
@@ -116,6 +135,8 @@ pub mod behind { use super::Own; use std::{cell::{Ref, RefCell}, rc::Rc, sync::{
         let (mut h, mut g) = (Has { x: Box::new(3.0), n: 0 }, Has { x: Box::new("z"), n: 0 }); assert_eq!(deep(&mut h, &mut g, Has { x: Box::new(1), n: 0 }), 5.0); assert_eq!((*h.x, *g.x), (1.5, "b")); }
     #[test] fn t_boxed() { use stay::*; let (mut h, mut g) = (Has { x: Box::new(3.0), n: 0 }, Has { x: Box::new("z"), n: 0 }); d1(&mut g); assert_eq!(*g.x, "a"); d4(&mut g); assert_eq!(*g.x, "b"); assert_eq!(d2(&mut h), 3.0); d3(&mut h); assert_eq!(*h.x, 3.0); assert_eq!(d5(Has { x: Box::new(1), n: 0 }), 4); }
     #[test] fn t_boxes_in_parts() { let b = |n: i64| Box::new(own(n, "")); let mut a = [b(3), b(1), b(2), b(4)]; let mut v = vec![b(1), b(2), b(3), b(4)]; let r = stay::boxes(&mut a, &mut v); assert_eq!(a, [b(1), b(3), b(4), b(2)]); assert_eq!(v, [b(12), b(3), b(1), b(14)]); assert_eq!(r, [Box::new(own(2, "y!")), Box::new(own(1, "x"))]); }
+    #[test] fn t_above() { assert_eq!(above::run(), (Some(Duration::from_secs(6)), None)); assert_eq!(above::twice(|n| Duration::from_secs(1).checked_mul(n as u32)), Some(Duration::from_secs(2))); }
+    #[test] fn t_eats() { use eats::*; assert_eq!((all("ab  cd", 2), all(4321u32, 2), all('q', 1)), ("ab/cd/c".into(), "12/44/4".into(), "q/Z/Z".into())); assert_eq!(plain("a bcd"), "(Some('a'), Some('1'), Some('q')) 7 d 4 Z 4 d 4"); let mut s = " xyz"; assert_eq!((more(&mut s), s), (3, "yz")); assert_eq!(words(" ab cd  ef "), (vec!["ab", "cd", "ef"], "ccd".into())); assert_eq!(all_words("a b c d e"), (vec!["a", "c", "e"], 3)); assert_eq!(bytes(b"abcd").unwrap(), (b"abcd".to_vec(), 20)); }
     #[test] fn t_reps() { assert_eq!(reps::every(), ["aa=a", "b=b", "c$c$", "d"]); }
     #[test] fn t_turned() { let mut a = [1, 2, 3, 4, 5]; turned(&mut a); assert_eq!(a, [2, 1, 4, 3, 5]); assert_eq!(turned_here(), [1.0, 3.5, 2.25]); assert_eq!(turned_bare(), ["z", "y", "x"].map(|s| Bare(s.into()))); }
     #[test] fn t_halves() { let mut a = vec![own(1, "a"), own(2, "b"), own(3, "c")]; assert_eq!(halves(&mut a), 3); assert_eq!(a, [own(4, "b!"), own(3, "a"), own(0, "c")]); assert_eq!(sums(&[1, 2, 3, 4]), [6, 102, 3, 104]); }

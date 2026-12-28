@@ -682,6 +682,15 @@ impl Prog {
     /// What a name means that a `use` brought here. `more`: the first of a path. With `use anyhow::anyhow`,
     /// which is a macro, `anyhow::Error` still starts at the crate.
     pub fn used(&self, m: &str, name: &str, more: bool) -> Option<&String> { self.uses.get(m)?.get(name).filter(|u| !(more && !self.mods.contains(name) && u.split_once("::").map_or(false, |x| x.0 == name && x.1 == name))) }
+    /// What the name of something outside is by way of a `use super::*`.
+    pub fn by_glob(&self, module: &str, name: &str, deep: u32) -> Option<String> {
+        if deep > 4 { return None; }
+        self.globs.get(module)?.iter().find_map(|g| {
+            let mut at = module.to_string();
+            for s in g.split("::") { match s { "crate" => at.clear(), "self" => {} "super" => at = at.rsplit_once("::").map_or(String::new(), |x| x.0.into()), s => { at = if at.is_empty() { s.into() } else { format!("{at}::{s}") }; if !self.mods.contains(&at) { return None; } } } }
+            let l: Vec<&str> = self.around(&at).collect(); l.into_iter().find_map(|m| self.used(m, name, false).cloned().or_else(|| if m == module { None } else { self.by_glob(m, name, deep + 1) }))
+        })
+    }
     pub fn implements(&self, t: u32, name: &str) -> bool { let has = |t: &Ty| t.traits.iter().any(|t| t == name); self.types.get(t as usize).map_or(false, has) || self.kin_impls.get(&t).map_or(false, |l| l.iter().any(|k| self.tnames.get(k).map_or(false, |i| has(&self.types[*i as usize])))) }
     /// Does the type do this in its own way?
     pub fn way(&self, t: u32, what: u8) -> bool { self.ways.get(t as usize).map_or(false, |w| w & what != 0) }
@@ -880,6 +889,8 @@ impl Prog {
             Some(Err(a)) => Some((&a.0, &a.1)),
             None if self.tsimple.get(name).map_or(false, |l| l.iter().any(|i| self.types[*i as usize].src.is_some())) => None,
             // Of several, nobody can say which one.
+            // A `T` that nobody knows is most likely a type parameter.
+            None if name.len() < 2 => None,
             None => { let mut l = self.alias_keys.values().filter(|a| a.1.ident == name && !self.kin.contains(&a.0)); match (l.next(), l.next()) { (Some(a), None) => Some((&*a.0, &a.1)), _ => None } }
         }
     }

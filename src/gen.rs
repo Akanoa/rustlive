@@ -1555,7 +1555,9 @@ impl Gen {
                     Some(t) => format!("crate::{}", strip(&t.key)),
                     // `pub type Error = Box<dyn ..>;` in this very module.
                     None if p.alias_of(self.1, &n).map_or(false, |a| a.0 == self.1) => format!("crate::{}", strip(&format!("{}::{n}", self.1))),
-                    None => match p.around(self.1).find_map(|m| p.uses.get(m).and_then(|u| u.get(&n))) { Some(u) if !u.starts_with("crate") && !u.starts_with("super") && !u.starts_with("self") => format!("::{u}"), _ => return },
+                    None => match p.around(self.1).find_map(|m| p.uses.get(m).and_then(|u| u.get(&n))) { Some(u) if !u.starts_with("crate") && !u.starts_with("super") && !u.starts_with("self") => format!("::{u}"),
+                        // By way of `use super::*`.
+                        None => match p.by_glob(self.1, &n, 0) { Some(u) if u.contains("::") && !["crate", "self", "super"].contains(&u.split("::").next().unwrap()) => format!("::{u}"), _ => return }, _ => return },
                 };
                 let a = t.path.segments[0].arguments.clone();
                 if let Ok(mut q) = syn::parse_str::<syn::Path>(&full) { q.segments.last_mut().unwrap().arguments = a; t.path = q; }
@@ -1566,12 +1568,16 @@ impl Gen {
         t
     }
     /// Replaces the app's type aliases: `CompileResult<T>` is really `Result<T, CompileError>`.
-    fn unalias(&self, module: &str, t: &Type) -> Type {
-        struct Un<'a>(&'a Gen, &'a str);
+    fn unalias(&self, module: &str, t: &Type) -> Type { self.unalias_but(module, t, &HashSet::new()) }
+    /// In this function an `R` is its type parameter, whatever some other module calls that.
+    fn unalias_in(&self, f: &FnE, t: &Type) -> Type { self.unalias_but(&f.scope, t, &crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect()) }
+    fn unalias_but(&self, module: &str, t: &Type, own: &HashSet<String>) -> Type {
+        struct Un<'a>(&'a Gen, &'a str, &'a HashSet<String>);
         impl syn::visit_mut::VisitMut for Un<'_> {
             fn visit_type_mut(&mut self, t: &mut Type) {
                 for _ in 0..8 {
                     let Type::Path(p) = &*t else { break };
+                    if p.path.get_ident().map_or(false, |i| self.2.contains(&i.to_string())) { break; }
                     let q: Vec<String> = p.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).collect();
                     if q.len() == 2 && q[0] == "Result" && q[1] == "fmt" { *t = syn::parse_quote!(::std::result::Result<(), ::std::fmt::Error>); break; }
                     if q.len() == 2 && q[0] == "Result" && q[1] == "io" && args(t).len() == 1 { let x = args(t).remove(0); *t = syn::parse_quote!(::std::result::Result<#x, ::std::io::Error>); break; }
@@ -1625,7 +1631,7 @@ impl Gen {
         }
         let mut t = t.clone();
         syn::visit_mut::VisitMut::visit_type_mut(&mut Top(self, module), &mut t);
-        syn::visit_mut::VisitMut::visit_type_mut(&mut Un(self, module), &mut t);
+        syn::visit_mut::VisitMut::visit_type_mut(&mut Un(self, module, own), &mut t);
         t
     }
 
@@ -1644,10 +1650,10 @@ impl Gen {
         Some(crate::prog::type_params(f).into_iter().collect())
     }
     fn params(&self, f: &FnE) -> Option<Vec<(String, Type)>> {
-        let me = f.imp.as_ref().map(|i| self.unalias(&f.scope, &i.0)).or_else(|| f.of_trait.as_ref().map(|_| syn::parse_quote!(Self)));
+        let me = f.imp.as_ref().map(|i| self.unalias_in(f, &i.0)).or_else(|| f.of_trait.as_ref().map(|_| syn::parse_quote!(Self)));
         f.sig.inputs.iter().enumerate().map(|(k, a)| match a {
             FnArg::Receiver(r) if r.colon_token.is_none() => { let t = me.clone()?; let l = r.reference.as_ref().and_then(|r| r.1.as_ref()); Some(("self".into(), match (&r.reference, &r.mutability) { (None, _) => t, (_, None) => syn::parse_quote!(&#l #t), _ => syn::parse_quote!(&#l mut #t) })) }
-            FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias(&f.scope, &t.ty))),
+            FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias_in(f, &t.ty))),
             _ => None,
         }).collect()
     }
@@ -1696,7 +1702,7 @@ impl Gen {
             return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&format!("let mut a = a.into_iter(); let x = ::rustlive::arg!({me}; a.next()?, false)?; let f = a.next()?; Some(rt::tell(::std::fmt::{how}::fmt(&*x, rt::pen(&f)?)))"))), alt: None });
         }
         let (mut pre, mut e) = (String::new(), vec![]);
-        let ret = self.unalias(&f.scope, &Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig))));
+        let ret = self.unalias_in(f, &Self::this(f, &self.unalias_in(f, &Self::ret(&f.sig))));
         let tie = ret_borrows(&ret) || self.borrows(f, &ret);
         let ps = self.params(f)?;
         // `impl IntoResponse` is some type. Nobody can say here what it borrows, or how to use an iterator.
@@ -1936,7 +1942,7 @@ impl Gen {
                 t => to_v(t, &n),
             });
         }
-        let ret = self.unalias(&f.scope, &Self::this(f, &self.unalias(&f.scope, &Self::ret(&f.sig))));
+        let ret = self.unalias_in(f, &Self::this(f, &self.unalias_in(f, &Self::ret(&f.sig))));
         // Only the parts that it does not know are left to the compiled code.
         fn part(t: &Type, v: &str, loose: &HashSet<String>) -> Option<String> {
             if !mentions(t, loose) && !txt(t).contains("impl ") { return from_v(t, v); }
@@ -1979,7 +1985,7 @@ impl Gen {
         for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) {
             let Some(l) = at.get(&*f.file) else { continue }; let (a, b) = extent(f);
             let mut look = |t: &Type, name: &str| {
-                let mut t = &self.unalias(&f.scope, t); while let Type::Reference(r) = t { t = &r.elem; }
+                let mut t = &self.unalias_in(f, t); while let Type::Reference(r) = t { t = &r.elem; }
                 let Type::Path(p) = t else { return }; let n = p.path.segments.last().unwrap().ident.to_string();
                 if p.qself.is_some() || known(&format!("std::{n}")) || matches!(n.as_str(), "Self" | "Box") || prim(t) || self.p.type_of(&f.scope, t).is_some() || crate::prog::type_params(f).contains(&n) { return; }
                 if l.iter().any(|v| v.name == name && a <= (v.line, v.col) && (v.line, v.col) <= b && known(&v.ty)) { out.insert(n); }
@@ -2035,7 +2041,7 @@ impl Gen {
             if let Some(mut l) = line(For::Call, format!("call {n}")) { l.alt = line(For::Ever, format!("call {n} +ever")).map(Box::new); out.push((String::new(), l)); }
             for f in used.iter().map(|i| &self.p.fns[*i as usize]).filter(|f| f.imp.is_none() && self.p.mods.contains(&f.module) && only_lifetimes(&f.sig.generics)) {
                 let Some(ps) = self.params(f) else { continue };
-                let as_ptr: Type = { let i = ps.iter().map(|p| &p.1); let r = self.unalias(&f.scope, &Self::ret(&f.sig)); if matches!(&f.sig.output, ReturnType::Default) { syn::parse_quote!(fn(#(#i),*)) } else { syn::parse_quote!(fn(#(#i),*) -> #r) } };
+                let as_ptr: Type = { let i = ps.iter().map(|p| &p.1); let r = self.unalias_in(f, &Self::ret(&f.sig)); if matches!(&f.sig.output, ReturnType::Default) { syn::parse_quote!(fn(#(#i),*)) } else { syn::parse_quote!(fn(#(#i),*) -> #r) } };
                 if fn_norm(&as_ptr) == *n || objects.iter().any(|o| o.0 == f.key && o.1 == *n) { out.push((f.module.clone(), Line { id: format!("pointer {} {n}", f.key), code: format!("r.ptrs.push(({:?}, {n:?}, || ::rustlive::own!(super::{} as {})));", f.key, f.sig.ident, txt(t)), alt: None })); }
             }
         }
@@ -2092,7 +2098,7 @@ impl Gen {
         fn names(t: TokenStream, out: &mut Vec<String>) { let mut tick = false; for t in t { let was = tick; tick = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); match t { TokenTree::Ident(i) if !was => out.push(i.to_string()), TokenTree::Group(g) => names(g.stream(), out), _ => {} } } }
         if self.params(f).is_none() { return false; }
         let mut r = vec![];
-        let ret = self.unalias(&f.scope, &Self::this(f, &Self::ret(&f.sig)));
+        let ret = self.unalias_in(f, &Self::this(f, &Self::ret(&f.sig)));
         let ret = match &ret { t if goes_over(t).is_some() => { if f.sig.asyncness.is_some() { return false; } goes_over(t).unwrap() } t if ty_name(t) == "Box" => match args(t).first() { Some(Type::TraitObject(o)) => iter_item(&o.bounds).unwrap_or(ret), _ => ret }, _ => ret };
         if txt(&ret).contains("impl ") && txt(&ret).contains("Iterator") { return false; }
         names(ret.to_token_stream(), &mut r);
@@ -2214,6 +2220,8 @@ impl Gen {
         let mut tail: BTreeMap<String, (String, String)> = BTreeMap::new();
         for t in &self.p.types { if self.types.contains(&strip(&t.key)) { if let Some(l) = self.conv(t, None, false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); }
             if let Some(l) = self.default(t).filter(ok) { tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); } } }
+        // Rustc may have refused some since the last time.
+        self.ways.borrow_mut().clear();
         for (m, l) in self.pointers() { let l = if ok(&l) { l } else if let Some(a) = l.alt { if ok(&a) { self.ways.borrow_mut().insert(l.id); } *a } else { l }; if ok(&l) { self.ways.borrow_mut().insert(l.id.clone()); if m.is_empty() { reg += &mark(&l); } else { tail.entry(m).or_default().1.push_str(&mark(&l)); } } }
         // `&T` to `&dyn Trait`, for the traits of the app that are used that way.
         let used: BTreeSet<String> = { struct D(BTreeSet<String>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type_trait_object(&mut self, t: &'a syn::TypeTraitObject) { self.0.insert(dyn_name(&Type::TraitObject(t.clone()))); } } let mut d = D(BTreeSet::new()); for t in &self.p.types { for v in &t.variants { for t in &v.ftypes { syn::visit::Visit::visit_type(&mut d, t); } } } for f in &self.p.fns { syn::visit::Visit::visit_signature(&mut d, &f.sig); } d.0 };
@@ -2322,7 +2330,7 @@ impl Gen {
                     if ok(&l) { tail.entry(f.module.clone()).or_default().1.push_str(&mark(&l)); }
                 } } }
                 let (around, then) = self.hidden(f).unwrap_or_default();
-                let lazy = goes_over(&self.unalias(&f.scope, &Self::ret(&f.sig))).is_some();
+                let lazy = goes_over(&self.unalias_in(f, &Self::ret(&f.sig))).is_some();
                 let e = edits.entry((*f.file).clone()).or_default(); e.extend(around);
                 e.push((after_inner(&self.src[&*f.file], f.body.brace_token.span.open().byte_range().end), format!("\n{}{then}{}", mangled_but(&mark(&l), &crate::prog::type_params(f)), if lazy { "::rustlive::rt::Either::A(::rustlive::rt::once(move || {" } else { "" })));
                 if lazy { e.push((f.body.brace_token.span.close().byte_range().start, "}))".into())); } }
