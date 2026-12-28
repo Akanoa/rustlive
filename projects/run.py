@@ -26,7 +26,7 @@ finds the few functions that it takes.
 It is an error if a function or a test `fails` that did not before, or if a function is `refused`
 that was interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
 clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
-import collections, concurrent.futures as futures, contextlib, glob, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time
+import collections, concurrent.futures as futures, contextlib, glob, json, os, random, re, shutil, subprocess, sys, tempfile, threading, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -262,7 +262,10 @@ def split(got):
 def measure(p, part, only, keep):
     project = Project(p)
     reach = project.reached()
-    keys = [k for k in sorted(reach) if not only or only in k][part[0] - 1::part[1]]
+    # Each name says by itself which machine takes it. Counting would depend on all before it, and if
+    # one of them fails by itself on one machine only, some would run twice and others never.
+    mine = lambda name: zlib.crc32(name.encode()) % part[1] == part[0] - 1
+    keys = [k for k in sorted(reach) if (not only or only in k) and mine(k)]
     got, why, begin, twice = {}, {}, time.time(), []
     def try_twice(name, f):
         r = f()
@@ -276,8 +279,7 @@ def measure(p, part, only, keep):
         return s
     def one(k): return try_twice(k, lambda: project.alone(k, reach))
     def every(t): return try_twice(f'{ALL}: {t[0]} {t[1]}', lambda: project.at_once(*t))
-    # Every machine has to have the same order, or some would run twice and others never.
-    good = [t for t in sorted(project.good) if not only][part[0] - 1::part[1]]
+    good = [t for t in sorted(project.good) if not only and mine(f'{t[0]} {t[1]}')]
     with futures.ThreadPoolExecutor(CORES) as pool:
         for n, (k, r) in enumerate(zip(keys, pool.map(one, keys))):
             got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
