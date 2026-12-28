@@ -816,6 +816,11 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
 
 /// Is there another way to write the wrapper that rustc took?
 fn bad_alt(g: &Gen, id: &str, bad: &HashSet<String>) -> bool { g.locals.borrow().iter().any(|(k, l)| l.iter().any(|l| format!("local {k} {}", l.id) == id && { let mut x = l.alt.as_deref(); let mut any = false; while let Some(a) = x { any |= !bad.contains(&format!("local {k} {}", a.id)); x = a.alt.as_deref(); } any })) }
+/// The one that rustc took: this wrapper of a generic function, or another way to write it.
+fn taken(g: &Gen, id: &str, bad: &HashSet<String>) -> Option<String> {
+    if !bad.contains(id) { return Some(id.into()); } if bad.contains(&format!("!{id}")) { return None; }
+    g.locals.borrow().iter().find_map(|(k, l)| l.iter().filter(|l| format!("local {k} {}", l.id) == id).find_map(|l| { let mut x = l.alt.as_deref(); while let Some(a) = x { let i = format!("local {k} {}", a.id); if !bad.contains(&i) { return Some(i); } x = a.alt.as_deref(); } None }))
+}
 /// Is `.await` what comes after the call at this place?
 fn awaited(src: &[&str], line: usize, col: usize) -> bool {
     let (mut deep, mut open) = (0, false);
@@ -998,7 +1003,8 @@ impl Gen {
             let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
             let at = if looped { Some((fname.to_string(), true)) } else { ident_at(src, c.line, c.col) }.filter(|x| x.0.rsplit("::").next() == Some(fname));
             // Our own types have a function for it, which can be interpreted.
-            let sign = (at.is_none() || matches!(fname, "eq" | "ne")) && operator(c, fname, &self.types);
+            // `-x` of a `T`: whatever that is has a function for it, or a wrapper under its own name.
+            let sign = (at.is_none() || matches!(fname, "eq" | "ne")) && operator(c, fname, &self.types) && !(matches!(fname, "neg" | "not") && self.vague(c, &n.generics));
             let mine = self.is_app(&c.path) && !self.macro_made(&c.path);
             if mine { note('f', &self.own_key(&c.path).unwrap_or_default()); self.notes.borrow_mut()[at_].local = lid.clone(); } else if !sign && builtin(c, fname, method_like(&at), &self.types) { note('i', ""); }
             let (id, method) = match at { Some(x) => x, None if sign => (fname.to_string(), true), None => continue };
@@ -1159,7 +1165,11 @@ impl Gen {
                 // `impl Named for str` is ours as well, even if the type is not.
                 None => match &t { Type::Path(q) if q.qself.is_none() && !["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), _ => return None },
             };
-            self.p.method_for(&ty, Some(&t), &tr, last_seg(m)).map(|f| self.p.fns[f as usize].key.clone())
+            // Two modules may each have a trait of this name, for a type of `std`.
+            let full = r[..r.find('<').unwrap_or(r.len())].trim_end_matches("::"); let name = last_seg(m);
+            let l: Vec<u32> = self.p.every(&ty, name).into_iter().filter(|i| { let f = &self.p.fns[*i as usize]; f.imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|x| self.p.trait_key(&f.module, &x.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::"))).map_or(false, |k| k == full) }).collect();
+            if let [f] = l[..] { return Some(self.p.fns[f as usize].key.clone()); }
+            self.p.method_for(&ty, Some(&t), &tr, name).map(|f| self.p.fns[f as usize].key.clone())
         })
     }
     /// A method that nothing here can lead to: that of a trait which is not one of `std`, for a type
@@ -2155,7 +2165,7 @@ impl Gen {
             // Which of the versions that were compiled, for these very types. `!`: none of them. A generic
             // function has some of its own, for the `T` at hand.
             let in_generic = |l: &str| l.strip_prefix("local ").and_then(|l| l.split_once(' ')).map(|l| l.1).filter(|l| l.starts_with("gen ")).map(String::from);
-            let which = match (kind, &n.local) { ('f' | 'F', Some(l)) if !bad.contains(l) && in_generic(l).is_some() => format!("\t{}", version(&in_generic(l).unwrap())), ('F', _) => "\t!".to_string(), ('f', Some(l)) if l.starts_with("gen ") => found(l).map_or(String::new(), |x| format!("\t{}", version(&x.id))), _ => String::new() };
+            let which = match (kind, &n.local) { ('f' | 'F', Some(l)) if in_generic(l).is_some() && taken(self, l, bad).is_some() => format!("\t{}", version(&in_generic(&taken(self, l, bad).unwrap()).unwrap())), ('F', _) => "\t!".to_string(), ('f', Some(l)) if l.starts_with("gen ") => found(l).map_or(String::new(), |x| format!("\t{}", version(&x.id))), _ => String::new() };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}{which}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {

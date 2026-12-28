@@ -996,7 +996,9 @@ impl Prog {
         let base = key;
         let mut key = base.clone();
         for n in 2.. {
-            match self.fnames.get(&key) { Some(&id) if who(&self.fns[id as usize].imp) != who(&self.imp) => { let m = self.multi.entry(base.clone()).or_insert(1); *m = (*m).max(n); key = format!("{base}#{n}"); } _ => break }
+            // `impl Put for String`, once for the `Put` of one module and once for that of another.
+            let far = |id: u32| self.imp.as_ref().map_or(false, |i| i.1.is_some()) && self.fns[id as usize].module != module;
+            match self.fnames.get(&key) { Some(&id) if far(id) || who(&self.fns[id as usize].imp) != who(&self.imp) => { let m = self.multi.entry(base.clone()).or_insert(1); *m = (*m).max(n); key = format!("{base}#{n}"); } _ => break }
         }
         if let Some(&id) = self.fnames.get(&key) {
             let f = &mut self.fns[id as usize];

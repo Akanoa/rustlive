@@ -303,6 +303,8 @@ impl<X> Of for X {}
 fn housed_in<X: Of>(mut a: Arg<X>) -> Option<(*mut X, Touch)> {
     let Arg::Own(x, v, _) = &mut a else { return None };
     let v = look(v.clone());
+    // For a `S` that is a `&mut Names`: only the reference was made for this, and what it points to is where it was.
+    if let (V::Ext(_), true) = (&v, std::any::type_name::<X>().starts_with("&mut ")) { return Some((Box::into_raw(Box::new(x.take()?)), Touch(Some(v)))); }
     // The address of a function: nothing changes in there, and nobody has to see it.
     if let V::FnP(_) = v { return Some((Box::into_raw(Box::new(x.take()?)), Touch(None))); }
     if !matches!(v, V::D(_) | V::A(_) | V::M(_)) { return None; }

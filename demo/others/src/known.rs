@@ -72,6 +72,8 @@ impl<'de> Visitor<'de> for Any {
 }
 impl<'de> serde::Deserialize<'de> for Val { fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Val, D::Error> { d.deserialize_any(Any) } }
 
+#[derive(Debug, PartialEq, serde::Deserialize)] #[serde(untagged)] pub enum Either { Two(u8, bool), Many(Vec<Val>), Named { is: Val } }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +81,8 @@ mod tests {
     #[test] fn shelf() { let mut s = Shelf::default(); s.add("a", "one"); s.add("b", "bad"); assert_eq!(s.get("a").unwrap().unwrap().text, "one"); s.live = true; assert_eq!(*s.get("a").unwrap().unwrap(), Page { text: "ONE".into(), name: Some("a".into()) }); assert_eq!(s.get("b").unwrap(), Err("b: no".into())); assert!(s.get("c").is_none()); }
     #[test] fn flags() { let o = Opts { on: Ext(7), deep: 0 }; assert_eq!(o.without(Ext(2)).on, Ext(5)); assert_eq!(o.turned().on, Ext(1)); }
     #[test] fn writes() { assert_eq!(written(5), Ok("  |3u8  |70000u32>|5".into())); assert_eq!(written(4), Ok("  |3  |70000>|5".into())); assert_eq!(written(1), Err("4 is off".into())); }
+    #[test] fn others() { let mut o = Out::new(std::ffi::OsString::new(), Opts { on: Ext(5), deep: 0 }).unwrap(); o.small(7).unwrap(); o.big(8).unwrap(); assert_eq!(o.done(), "|7u8|8u32"); }
     #[test] fn engine() { let e = Engine::default(); assert_eq!((e.ask("longer", "abc", 2), e.ask("is", "abc", 2), e.ask("no", "", 0)), (Some(true), Some(false), None)); assert_eq!(e.show("<b>", "x.html"), "&lt;b>"); assert_eq!(e.show("<b>", "x.txt"), "<b>"); assert_eq!(shouted(&e, "ab".into()), "AB"); assert!(e.name.is_none() && e.checks["is"].safe); }
+    #[test] fn untagged() { let v: Vec<Either> = serde_json::from_str(r#"[[1, true], [2, [3]], {"is": {"k": [4]}}]"#).unwrap(); assert_eq!(v, [Either::Two(1, true), Either::Many(vec![Val::Num(2), Val::Seq(vec![Val::Num(3)])]), Either::Named { is: Val::Map(vec![(Val::Text("k".into()), Val::Seq(vec![Val::Num(4)]))]) }]); }
     #[test] fn values() { let v: Val = serde_json::from_str(r#"{"a": [1, -2, {"b": "c"}], "d": []}"#).unwrap(); let t = |s: &str| Val::Text(s.into()); assert_eq!(v, Val::Map(vec![(t("a"), Val::Seq(vec![Val::Num(1), Val::Num(-2), Val::Map(vec![(t("b"), t("c"))])])), (t("d"), Val::Seq(vec![]))])); }
 }
