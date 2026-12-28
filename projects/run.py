@@ -249,7 +249,8 @@ def measure(p, part, only, keep):
     def every(t):
         r = project.at_once(*t)
         return max(r, project.at_once(*t), key=lambda r: r[0] != 'fails') if r[0] == 'fails' else r
-    good = [t for t in project.good if not only][part[0] - 1::part[1]]
+    # Every machine has to have the same order, or some would run twice and others never.
+    good = [t for t in sorted(project.good) if not only][part[0] - 1::part[1]]
     with futures.ThreadPoolExecutor(CORES) as pool:
         for n, (k, r) in enumerate(zip(keys, pool.map(one, keys))):
             got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
