@@ -18,8 +18,12 @@ compiled, and the tests that reach it run. What comes out is compared with `resu
     slow      the tests did not end in time, or measure time themselves
     fails     it stopped halfway, or a test failed
 
-It is an error if a function `fails` that did not before, or if one is `refused` that was
-interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
+Then every test runs once more, alone, with everything interpreted that can be: some things only go
+wrong if several functions are. In `results/` these are the lines with `all at once`, and only
+those that are not right. `least.py` finds the few functions that it takes.
+
+It is an error if a function or a test `fails` that did not before, or if a function is `refused`
+that was interpreted. This needs x86-64 Linux, Python 3 and git, and for zero2prod also
 clang, lld, a Postgres and a Redis, see `.github/workflows/projects.yml`. The folder is `target/projects`."""
 import collections, concurrent.futures as futures, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 
@@ -29,6 +33,8 @@ WORK = os.path.join(ROOT, 'target', 'projects')
 RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
 CORES = os.cpu_count() or 2
 LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program
+KINDS = ('right', 'again', 'refused', 'slow', 'fails')
+ALL = 'all at once'
 FIRST = {'right': 0, 'again': 0, 'slow': 1, 'refused': 1, 'fails': 2}
 ENV = dict(os.environ, LIVE_QUIET='1')
 ENV.setdefault('RUSTUP_TOOLCHAIN', 'stable')  # and not what a project asks for
@@ -146,10 +152,11 @@ class Project:
             l = set(open(f).read().split('\n')) - {''} if os.path.exists(f) else set()
             if os.path.exists(f): os.remove(f)
             return l if r is not None and r.returncode == 0 else None
-        reach, bad = collections.defaultdict(lambda: collections.defaultdict(list)), 0
+        reach, bad, self.good = collections.defaultdict(lambda: collections.defaultdict(list)), 0, []
         with futures.ThreadPoolExecutor(CORES) as pool:
             for (x, t), l in zip(todo, pool.map(one, range(len(todo)))):
                 if l is None: bad += 1
+                elif l: self.good.append((x, t))
                 for k in l or (): reach[k][x].append(t)
         print(f'{self.name}: {len(todo)} tests in {len(self.programs)} programs, {bad} of them fail or are left out by themselves, {len(reach)} functions reached', flush=True)
         return reach
@@ -178,18 +185,44 @@ class Project:
         return ('slow', '') if slow else ('again', again[0]) if again else ('right', '')
 
 
+    def at_once(self, x, test):
+        """A test with everything interpreted that can be."""
+        log = os.path.join(self.tmp, f'{self.name}-all-{abs(hash((x, test)))}')
+        r = self.run(x, [test], 2 * LIMIT, LIVE='all', LIVE_ERRORS=log)
+        said = open(log).read().splitlines() if os.path.exists(log) else []
+        if os.path.exists(log): os.remove(log)
+        again, stuck = [l for l in said if l.startswith('again: ')], [l for l in said if not l.startswith(('again: ', 'refused: '))]
+        if r is None: return 'slow', ''
+        if r.returncode or stuck:
+            why = stuck or re.findall(r'panicked at .*\n.*', r.stdout + r.stderr) or [f'ended with {r.returncode}: {r.stderr[-200:]}']
+            return ('slow' if self.timed.fullmatch(test) and not stuck else 'fails'), why[0]
+        return ('again', again[0]) if again else ('right', '')
+
+
 def expected(name):
     f = os.path.join(HERE, 'results', name + '.txt')
     if not os.path.exists(f): return None
     return {k: v for v, k in (l.rstrip('\n').split(' ', 1) for l in open(f) if not l.startswith('#'))}
 
 
+def said(got):
+    count = collections.Counter(got.values())
+    return ', '.join(f'{count[k]} {k}' for k in KINDS if count[k])
+
+
 def save(name, got):
     os.makedirs(os.path.join(HERE, 'results'), exist_ok=True)
-    count = collections.Counter(got.values())
+    fns, tests = split(got)
     with open(os.path.join(HERE, 'results', name + '.txt'), 'w') as f:
-        f.write('# ' + ', '.join(f'{count[k]} {k}' for k in ('right', 'again', 'refused', 'slow', 'fails') if count[k]) + '\n')
+        f.write(f'# {said(fns)}\n')
+        if tests: f.write(f'# {ALL}: {said(tests)}\n')
+        got = dict(fns, **{k: v for k, v in tests.items() if v != 'right'})
         f.writelines(f'{v} {k}\n' for k, v in sorted(got.items()))
+
+
+def split(got):
+    """Those of the functions, and those of the tests with everything interpreted."""
+    return {k: v for k, v in got.items() if not k.startswith(ALL)}, {k: v for k, v in got.items() if k.startswith(ALL)}
 
 
 def measure(p, part, only, keep):
@@ -202,13 +235,19 @@ def measure(p, part, only, keep):
         # A test may fail now and then, or because the machine is busy.
         if r[0] == 'fails': r = max(r, project.alone(k, reach), key=lambda r: r[0] != 'fails')
         return r
+    def every(t):
+        r = project.at_once(*t)
+        return max(r, project.at_once(*t), key=lambda r: r[0] != 'fails') if r[0] == 'fails' else r
+    good = [t for t in project.good if not only][part[0] - 1::part[1]]
     with futures.ThreadPoolExecutor(CORES) as pool:
         for n, (k, r) in enumerate(zip(keys, pool.map(one, keys))):
             got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
             if n % 100 == 99: print(f'{p["name"]}: {n + 1} of {len(keys)}, {time.time() - begin:.0f} s', flush=True)
-    count = collections.Counter(got.values())
+        for (x, t), r in zip(good, pool.map(every, good)):
+            k = f'{ALL}: {x} {t}'; got[k], why[k] = r[0], r[1].replace('\n', ' ')[:300]
+    fns, tests = split(got)
     head = f'{p["name"]}' + (f' {part[0]}/{part[1]}' if part[1] > 1 else '')
-    out = [f'### {head}', '', ', '.join(f'{count[k]} {k}' for k in ('right', 'again', 'refused', 'slow', 'fails') if count[k]) + f' ({time.time() - begin:.0f} s)', '']
+    out = [f'### {head}', '', f'{said(fns)} ({time.time() - begin:.0f} s)', ''] + ([f'Its tests, {ALL}: {said(tests)}', ''] if tests else [])
     was = expected(p['name'])
     worse, other = [], []
     for k, v in got.items():
@@ -216,7 +255,7 @@ def measure(p, part, only, keep):
         if v == 'fails' and old != 'fails': worse.append((k, old or 'new', v))
         elif old and FIRST[v] > FIRST[old] and v != 'slow': worse.append((k, old, v))
         elif old and old != v and 'slow' not in (old, v): other.append((k, old, v))
-    gone = [k for k in was or {} if k not in reach and not only]
+    gone = [k for k in was or {} if k not in reach and not only and not k.startswith(ALL)]
     for title, l in (('Worse', worse), ('Changed', other)):
         if l: out += [f'**{title}**', ''] + [f'- `{k}`: was {old}, now {new}' + (f'. {why[k]}' if why[k] else '') for k, old, new in l] + ['']
     if gone and part[0] == 1: out += [f'No longer reached or not live any more: {len(gone)}, for instance `{gone[0]}`', '']
@@ -238,12 +277,14 @@ def main():
         all_ = collections.defaultdict(dict)
         for f in glob.glob(os.path.join(a[a.index('--collect') + 1], '**', '*.json'), recursive=True):
             j = json.load(open(f)); all_[j['name']].update(j['got'])
-        kinds, total = ('right', 'again', 'refused', 'slow', 'fails'), collections.Counter()
-        print('| project | reached | ' + ' | '.join(kinds) + ' |\n|---|' + '---|' * 6)
-        for name in [n for n in known if n in all_]:
-            count = collections.Counter(all_[name].values()); total += count; save(name, all_[name])
-            print(f'| {name} | {sum(count.values())} | ' + ' | '.join(str(count[k]) for k in kinds) + ' |')
-        print(f'| **all** | {sum(total.values())} | ' + ' | '.join(str(total[k]) for k in kinds) + ' |')
+        for n, (what, kinds) in enumerate((('reached', KINDS), (f'tests, {ALL}', [k for k in KINDS if k != 'refused']))):
+            total = collections.Counter()
+            print(f'| project | {what} | ' + ' | '.join(kinds) + ' |\n|---|---|' + '---|' * len(kinds))
+            for name in [n for n in known if n in all_]:
+                count = collections.Counter(split(all_[name])[n].values()); total += count
+                print(f'| {name} | {sum(count.values())} | ' + ' | '.join(str(count[k]) for k in kinds) + ' |')
+            print(f'| **all** | {sum(total.values())} | ' + ' | '.join(str(total[k]) for k in kinds) + ' |\n')
+        for name in all_: save(name, all_[name])
         return
     part, only, keep, names = (1, 1), None, False, []
     while a:
