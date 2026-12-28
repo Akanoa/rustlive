@@ -603,6 +603,7 @@ fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> {
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) && matches!(dyn_name(&r.elem).as_str(), "Debug" | "Display") => return Some(format!("rt::prints({v}, {})", dyn_name(&r.elem) == "Debug")),
         Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem) => return Some(format!("(rt::dyn_ok({:?}, {v}) || ::rustlive::fits!({}; {v}, false))", dyn_name(&r.elem), forever(t))),
         Type::Reference(r) => return fits(&r.elem, v, true),
+        Type::BareFn(_) => return Some(format!("(rt::fn_ok({v}, {:?}) || ::rustlive::fits!({}; {v}, {by_ref}))", fn_norm(t), fixed(t))),
         Type::Never(_) | Type::ImplTrait(_) | Type::TraitObject(_) => return None,
         Type::Tuple(p) if p.elems.is_empty() => return Some(format!("matches!({v}, V::Unit)")),
         Type::Tuple(p) => { let mut s = format!("rt::tup_ok({v}, &["); for t in &p.elems { let _ = write!(s, "&|v| {}, ", fits(t, "v", by_ref)?); } return Some(s + "])"); }

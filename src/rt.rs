@@ -137,6 +137,8 @@ pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
 pub fn args(f: impl FnOnce() -> Vec<V>) -> Vec<V> { let _b = lend_to(None); f() }
 /// Turns a result into a value. If it borrows from the arguments, they stay alive with it.
 pub fn tied<X>(a: Option<Rc<Vec<V>>>, x: X, f: impl FnOnce(X) -> V) -> V { let _b = lend_to(a); f(x) }
+/// The name of a function of ours, where a pointer to one like that is needed.
+pub fn fn_ok(v: &V, ty: &str) -> bool { let V::FnP(i) = v else { return false }; let p = current(); p.fns.get(*i as usize).map_or(false, |f| reg().ptrs.iter().any(|p| p.0 == f.key && p.1 == ty)) }
 /// Somebody may keep a `&mut` to it for good.
 pub fn keeps(t: &Touch) { if let Some(V::Ext(x)) = &t.0 { x.keep(); } }
 /// And what an argument was put into for that.

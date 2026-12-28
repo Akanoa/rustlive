@@ -3,6 +3,7 @@
 pub mod generic;
 pub mod points;
 pub mod refs;
+pub mod last;
 pub mod results;
 mod asked;
 mod behind;

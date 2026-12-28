@@ -273,15 +273,25 @@ pub fn leave(v: V, home: Option<*const Ext>) -> V { if at_home(&v, home) { if le
 /// It is no part of who has it, and can be taken out of there: `self.next.take()`. So it brings what
 /// changed in it by itself.
 pub fn far(v: V) -> V {
-    let v = match &v { V::Ext(x) if !x.shared && x.root.strong_count() > 0 => Ext::make(x.vt, x.ptr.get(), x.mem.clone(), Weak::new(), false, x.owner.clone()), _ => v };
+    let v = match &v { V::Ext(x) if !x.shared && x.has_root() => Ext::make(x.vt, x.ptr.get(), x.mem.clone(), Weak::new(), false, x.owner.clone()), _ => v };
     if let V::Ext(x) = &v { x.far.set(true); if x.owner.is_some() && !x.shared && x.opens() && x.alone() { v.hold(); } } v
 }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
-impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } }
+impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && !self.has_root() && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() {
+        // Its parts go with it, and what they were changed to is in memory then.
+        let _e = Ending(ENDING.with(|e| e.replace(self.me.as_ptr())));
+        if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } }
+        drop((self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut())));
+    }
     // A `Splice` changes the list that it borrows when it goes.
     if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared && borrows(self.vt), std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { let _ = self.owners_first(); m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
+thread_local!(/** The one that is being dropped, and writes back what changed in it for the last time. */ static ENDING: Cell<*const Ext> = const { Cell::new(std::ptr::null()) });
+struct Ending(*const Ext);
+impl Drop for Ending { fn drop(&mut self) { ENDING.with(|e| e.set(self.0)); } }
 impl Ext {
+    /// It is a part of something that is still there, maybe for the last time.
+    fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
@@ -290,7 +300,7 @@ impl Ext {
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
         let (mem, root, up, owner) = CTX.with(|c| c.borrow().as_ref().map_or((None, Weak::new(), false, None), |c| (c.mem.clone(), c.root.clone(), c.shared, c.owner.clone())));
-        let alias = owner.is_some() && !shared && !up && vt.open.is_some() && root.strong_count() == 0;
+        let alias = owner.is_some() && !shared && !up && vt.open.is_some() && root.strong_count() == 0 && ENDING.with(|e| e.get().is_null() || e.get() != root.as_ptr());
         let v = Self::make(vt, p as *mut (), mem, root, shared || up, owner);
         if alias { v.hold(); }
         v
@@ -307,7 +317,7 @@ impl Ext {
     }
     fn is_view(&self, of: usize) -> bool { self.seen.borrow().as_ref().map_or(false, |v| same_one(v) == of) }
     pub fn within<X>(&self, f: impl FnOnce() -> X) -> X {
-        let root = if self.root.strong_count() > 0 { self.root.clone() } else { self.me.clone() };
+        let root = if self.has_root() { self.root.clone() } else { self.me.clone() };
         struct Back(Option<Ctx>);
         impl Drop for Back { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
         let _b = Back(CTX.with(|c| c.replace(Some(Ctx { mem: self.mem.clone(), root, shared: self.shared, owner: self.owner.clone() }))));
