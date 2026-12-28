@@ -977,10 +977,10 @@ impl Gen {
             // Our own types have a function for it, which can be interpreted.
             let sign = (at.is_none() || matches!(fname, "eq" | "ne")) && operator(c, fname, &self.types);
             let mine = self.is_app(&c.path) && !self.macro_made(&c.path);
-            if mine { note('f', &self.own_key(&c.path).unwrap_or_default()); } else if !sign && builtin(c, fname, method_like(&at), &self.types) { note('i', ""); }
+            if mine { note('f', &self.own_key(&c.path).unwrap_or_default()); self.notes.borrow_mut()[at_].local = lid.clone(); } else if !sign && builtin(c, fname, method_like(&at), &self.types) { note('i', ""); }
             let (id, method) = match at { Some(x) => x, None if sign => (fname.to_string(), true), None => continue };
             // A generic function of ours, with types that have names: compiled code for those.
-            if self.is_app(&c.path) && !self.vague(c, &n.generics) && Self::told(c) { if let Some(k) = self.own_generic(&c.path) { /* An `impl Iterator` of ours has a `next` of ours, which would run interpreted. */ let l = if c.ret.starts_with("impl std::iter::") { None } else { self.shim(c, &n, &format!("fn {k}"), method) }; self.notes.borrow_mut()[at_].local = Some(l.as_ref().map_or(String::new(), |l| l.id.clone())); if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } } else if self.is_app(&c.path) && self.own_generic(&c.path).is_some() && self.notes.borrow()[at_].local.is_none() { self.notes.borrow_mut()[at_].local = Some(String::new()); }
+            if self.is_app(&c.path) && !self.vague(c, &n.generics) && Self::told(c) { if let Some(k) = self.own_generic(&c.path) { /* An `impl Iterator` of ours has a `next` of ours, which would run interpreted. */ let l = if c.ret.starts_with("impl std::iter::") { None } else { self.shim(c, &n, &format!("fn {k}"), method) }; if !has { self.notes.borrow_mut()[at_].local = Some(l.as_ref().map_or(String::new(), |l| l.id.clone())); } if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } } else if self.is_app(&c.path) && self.own_generic(&c.path).is_some() && self.notes.borrow()[at_].local.is_none() { self.notes.borrow_mut()[at_].local = Some(String::new()); }
             // Any iterator of another crate that we go over ourselves: what comes out, rustc knows.
             if c.path.contains(" as std::iter::Iterator>::") && !self.vague(c, &n.generics) {
                 let mut first = false;
@@ -2119,8 +2119,10 @@ impl Gen {
             let kind = if matches!(kind, '?' | 'i') && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && self.nowhere(c) { 'g' } else { kind };
             // One of ours that is not found by its name: a guess might be the one of another type.
             let kind = if kind == '?' && self.is_app(&c.path) && self.own_key(&c.path).is_none() { 'g' } else { kind };
-            // Which of the versions that were compiled, for these very types. `!`: none of them.
-            let which = match (kind, &n.local) { ('F', _) => "\t!".to_string(), ('f', Some(l)) if l.starts_with("gen ") => found(l).map_or(String::new(), |x| format!("\t{}", version(&x.id))), _ => String::new() };
+            // Which of the versions that were compiled, for these very types. `!`: none of them. A generic
+            // function has some of its own, for the `T` at hand.
+            let in_generic = |l: &str| l.strip_prefix("local ").and_then(|l| l.split_once(' ')).map(|l| l.1).filter(|l| l.starts_with("gen ")).map(String::from);
+            let which = match (kind, &n.local) { ('f' | 'F', Some(l)) if !bad.contains(l) && in_generic(l).is_some() => format!("\t{}", version(&in_generic(l).unwrap())), ('F', _) => "\t!".to_string(), ('f', Some(l)) if l.starts_with("gen ") => found(l).map_or(String::new(), |x| format!("\t{}", version(&x.id))), _ => String::new() };
             put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t{kind}\t{}\t{}\t{}{which}", c.line, c.col, c.end.0, c.end.1, one(if matches!(n.kind, 'f' | 'F') && !n.id.is_empty() { &n.id } else { &c.path }), one(&c.params.join(" ; ")), one(&c.ret)));
         }
         for (from, to, file, line) in &self.coerced {
