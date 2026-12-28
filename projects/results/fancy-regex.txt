@@ -1,5 +1,5 @@
-# 376 right, 1 again, 65 refused, 27 slow
-# all at once: 806 right, 1 again, 2 slow
+# 372 right, 64 refused, 33 slow
+# all at once: 807 right, 2 slow
 right String::as_bytes
 right String::is_char_boundary
 right String::len
@@ -19,7 +19,6 @@ right Vec::make_match#2
 right Vec::prev_codepoint_ix
 slow all at once: finding@tests/finding.rs hard_variable_lookbehind_finds_match_with_many_candidates
 slow all at once: matching@tests/matching.rs backtrack_limit_hit_when_not_seeking
-again all at once: replace@tests/replace.rs replacer_cow
 right analyze::Analyzer::check_left_recursion
 right analyze::Analyzer::check_unbounded_recursion
 right analyze::Analyzer::compute_reachable_groups
@@ -33,7 +32,7 @@ right analyze::Info::is_literal_get_casei
 right analyze::Info::push_literal
 right analyze::Info::push_literal_chars
 right analyze::Info::start_group
-slow analyze::analyze
+right analyze::analyze
 right analyze::can_compile_as_anchored
 right analyze::collect_groups
 slow analyze::literal_const_size
@@ -137,14 +136,14 @@ right input::RegexInput::anchored
 right input::RegexInput::clone
 right input::RegexInput::continue_from_previous_match_end
 right input::RegexInput::continue_from_previous_match_end_override
-right input::RegexInput::effective_start
+slow input::RegexInput::effective_start
 right input::RegexInput::end_text
 right input::RegexInput::end_text_override
 right input::RegexInput::from_pos
 right input::RegexInput::get_range
-right input::RegexInput::haystack
+slow input::RegexInput::haystack
 right input::RegexInput::is_anchored
-right input::RegexInput::is_done
+slow input::RegexInput::is_done
 right input::RegexInput::new
 refused input::RegexInput::range
 right input::RegexInput::set_start
@@ -219,7 +218,7 @@ slow lib::Regex::new_options
 refused lib::Regex::replace
 refused lib::Regex::replace_all
 refused lib::Regex::replacen
-refused lib::Regex::seek_pattern
+right lib::Regex::seek_pattern
 right lib::Regex::split
 right lib::Regex::splitn
 refused lib::Regex::try_replacen
@@ -270,7 +269,7 @@ right lib::RegexOptionsBuilder::ignore_whitespace
 right lib::RegexOptionsBuilder::multi_line
 right lib::RegexOptionsBuilder::new
 right lib::RegexOptionsBuilder::oniguruma_mode
-right lib::RegexOptionsBuilder::optimize
+slow lib::RegexOptionsBuilder::optimize
 right lib::RegexOptionsBuilder::seek
 right lib::RegexOptionsBuilder::seek_filter
 right lib::RegexOptionsBuilder::unicode_mode
@@ -285,30 +284,30 @@ right lib::prev_codepoint_ix
 right lib::push_quoted
 right lib::push_usize
 refused lib::ra_input
-right lib::write_quantifier
+slow lib::write_quantifier
 right optimize::QuantifierKind::bounds
 right optimize::build_concat_repeat_triplet
 right optimize::build_repeated_concat
 right optimize::can_simplify
 right optimize::check_concat_repeat_triplet
-right optimize::check_repeated_concat
+slow optimize::check_repeated_concat
 right optimize::compose_repeat
 right optimize::downgrade_to_optional
-slow optimize::is_backref_or_subroutine_atom
+right optimize::is_backref_or_subroutine_atom
 right optimize::is_bounded_repeat
 right optimize::is_self_absorbing
-slow optimize::is_simple_seek_merge_atom
+right optimize::is_simple_seek_merge_atom
 right optimize::is_unbounded_repeat
 slow optimize::merge_adjacent_backref_subroutine_runs
 right optimize::merge_adjacent_seek_repeat_runs
 slow optimize::optimize
 slow optimize::optimize_ambiguous_concat_repeats
 slow optimize::optimize_keepout
-right optimize::optimize_merge_adjacent_atoms
+slow optimize::optimize_merge_adjacent_atoms
 slow optimize::optimize_nested_repeats
-right optimize::optimize_trailing_lookahead
+slow optimize::optimize_trailing_lookahead
 right optimize::quantifier_kind
-right optimize::repeat_parts_for_merge
+slow optimize::repeat_parts_for_merge
 slow optimize::rewrite_concat_repeat_windows
 slow optimize::try_merge_adjacent_repeat_pair
 right optimize::try_merge_adjacent_seek_repeat
@@ -357,8 +356,8 @@ right parse::is_hex_digit
 right parse::is_id_char
 right parse::make_ast_group
 refused parse::make_group
-slow parse::make_literal
-right parse::make_literal_case_insensitive
+right parse::make_literal
+slow parse::make_literal_case_insensitive
 right parse::parse_id
 right parse::parse_unicode_posix_bracket
 right parse::parse_unrestricted_name
@@ -385,7 +384,7 @@ right regexset::SetMatches::matched
 right replacer::Cow::no_expansion
 right replacer::Cow::no_expansion#2
 right replacer::Cow::replace_append
-again replacer::Cow::replace_append#2
+right replacer::Cow::replace_append#2
 right replacer::NoExpand::no_expansion
 right replacer::Replacer::no_expansion
 right replacer::no_expansion
@@ -419,7 +418,7 @@ right str::make_match
 right str::prev_codepoint_ix
 right to_hir::HirCtx::enable_preserve_zero_rep_captures
 right to_hir::HirCtx::from@lib::RegexOptions
-right to_hir::HirCtx::into_zero_rep_groups
+slow to_hir::HirCtx::into_zero_rep_groups
 right to_hir::HirCtx::new
 right to_hir::HirCtx::utf8
 refused to_hir::expr_to_hir
@@ -460,7 +459,7 @@ right vm::codepoint_len_at
 right vm::count_after_empty_iteration
 right vm::find_unanchored_first
 refused vm::first_insn_fails
-slow vm::matches_literal
+right vm::matches_literal
 refused vm::matches_literal_casei
 right vm::matches_literal_casei_unicode
 right vm::matches_literal_folded

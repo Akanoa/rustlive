@@ -1,4 +1,4 @@
-# 38 right, 19 refused, 12 slow
+# 52 right, 17 refused
 # all at once: 39 right
 right authentication::middleware::UserId::deref
 refused authentication::middleware::UserId::fmt@Display
@@ -7,16 +7,16 @@ right authentication::password::compute_password_hash
 refused authentication::password::get_stored_credentials
 refused authentication::password::validate_credentials
 right authentication::password::verify_password_hash
-slow configuration::DatabaseSettings::connect_options
-slow configuration::EmailClientSettings::client
-slow configuration::EmailClientSettings::sender
-slow configuration::EmailClientSettings::timeout
-slow configuration::Environment::as_str
-slow configuration::Environment::try_from
-slow configuration::get_configuration
+right configuration::DatabaseSettings::connect_options
+right configuration::EmailClientSettings::client
+right configuration::EmailClientSettings::sender
+right configuration::EmailClientSettings::timeout
+right configuration::Environment::as_str
+right configuration::Environment::try_from
+right configuration::get_configuration
 right domain::new_subscriber::NewSubscriber::try_from
 right domain::subscriber_email::SubscriberEmail::as_ref
-slow domain::subscriber_email::SubscriberEmail::parse
+right domain::subscriber_email::SubscriberEmail::parse
 right domain::subscriber_name::SubscriberName::as_ref
 right domain::subscriber_name::SubscriberName::parse
 right email_client::EmailClient::new
@@ -39,7 +39,7 @@ right routes::admin::newsletter::post::insert_newsletter_issue
 refused routes::admin::newsletter::post::publish_newsletter
 right routes::admin::newsletter::post::success_message
 right routes::admin::password::get::change_password_form
-refused routes::admin::password::post::change_password
+right routes::admin::password::post::change_password
 right routes::health_check::health_check
 right routes::login::get::login_form
 refused routes::login::post::LoginError::fmt@Debug
@@ -53,7 +53,7 @@ right routes::subscriptions::insert_subscriber
 right routes::subscriptions::send_confirmation_email
 right routes::subscriptions::store_token
 refused routes::subscriptions::subscribe
-refused routes::subscriptions_confirm::confirm
+right routes::subscriptions_confirm::confirm
 right routes::subscriptions_confirm::confirm_subscriber
 refused routes::subscriptions_confirm::get_subscriber_id_from_token
 right session_state::TypedSession::from_request
@@ -61,10 +61,10 @@ right session_state::TypedSession::get_user_id
 right session_state::TypedSession::insert_user_id
 right session_state::TypedSession::log_out
 right session_state::TypedSession::renew
-slow startup::Application::build
-slow startup::Application::port
-slow startup::Application::run_until_stopped
-slow startup::get_connection_pool
+right startup::Application::build
+right startup::Application::port
+right startup::Application::run_until_stopped
+right startup::get_connection_pool
 refused startup::run
 right telemetry::get_subscriber
 right telemetry::init_subscriber

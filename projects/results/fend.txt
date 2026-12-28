@@ -1,8 +1,9 @@
-# 216 right, 318 refused
-# all at once: 1171 right
+# 222 right, 311 refused, 1 slow
+# all at once: 1170 right, 1 slow
 refused String::deserialize
 right Vec::serialize
 refused Vec::serialize#2
+slow all at once: fend_core@src/lib.rs units::builtin::tests::test_all_units
 refused ast::Bop::deserialize
 right ast::Bop::fmt@Display
 refused ast::Bop::serialize
@@ -72,18 +73,18 @@ refused eval::evaluate_to_spans
 refused eval::evaluate_to_value
 right eval::parse_attrs
 right ident::Ident::as_str
-refused ident::Ident::deserialize
+right ident::Ident::deserialize
 right ident::Ident::fmt@Display
 right ident::Ident::from@String
 right ident::Ident::is_prefix_unit
 right ident::Ident::new_str
 right ident::Ident::new_string
-refused ident::Ident::serialize
+right ident::Ident::serialize
 right inline_substitutions::InlineFendResultComponent::get_contents
 refused inline_substitutions::substitute_inline_fend_expressions
 right interrupt::Never::should_interrupt
 refused interrupt::test_int
-refused json::escape_string
+right json::escape_string
 refused lexer::Lexer::next
 refused lexer::Lexer::next_token
 right lexer::is_valid_in_ident
@@ -137,7 +138,7 @@ refused num::bigrat::BigRat::atan2
 refused num::bigrat::BigRat::atanh
 refused num::bigrat::BigRat::bitwise
 refused num::bigrat::BigRat::ceil
-right num::bigrat::BigRat::cmp
+slow num::bigrat::BigRat::cmp
 refused num::bigrat::BigRat::combination
 refused num::bigrat::BigRat::cos
 refused num::bigrat::BigRat::cosh
@@ -442,10 +443,10 @@ right num::unit::Value::unitless
 right num::unit::Value::with_base
 right num::unit::Value::with_format
 right num::unit::Value::zero_with_base
-refused num::unit::base_unit::BaseUnit::deserialize
+right num::unit::base_unit::BaseUnit::deserialize
 right num::unit::base_unit::BaseUnit::fmt@Debug
 right num::unit::base_unit::BaseUnit::name
-refused num::unit::base_unit::BaseUnit::serialize
+right num::unit::base_unit::BaseUnit::serialize
 refused num::unit::named_unit::NamedUnit::deserialize
 right num::unit::named_unit::NamedUnit::fmt@Debug
 right num::unit::named_unit::NamedUnit::has_no_base_units
@@ -529,8 +530,8 @@ refused value::Value::format_to_plain_string
 refused value::Value::get_object_member
 refused value::Value::serialize
 right value::Value::type_name
-refused value::built_in_function::BuiltInFunction::deserialize
+right value::built_in_function::BuiltInFunction::deserialize
 right value::built_in_function::BuiltInFunction::fmt@Display
 refused value::built_in_function::BuiltInFunction::invert
-refused value::built_in_function::BuiltInFunction::serialize
+right value::built_in_function::BuiltInFunction::serialize
 refused value::built_in_function::BuiltInFunction::try_from_str

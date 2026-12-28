@@ -1,4 +1,4 @@
-# 351 right, 14 refused, 5 slow
+# 356 right, 9 refused, 5 slow
 # all at once: 1606 right, 2 slow
 right acronym::abbreviate
 right acronym::split_camel
@@ -242,8 +242,8 @@ right poker::Suit::try_from
 right poker::winning_hands
 right pov::Tree::new
 refused pov::Tree::pov_from
-refused pov::Tree::pov_from_rec
-refused pov::Tree::with_child
+right pov::Tree::pov_from_rec
+right pov::Tree::with_child
 right prime_factors::factors
 right protein_translation::translate
 right proverb::build_proverb
@@ -269,8 +269,8 @@ right react::Reactor::create_input
 right react::Reactor::fire_callbacks
 right react::Reactor::new
 right react::Reactor::remove_callback
-refused react::Reactor::set_value
-refused react::Reactor::update_dependent
+right react::Reactor::set_value
+right react::Reactor::update_dependent
 right react::Reactor::value
 right rectangles::RealArea::height
 right rectangles::RealArea::symbol_at
@@ -327,7 +327,7 @@ right simple_linked_list::Node::new
 right simple_linked_list::SimpleLinkedList::is_empty
 right simple_linked_list::SimpleLinkedList::len
 right simple_linked_list::SimpleLinkedList::new
-refused simple_linked_list::SimpleLinkedList::peek
+right simple_linked_list::SimpleLinkedList::peek
 right simple_linked_list::SimpleLinkedList::pop
 right simple_linked_list::SimpleLinkedList::push
 right space_age::Duration::from@f64

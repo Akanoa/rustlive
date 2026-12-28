@@ -1,156 +1,9 @@
-# 261 right, 13 again, 85 refused, 14 slow
-# all at once: 337 right, 147 again, 2 slow
-again all at once: 115_minimal_flattening@tests/115_minimal_flattening.rs test_flatten_only_rest
-again all at once: 115_minimal_flattening@tests/115_minimal_flattening.rs test_flatten_rest
-again all at once: 115_minimal_flattening@tests/115_minimal_flattening.rs test_flatten_struct_into_struct
-again all at once: 147_empty_sets_serialisation@tests/147_empty_sets_serialisation.rs empty_sets_arrays
-again all at once: 240_array_pretty@tests/240_array_pretty.rs small_array
-again all at once: 250_variant_newtypes@tests/250_variant_newtypes.rs test_serialise_non_newtypes
-again all at once: 250_variant_newtypes@tests/250_variant_newtypes.rs test_serialise_tuple_newtypes
-again all at once: 254_typetag@tests/254_typetag.rs typetag_usage
-again all at once: 254_typetag@tests/254_typetag.rs typetag_with_enum
-again all at once: 289_enumerate_arrays@tests/289_enumerate_arrays.rs enumerate_arrays
-again all at once: 289_enumerate_arrays@tests/289_enumerate_arrays.rs enumerate_compact_arrays
-again all at once: 367_implicit_some@tests/367_implicit_some.rs fuzzer_found_issues
-again all at once: 401_raw_identifier@tests/401_raw_identifier.rs test_invalid_identifiers
-again all at once: 401_raw_identifier@tests/401_raw_identifier.rs test_raw_identifier_roundtrip
-again all at once: 407_raw_value@tests/407_raw_value.rs test_raw_value_pretty_roundtrip_is_stable
-again all at once: 407_raw_value@tests/407_raw_value.rs test_whitespace_rountrip_issues_and_trim
-again all at once: 425_escape_strings@tests/425_escape_strings.rs test_escaped_string
-again all at once: 425_escape_strings@tests/425_escape_strings.rs test_escaped_string_matches_escape_debug
-again all at once: 425_escape_strings@tests/425_escape_strings.rs test_unescaped_string
-again all at once: 438_rusty_byte_strings@tests/438_rusty_byte_strings.rs fuzzer_failures
-again all at once: 438_rusty_byte_strings@tests/438_rusty_byte_strings.rs rusty_byte_string
-again all at once: 438_rusty_byte_strings@tests/438_rusty_byte_strings.rs serialize_backslash_byte_string
-again all at once: 447_compact_maps_structs@tests/447_compact_maps_structs.rs compact_maps
-again all at once: 447_compact_maps_structs@tests/447_compact_maps_structs.rs compact_structs
-again all at once: 465_ser_backslash_string@tests/465_ser_backslash_string.rs serialize_backslash_string
-again all at once: 481_number_underscores_suffixes@tests/481_number_underscores_suffixes.rs value_number_suffix_roundtrip
-again all at once: 492_enum_in_untagged_enum@tests/492_enum_in_untagged_enum.rs byte_literal_in_newtype_lookahead
-again all at once: 502_known_bugs@tests/502_known_bugs.rs adjacently_tagged_newtype_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs adjacently_tagged_struct_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs adjacently_tagged_tuple_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs adjacently_tagged_unit_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs duplicate_key_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs duplicate_key_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs externally_tagged_newtype_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs externally_tagged_struct_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs externally_tagged_tuple_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flatten_struct_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flatten_struct_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flattened_externally_tagged_newtype_variant_beside_flattened_intenally_tagged_enum
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flattened_externally_tagged_struct_variant_beside_flattened_intenally_tagged_enum
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flattened_field_inside_flattened_struct_alongside_map
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flattened_map_inside_option_beside_flattened_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs flattened_untagged_struct_beside_flattened_untagged_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs i128_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs i128_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs i128_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs implicit_some_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs implicit_some_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs implicit_some_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs implicit_some_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs implicit_some_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs internally_tagged_newtype_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs internally_tagged_struct_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs internally_tagged_unit_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs more_than_one_flatten_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs more_than_one_flatten_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs newtype_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs newtype_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs newtype_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs newtype_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs newtype_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs non_string_key_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs non_string_key_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_inside_unwrapped_newtype_variant_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_inside_unwrapped_newtype_variant_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_inside_unwrapped_newtype_variant_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_inside_unwrapped_newtype_variant_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_inside_unwrapped_newtype_variant_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_variant_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_variant_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_variant_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_variant_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs one_tuple_variant_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs raw_value_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs raw_value_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs raw_value_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs raw_value_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs raw_value_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs struct_names_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs struct_names_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs struct_names_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs struct_names_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs struct_names_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs tagged_struct_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs tagged_struct_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs u128_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs u128_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_inside_internally_tagged_newtype_variant_inside_multi_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_inside_untagged_newtype_variant_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_inside_untagged_newtype_variant_inside_internally_tagged_newtype_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_like_zero_length_inside_adjacently_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_like_zero_length_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_like_zero_length_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_like_zero_length_inside_internally_tagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_like_zero_length_inside_untagged
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unit_struct_inside_untagged_newtype_variant_inside_internally_tagged_newtype_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs untagged_flatten_struct_variant_beside_map_inside_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs untagged_flatten_struct_variant_beside_map_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs untagged_unit_variant_inside_flatten_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs untagged_unit_variant_inside_internally_tagged_newtype_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs untagged_unit_variant_inside_internally_tagged_newtype_variant_inside_multi_flatten_struct
-again all at once: 502_known_bugs@tests/502_known_bugs.rs unwrapped_one_element_untagged_tuple_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs zero_length_untagged_struct_variant
-again all at once: 502_known_bugs@tests/502_known_bugs.rs zero_length_untagged_tuple_variant
-again all at once: 522_explicit_struct_names@tests/522_explicit_struct_names.rs explicit_struct_names
-again all at once: 526_flatten@tests/526_flatten.rs roundtrip
-again all at once: 544_path_meta@tests/544_path_meta.rs doc_comments_end_with_line_break
-again all at once: 544_path_meta@tests/544_path_meta.rs doc_comments_use_new_line
-again all at once: 544_path_meta@tests/544_path_meta.rs serialize_field
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_non_numeric_range_falls_back_to_struct_form
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_range_inf_nan_start_bound_roundtrips
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_ranges
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_string_range
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_unclosed_ranges
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_untyped_range_inf_nan_end_bound
+# 276 right, 83 refused, 14 slow
+# all at once: 484 right, 2 slow
 slow all at once: 607_quadratic_float_parsing@tests/607_quadratic_float_parsing.rs parsing_many_floats_scales_linearly
 slow all at once: 609_quadratic_escaped_string_parsing@tests/609_quadratic_escaped_string_parsing.rs parsing_many_escapes_scales_linearly
-again all at once: 613_f32_value_roundtrip@tests/613_f32_value_roundtrip.rs f32_number_compact_range_roundtrip
-again all at once: 613_f32_value_roundtrip@tests/613_f32_value_roundtrip.rs f32_number_roundtrip_with_number_suffixes
-again all at once: 613_f32_value_roundtrip@tests/613_f32_value_roundtrip.rs f32_value_roundtrip_with_number_suffixes
-again all at once: 613_f32_value_roundtrip@tests/613_f32_value_roundtrip.rs f64_value_roundtrip_with_number_suffixes
-again all at once: 637_float_exponent@tests/637_float_exponent.rs exponent_floats_with_number_suffixes
-again all at once: 637_float_exponent@tests/637_float_exponent.rs nan_sign_roundtrips
-again all at once: depth_limit@tests/depth_limit.rs depth_limit
-again all at once: extensions@tests/extensions.rs unwrap_newtypes
-again all at once: floats@tests/floats.rs decimal_floats
-again all at once: options@tests/options.rs single_default_extension
-again all at once: options@tests/options.rs without_any_options
-again all at once: preserve_sequence@tests/preserve_sequence.rs test_sequence_ex1
-again all at once: preserve_sequence@tests/preserve_sequence.rs test_sequence_ex2
-again all at once: quadratic_struct_type_lookahead@tests/quadratic_struct_type_lookahead.rs malformed_string_lookahead_reports_escape_error
-again all at once: ron@src/lib.rs ser::tests::rename
-again all at once: ron@src/lib.rs ser::tests::test_any_number_precision
-again all at once: ron@src/lib.rs ser::tests::test_array
-again all at once: ron@src/lib.rs ser::tests::test_byte_stream
-again all at once: ron@src/lib.rs ser::tests::test_char
-again all at once: ron@src/lib.rs ser::tests::test_empty_struct
-again all at once: ron@src/lib.rs ser::tests::test_enum
-again all at once: ron@src/lib.rs ser::tests::test_escape
-again all at once: ron@src/lib.rs ser::tests::test_map
-again all at once: ron@src/lib.rs ser::tests::test_option
-again all at once: ron@src/lib.rs ser::tests::test_slice
-again all at once: ron@src/lib.rs ser::tests::test_string
-again all at once: ron@src/lib.rs ser::tests::test_struct
-again all at once: ron@src/lib.rs ser::tests::test_vec
-again all at once: roundtrip@tests/roundtrip.rs roundtrip_pretty
-again all at once: roundtrip@tests/roundtrip.rs roundtrip_sep_tuple_members
-again all at once: to_string_pretty@tests/to_string_pretty.rs test_struct_names
-again all at once: value@tests/value.rs untrusted_size_hint
 slow de::CommaSeparated::has_element
-slow de::CommaSeparated::new
+right de::CommaSeparated::new
 refused de::Deserializer::deserialize_any
 right de::Deserializer::deserialize_bool
 refused de::Deserializer::deserialize_bytes
@@ -166,7 +19,7 @@ refused de::Deserializer::deserialize_ignored_any
 refused de::Deserializer::deserialize_newtype_struct
 refused de::Deserializer::deserialize_option
 refused de::Deserializer::deserialize_seq
-right de::Deserializer::deserialize_str
+slow de::Deserializer::deserialize_str
 refused de::Deserializer::deserialize_string
 refused de::Deserializer::deserialize_tuple
 refused de::Deserializer::deserialize_tuple_struct
@@ -244,10 +97,10 @@ right de::value::ValueVisitor::visit_i16
 right de::value::ValueVisitor::visit_i32
 right de::value::ValueVisitor::visit_i64
 right de::value::ValueVisitor::visit_i8
-again de::value::ValueVisitor::visit_map
+right de::value::ValueVisitor::visit_map
 right de::value::ValueVisitor::visit_newtype_struct
 right de::value::ValueVisitor::visit_none
-again de::value::ValueVisitor::visit_seq
+right de::value::ValueVisitor::visit_seq
 right de::value::ValueVisitor::visit_some
 right de::value::ValueVisitor::visit_str
 right de::value::ValueVisitor::visit_string
@@ -282,7 +135,7 @@ refused options::Options::from_str
 right options::Options::with_default_extension
 right options::Options::with_default_numeric_type
 right options::Options::with_recursion_limit
-again options::Options::without_default_extension
+right options::Options::without_default_extension
 right options::Options::without_recursion_limit
 right parse::ParsedByteStr.try_from_base64::try_decode_base64
 right parse::ParsedByteStr::try_from_base64
@@ -293,7 +146,7 @@ right parse::ParsedInteger::try_from_parsed_integer
 right parse::ParsedStr::try_from_bytes
 right parse::Parser.byte_string::expected_byte_string_found_base64
 right parse::Parser.check_struct_type::check_struct_type_inner
-slow parse::Parser::advance_bytes
+right parse::Parser::advance_bytes
 refused parse::Parser::any_number
 right parse::Parser::attribute
 right parse::Parser::bool
@@ -302,17 +155,17 @@ right parse::Parser::byte_string
 right parse::Parser::byte_string_no_base64
 right parse::Parser::char
 right parse::Parser::check_any_number_start
-slow parse::Parser::check_char
+right parse::Parser::check_char
 slow parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
 slow parse::Parser::check_str
 slow parse::Parser::check_string_literal_start
 right parse::Parser::check_struct_type
-slow parse::Parser::comma
+right parse::Parser::comma
 right parse::Parser::consume_all
 slow parse::Parser::consume_char
 slow parse::Parser::consume_ident
-right parse::Parser::consume_str
+slow parse::Parser::consume_str
 refused parse::Parser::consume_string_continuation
 right parse::Parser::consume_struct_name
 right parse::Parser::consume_unit
@@ -331,15 +184,15 @@ right parse::Parser::is_at_start
 right parse::Parser::is_number_start
 right parse::Parser::new
 refused parse::Parser::next_bytes_is_float
-right parse::Parser::next_char
+slow parse::Parser::next_char
 refused parse::Parser::parse_escape
-slow parse::Parser::peek_char
+right parse::Parser::peek_char
 slow parse::Parser::peek_char_or_eof
 right parse::Parser::pre_ws_src
 refused parse::Parser::raw_byte_buf
 right parse::Parser::raw_byte_string
 right parse::Parser::raw_string
-right parse::Parser::set_cursor
+slow parse::Parser::set_cursor
 refused parse::Parser::skip_comment
 refused parse::Parser::skip_identifier
 right parse::Parser::skip_next_char
@@ -350,7 +203,7 @@ right parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
 right parse::find_double_dot
-right parse::is_ident_first_char
+slow parse::is_ident_first_char
 right parse::is_ident_raw_char
 right ser::Compound::end
 right ser::Compound::end#2
@@ -401,10 +254,10 @@ right ser::Serializer::serialize_escaped_byte_str
 refused ser::Serializer::serialize_escaped_str
 right ser::Serializer::serialize_f32
 right ser::Serializer::serialize_f64
-again ser::Serializer::serialize_i16
-again ser::Serializer::serialize_i32
-again ser::Serializer::serialize_i64
-again ser::Serializer::serialize_i8
+right ser::Serializer::serialize_i16
+right ser::Serializer::serialize_i32
+right ser::Serializer::serialize_i64
+right ser::Serializer::serialize_i8
 right ser::Serializer::serialize_map
 right ser::Serializer::serialize_none
 right ser::Serializer::serialize_seq
@@ -415,10 +268,10 @@ refused ser::Serializer::serialize_struct_variant
 right ser::Serializer::serialize_tuple
 refused ser::Serializer::serialize_tuple_struct
 refused ser::Serializer::serialize_tuple_variant
-again ser::Serializer::serialize_u16
-again ser::Serializer::serialize_u32
-again ser::Serializer::serialize_u64
-again ser::Serializer::serialize_u8
+right ser::Serializer::serialize_u16
+right ser::Serializer::serialize_u32
+right ser::Serializer::serialize_u64
+right ser::Serializer::serialize_u8
 right ser::Serializer::serialize_uint
 right ser::Serializer::serialize_unescaped_or_raw_byte_str
 right ser::Serializer::serialize_unescaped_or_raw_str
@@ -428,10 +281,10 @@ refused ser::Serializer::serialize_unit_variant
 right ser::Serializer::start_indent
 right ser::Serializer::struct_names
 right ser::Serializer::validate_identifier
-again ser::Serializer::with_options
+right ser::Serializer::with_options
 refused ser::Serializer::write_identifier
 right ser::f32_value::Serializer::new
-again ser::f32_value::Serializer::serialize_f32
+right ser::f32_value::Serializer::serialize_f32
 right ser::f32_value::Serializer::serialize_f64
 right ser::indent
 right ser::path_meta::Field::doc
@@ -489,7 +342,7 @@ right value::Value::from@char
 right value::Value::from@str
 right value::Value::from@value::map::Map
 refused value::Value::from_str
-refused value::Value::serialize
+right value::Value::serialize
 right value::map::Map::cmp
 right value::map::Map::eq
 right value::map::Map::get
@@ -511,7 +364,7 @@ refused value::number::Number::serialize
 right value::number::Number::visit
 right value::number::NumberDeserializer::decrease_recursion_limit
 refused value::number::NumberDeserializer::deserialize_any
-refused value::number::NumberDeserializer::deserialize_newtype_struct
+right value::number::NumberDeserializer::deserialize_newtype_struct
 right value::number::NumberDeserializer::deserialize_option
 right value::number::NumberSerializer::serialize_f32
 right value::number::NumberSerializer::serialize_f64

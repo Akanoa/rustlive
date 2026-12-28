@@ -100,7 +100,7 @@ The first look is the one that counts. These five were new, and nothing had been
 | Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
 | Too slow for the time limit | 2 |
 
-What failed there is fixed. These are 21 projects now, at commit b2f09f0:
+What failed there is fixed. These are 21 projects now, at commit e55eabf:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -108,33 +108,33 @@ What failed there is fixed. These are 21 projects now, at commit b2f09f0:
 | rust-ini | 88 | 66 | 22 | 0 |
 | mailparse | 80 | 80 | 0 | 0 |
 | yaml-rust2 | 62 | 53 | 9 | 0 |
-| cron | 97 | 84 | 13 | 0 |
+| cron | 97 | 85 | 12 | 0 |
 | humantime | 26 | 26 | 0 | 0 |
 | evalexpr | 203 | 151 | 52 | 0 |
 | semver | 60 | 43 | 16 | 1 |
 | pastel | 164 | 140 | 24 | 0 |
-| rust-csv | 253 | 186 | 67 | 0 |
-| roxmltree | 174 | 144 | 19 | 11 |
-| handlebars | 220 | 184 | 36 | 0 |
-| tera | 433 | 293 | 140 | 0 |
-| fancy-regex | 469 | 376 | 66 | 27 |
-| ron | 373 | 261 | 98 | 14 |
-| fend | 534 | 216 | 318 | 0 |
-| similar | 407 | 198 | 148 | 61 |
-| minijinja | 765 | 502 | 261 | 2 |
-| algorithms | 1,158 | 924 | 217 | 17 |
-| exercism | 370 | 351 | 14 | 5 |
-| zero2prod | 69 | 38 | 19 | 12 |
-| **all** | **6,038** | **4,347** | **1,541** | **150** |
+| rust-csv | 253 | 187 | 66 | 0 |
+| roxmltree | 174 | 145 | 19 | 10 |
+| handlebars | 220 | 187 | 33 | 0 |
+| tera | 433 | 303 | 130 | 0 |
+| fancy-regex | 469 | 372 | 64 | 33 |
+| ron | 373 | 276 | 83 | 14 |
+| fend | 534 | 222 | 311 | 1 |
+| similar | 407 | 197 | 148 | 62 |
+| minijinja | 765 | 503 | 261 | 1 |
+| algorithms | 1,158 | 955 | 188 | 15 |
+| exercism | 370 | 356 | 9 | 5 |
+| zero2prod | 69 | 52 | 17 | 0 |
+| **all** | **6,038** | **4,430** | **1,466** | **142** |
 
-Nothing stops halfway and no result is wrong. "Compiled instead" is what is refused before it
-runs, and the few that start over. The slow ones need more than 30 seconds, or their tests measure
+Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
+refused before it runs. The slow ones need more than 30 seconds, or their tests measure
 time themselves. At most 120 tests run for each function. What each function did is in
 `projects/results`, and every pull request is compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,413 tests, 8,025 are right,
-366 are right after something started over, 22 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,413 tests, 8,390 are right,
+23 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
@@ -143,7 +143,7 @@ has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects w
 
 The same for `std`: `demo/matrix` writes small functions, one for each method in daily use, with
 values of many types, in every way that a value can get into a function, and calls of functions with
-type parameters. Of 17,293, 16,507 are right, 754 are refused and would be compiled, 32
+type parameters. Of 17,293, 16,837 are right, 446 are refused and would be compiled, 10
 start over, and none is wrong. `./std.sh` runs them, and so does every pull request.
 
 ### actix-web + sqlx + Postgres

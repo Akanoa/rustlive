@@ -1,4 +1,4 @@
-# 186 right, 67 refused
+# 187 right, 66 refused
 # all at once: 142 right
 right csv::Trim::should_trim_fields
 right csv::Trim::should_trim_headers
@@ -197,7 +197,7 @@ refused csv::writer::Writer::new
 refused csv::writer::Writer::write_byte_record
 refused csv::writer::Writer::write_delimiter
 refused csv::writer::Writer::write_terminator
-refused csv::writer::Writer::write_terminator_into_buffer
+right csv::writer::Writer::write_terminator_into_buffer
 right csv::writer::WriterBuilder::buffer_capacity
 right csv::writer::WriterBuilder::comment
 right csv::writer::WriterBuilder::default

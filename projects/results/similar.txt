@@ -1,5 +1,5 @@
-# 198 right, 148 refused, 61 slow
-# all at once: 155 right, 3 again, 4 slow
+# 197 right, 148 refused, 62 slow
+# all at once: 158 right, 4 slow
 right String::as_diffable_str
 right String::into_diff_input
 refused Vec::get
@@ -13,7 +13,7 @@ refused algorithms::anchored::diff_with_anchors
 right algorithms::anchored::longest_increasing_run
 right algorithms::capture::Capture::delete
 slow algorithms::capture::Capture::equal
-right algorithms::capture::Capture::insert
+slow algorithms::capture::Capture::insert
 right algorithms::capture::Capture::into_grouped_ops
 slow algorithms::capture::Capture::into_ops
 right algorithms::capture::Capture::ops
@@ -192,10 +192,7 @@ refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_wr
 slow all at once: similar@src/lib.rs algorithms::compact::test_gap_buffer_matches_vector_compaction
 slow all at once: similar@src/lib.rs algorithms::histogram::test_left_nested_anchors_do_not_grow_the_stack
 slow all at once: similar@src/lib.rs algorithms::histogram::test_scattered_changes_do_not_grow_the_stack
-again all at once: similar@src/lib.rs algorithms::patience::test_patience
-again all at once: similar@src/lib.rs common::test_capture_diff_slices_by_key_all_algorithms
 slow all at once: similar@src/lib.rs edit_script::tests::test_random_invariants
-again all at once: similar@src/lib.rs text::test_anchor_lines
 refused common::capture_diff
 refused common::capture_diff_deadline
 refused common::capture_diff_slices

@@ -1,106 +1,5 @@
-# 184 right, 1 again, 35 refused
-# all at once: 100 right, 101 again
-again all at once: block_context@tests/block_context.rs nested_path_lookup
-again all at once: block_context@tests/block_context.rs test_nested_each
-again all at once: block_context@tests/block_context.rs test_partial_with_blocks
-again all at once: block_context@tests/block_context.rs test_referencing_block_param_from_upper_scope
-again all at once: block_context@tests/block_context.rs test_root_with_blocks
-again all at once: block_context@tests/block_context.rs test_singular_and_pair_block_params
-again all at once: escape@tests/escape.rs test_escape_216
-again all at once: escape@tests/escape.rs test_string_no_escape_422
-again all at once: escape@tests/escape.rs test_string_whitespace_467
-again all at once: escape@tests/escape.rs test_triple_bracket_expression_471
-again all at once: handlebars@src/lib.rs decorators::test::test_update_data_with_decorator
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::newline_stripping_for_each
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_base_path_after_each
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_block_context_leak
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_block_param
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_derived_array_as_block_params
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_derived_array_without_block_param
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_derived_object_as_block_params
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_derived_object_without_block_params
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_each
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_each_object_block_param
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_each_object_block_param2
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_each_with_parent
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_else_context
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_empty_key
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_key_iteration_with_unicode
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_nested_array
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_nested_each
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_nested_each_with_parent
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_nested_each_with_path_up_this
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_nested_each_with_path_ups
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_recursion
-again all at once: handlebars@src/lib.rs helpers::helper_each::test::test_render_array_without_trailig_commas
-again all at once: handlebars@src/lib.rs helpers::helper_extras::test_conditions::test_len
-again all at once: handlebars@src/lib.rs helpers::helper_if::test::test_if_context
-again all at once: handlebars@src/lib.rs helpers::helper_lookup::test::test_lookup
-again all at once: handlebars@src/lib.rs helpers::helper_lookup::test::test_strict_lookup
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_derived_value
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_else_context
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_nested_derived_value
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_path_up
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_with
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_with_block_param
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_with_in_each
-again all at once: handlebars@src/lib.rs helpers::helper_with::test::test_with_in_each_inherits_key_and_index
-again all at once: handlebars@src/lib.rs partial::test::test
-again all at once: handlebars@src/lib.rs partial::test::test_each_this_order_issue_760
-again all at once: handlebars@src/lib.rs partial::test::test_hash_context_outscope
-again all at once: handlebars@src/lib.rs partial::test::test_include_partial_block
-again all at once: handlebars@src/lib.rs partial::test::test_indent_nested_partial_after_text
-again all at once: handlebars@src/lib.rs partial::test::test_indent_nested_partial_at_line_start
-again all at once: handlebars@src/lib.rs partial::test::test_issue_534
-again all at once: handlebars@src/lib.rs partial::test::test_issue_643_this_context
-again all at once: handlebars@src/lib.rs partial::test::test_multiline_partial_indent
-again all at once: handlebars@src/lib.rs partial::test::test_nested_partial_scope
-again all at once: handlebars@src/lib.rs partial::test::test_partial_context_hash
-again all at once: handlebars@src/lib.rs partial::test::test_partial_context_issue_495
-again all at once: handlebars@src/lib.rs partial::test::test_partial_context_with_both_hash_and_param
-again all at once: handlebars@src/lib.rs partial::test::test_partial_hash_param_merged_with_array_context_issue_760
-again all at once: handlebars@src/lib.rs partial::test::test_partial_indent
-again all at once: handlebars@src/lib.rs partial::test::test_partial_prevent_indent
-again all at once: handlebars@src/lib.rs partial::test::test_partial_subexpression_context_hash
-again all at once: handlebars@src/lib.rs partial::test::test_partial_without_params_in_block_with_base_value
-again all at once: handlebars@src/lib.rs partial::test::test_partial_without_params_uses_caller_context
-again all at once: handlebars@src/lib.rs partial::test::test_referencing_data_in_partial
-again all at once: handlebars@src/lib.rs partial::test::test_up_to_partial_level
-again all at once: handlebars@src/lib.rs registry::test::test_dev_mode_template_reload
-again all at once: handlebars@src/lib.rs registry::test::test_escape
-again all at once: handlebars@src/lib.rs registry::test::test_escape_fn
-again all at once: handlebars@src/lib.rs registry::test::test_keys_starts_with_null
-again all at once: handlebars@src/lib.rs registry::test::test_render_context
-again all at once: handlebars@src/lib.rs registry::test::test_strict_mode
-again all at once: handlebars@src/lib.rs render::test::test_comment
-again all at once: handlebars@src/lib.rs render::test::test_expression
-again all at once: handlebars@src/lib.rs render::test::test_identifiers_starting_with_numbers
-again all at once: handlebars@src/lib.rs render::test::test_key_with_slash
-again all at once: handlebars@src/lib.rs render::test::test_template
-again all at once: handlebars@src/lib.rs render::test::test_zero_args_heler
-again all at once: helper_macro@tests/helper_macro.rs test_macro_helper
-again all at once: helper_with_space@tests/helper_with_space.rs test_empty_lines_472
-again all at once: issue_756@tests/issue_756.rs test_each_inside_partial_resets_key
-again all at once: issue_756@tests/issue_756.rs test_first_last_index_in_partial_in_each
-again all at once: issue_756@tests/issue_756.rs test_index_in_partial_in_each
-again all at once: issue_756@tests/issue_756.rs test_key_in_nested_partial
-again all at once: issue_756@tests/issue_756.rs test_key_in_partial_in_each
-again all at once: issue_756@tests/issue_756.rs test_key_in_partial_not_inside_each_is_empty
-again all at once: issue_756@tests/issue_756.rs test_key_in_partial_still_inherited_with_hash
-again all at once: root_var@tests/root_var.rs test_root_var
-again all at once: subexpression@tests/subexpression.rs test_lookup_with_subexpression
-again all at once: template_names@tests/template_names.rs test_walk_dir_template_name
-again all at once: template_names@tests/template_names.rs test_walk_dir_template_name_with_args
-again all at once: whitespace@tests/whitespace.rs tag_before_eof_becomes_standalone_in_full_template
-again all at once: whitespace@tests/whitespace.rs tag_before_eof_does_not_become_standalone_in_partial
-again all at once: whitespace@tests/whitespace.rs tag_before_eof_with_trailing_whitespace_becomes_standalone
-again all at once: whitespace@tests/whitespace.rs test_comment_whitespace_control
-again all at once: whitespace@tests/whitespace.rs test_indent_on_consecutive_dynamic_contents
-again all at once: whitespace@tests/whitespace.rs test_missing_newline_before_block_helper
-again all at once: whitespace@tests/whitespace.rs test_missing_newline_before_nested_partial
-again all at once: whitespace@tests/whitespace.rs test_partial_pasting_dynamic_content_with_newlines
-again all at once: whitespace@tests/whitespace.rs test_partial_pasting_empty_dynamic_content
-again all at once: whitespace@tests/whitespace.rs test_whitespaces_elision
+# 187 right, 33 refused
+# all at once: 201 right
 right block::BlockContext::base_path
 right block::BlockContext::base_path_mut
 right block::BlockContext::base_value
@@ -198,7 +97,7 @@ refused registry::Registry::get_decorator
 right registry::Registry::get_escape_fn
 right registry::Registry::get_or_load_helper
 right registry::Registry::get_or_load_template
-again registry::Registry::get_or_load_template_optional
+refused registry::Registry::get_or_load_template_optional
 right registry::Registry::get_template
 right registry::Registry::has_helper
 refused registry::Registry::new
@@ -294,12 +193,12 @@ right support::str::starts_with_empty_line
 right support::str::strip_first_newline
 right support::str::whitespace_matcher
 right template::DecoratorTemplate::new
-refused template::HelperTemplate::insert_inverse_node
+right template::HelperTemplate::insert_inverse_node
 right template::HelperTemplate::is_name_only
 right template::HelperTemplate::new
 right template::HelperTemplate::new_chain
-refused template::HelperTemplate::revert_chain_and_set
-refused template::HelperTemplate::set_chain_template
+right template::HelperTemplate::revert_chain_and_set
+right template::HelperTemplate::set_chain_template
 right template::HelperTemplate::set_chained
 right template::HelperTemplate::with_path
 right template::Parameter::as_name
