@@ -15,7 +15,7 @@ $R test calc/src/main.rs > $T/calc.t 2>&1; result "calc, its tests" $T/calc.t
 rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*/rejected.txt
 all() { LIVE=all "$@"; }
 $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
-export LIVE_SKIP=state::Shelf::put,generic::sinks; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
+export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
 alone() { # DIR AT_LEAST

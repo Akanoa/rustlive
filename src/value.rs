@@ -269,7 +269,7 @@ pub fn leave(v: V, home: Option<*const Ext>) -> V { if at_home(&v, home) { if le
 pub fn far(v: V) -> V { if let V::Ext(x) = &v { x.far.set(true); } v }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
-impl Drop for Ext { fn drop(&mut self) { if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } }
+impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self as *const Ext)); return; } } if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) && self.root.strong_count() == 0 && (self.owner.is_some() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() { if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } } }
     // A `Splice` changes the list that it borrows when it goes.
     if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared && borrows(self.vt), std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { let _ = self.owners_first(); m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
 impl Ext {
@@ -464,6 +464,27 @@ impl Ext {
             let root = if to.root.strong_count() > 0 { to.root.clone() } else { to.me.clone() };
             if let V::Ext(n) = Self::make(p.vt, (to.ptr.get() as usize + d) as *mut (), to.mem.clone(), root, to.shared, to.owner.clone()) { p.follow(&n); to.parts.borrow_mut().push(n); } }
     }
+    /// Somebody else has all of it now, and nobody knows where. A reference into it cannot be in use any
+    /// more, but a handle can still be around, as the owner of something for example. What it points to may
+    /// be freed already, so it does not write anything back.
+    pub fn gone(&self) {
+        if !self.ptr.get().is_null() || self.went.borrow().strong_count() > 0 { return; }
+        let me = [self.me.as_ptr(), self.top()];
+        fn all(v: &V, home: &[*const Ext; 2]) {
+            match v {
+                V::Ext(x) => if home.iter().any(|h| at_home(v, Some(*h))) { x.ptr.set(std::ptr::null_mut()); x.gone(); },
+                V::D(d) => if let Ok(f) = d.f.try_borrow() { f.iter().for_each(|v| all(v, home)) },
+                V::A(a) => if let Ok(a) = a.v.try_borrow() { a.iter().for_each(|v| all(v, home)) },
+                V::M(m) => if let Ok(m) = m.m.try_borrow() { m.values().for_each(|v| all(v, home)) },
+                _ => {}
+            }
+        }
+        let (seen, parts) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()));
+        if let Some(v) = seen { all(&v, &me); }
+        for x in parts { all(&V::Ext(x), &me); }
+    }
+    /// Somebody looked into it, so there can be handles to what is in there.
+    pub fn looked(&self) -> Option<Weak<Ext>> { if !self.shared && (self.seen.borrow().is_some() || !self.parts.borrow().is_empty()) { Some(self.me.clone()) } else { None } }
     /// It was moved out of here, and now that is it again.
     fn back(&self, now: &Ext) -> bool {
         let (Some(m), Some(n)) = (&self.mem, &now.mem) else { return false };

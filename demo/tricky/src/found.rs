@@ -202,6 +202,44 @@ fn roots(p: std::path::PathBuf) -> std::path::PathBuf { let q = Root::new(p.as_p
 // With `proc_macro` around, rustc could not tell what is parsed here. So we must not bring it.
 fn letter(c: char) -> bool { c == "a".parse().unwrap() }
 
+// ---- A value is handed over as a whole while something that came out of it is still around. `finish` stays compiled: see check.sh. ----
+#[derive(Debug, Clone, Copy, PartialEq)] pub struct Tok<'a> { at: usize, s: &'a str }
+#[derive(Debug, Clone, Copy, PartialEq)] pub struct Word<'a> { tok: Tok<'a> }
+impl<'a> std::ops::Deref for Word<'a> { type Target = Tok<'a>; fn deref(&self) -> &Tok<'a> { &self.tok } }
+impl<'a> Tok<'a> { pub fn text(&self) -> &'a str { &self.s[self.at..] } }
+#[derive(Debug, Clone, PartialEq)] pub struct Road<'a>(Vec<Word<'a>>);
+impl<'a> Road<'a> { pub fn last(&self) -> &Word<'a> { self.0.last().unwrap() } pub fn long(&self) -> usize { self.0.len() } }
+#[derive(Debug, Clone, PartialEq)] pub struct Need<'a> { road: Road<'a>, args: Vec<String> }
+#[derive(Debug, Clone, PartialEq)] pub struct Met<'a> { args: Vec<String>, plan: Arc<Plan<'a>> }
+#[derive(Debug, Clone, PartialEq)] pub struct Plan<'a, D = Met<'a>> { word: Word<'a>, needs: Vec<D>, body: Vec<String> }
+impl<'a> Plan<'a, Need<'a>> {
+    pub fn name(&self) -> &'a str { self.word.text() }
+    pub fn finish(self, met: Vec<Arc<Plan<'a>>>) -> Result<Plan<'a>, String> { if met.len() != self.needs.len() { return Err(self.name().into()); } Ok(Plan { word: self.word, needs: self.needs.into_iter().zip(met).map(|(n, plan)| Met { args: n.args, plan }).collect(), body: self.body }) }
+}
+pub struct Desk<'a, T> { by: BTreeMap<&'a str, T> }
+impl<'a, T> Desk<'a, T> { pub fn pop(&mut self) -> Option<T> { let k = *self.by.keys().next()?; self.by.remove(k) } pub fn take(&mut self, k: &str) -> Option<T> { self.by.remove(k) } }
+pub struct Plans<'a> { left: Desk<'a, Plan<'a, Need<'a>>>, done: BTreeMap<&'a str, Arc<Plan<'a>>> }
+impl<'a> Plans<'a> {
+    pub fn all(mut self) -> Result<Vec<String>, String> { while let Some(p) = self.left.pop() { self.plan(&mut Vec::new(), p)?; } Ok(self.done.values().map(|p| format!("{}: {}", p.word.text(), p.needs.iter().map(|m| format!("{}{:?}", m.plan.word.s, m.args)).collect::<Vec<_>>().join(" "))).collect()) }
+    fn plan(&mut self, stack: &mut Vec<&'a str>, p: Plan<'a, Need<'a>>) -> Result<Arc<Plan<'a>>, String> {
+        if let Some(d) = self.done.get(p.name()) { return Ok(Arc::clone(d)); }
+        stack.push(p.name());
+        let met = p.needs.iter().map(|n| self.need(n, &p, stack)?.ok_or_else(|| format!("{} needs {}", p.name(), n.road.last().text()))).collect::<Result<Vec<Arc<Plan>>, String>>()?;
+        stack.pop();
+        let (name, r) = (p.name(), Arc::new(p.finish(met)?));
+        self.done.insert(name, Arc::clone(&r));
+        Ok(r)
+    }
+    fn need(&mut self, n: &Need<'a>, p: &Plan<'a, Need<'a>>, stack: &mut Vec<&'a str>) -> Result<Option<Arc<Plan<'a>>>, String> {
+        let name = n.road.last().text();
+        if n.road.long() > 1 { Ok(None) }
+        else if let Some(d) = self.done.get(name) { Ok(Some(Arc::clone(d))) }
+        else if stack.contains(&name) { let first = stack[0]; stack.push(first); Err(format!("{}: {}", p.name(), stack.iter().skip_while(|s| **s != n.road.last().text()).copied().collect::<Vec<_>>().join(" -> "))) }
+        else if let Some(l) = self.left.take(name) { Ok(Some(self.plan(stack, l)?)) }
+        else { Ok(None) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +306,12 @@ mod tests {
         let t = Turn(1); assert_eq!((globbed(&t, 0), globbed(&t, 1), globbed(&t, 2)), (Hit::No, Hit::Out(Glob(GlobIn::Of(&t))), Hit::Out(Glob(GlobIn::Nothing))));
         assert_eq!((seen(&t, 1), seen(&t, 3)), (Hit::Out(Seen::Glob(Glob(GlobIn::Of(&t)))), Hit::Yes(Seen::Turn(&t))));
         assert_eq!((rooted(Some("ab".into())), rooted(None).0, roots("a".into())), ((2, Arc::new(Some("ab".into()))), 4, "a/x/a/x".into()));
+    }
+    #[test] fn t_plans() {
+        let w = |s: &'static str| Word { tok: Tok { at: 0, s } };
+        let p = |s, l: &[&'static str]| (s, Plan { word: w(s), needs: l.iter().map(|n| Need { road: Road(n.split('.').map(w).collect()), args: vec![n.to_uppercase()] }).collect(), body: vec![s.to_string()] });
+        let all = |l: &[(&'static str, Plan<'static, Need<'static>>)]| Plans { left: Desk { by: l.iter().cloned().collect() }, done: BTreeMap::new() }.all();
+        assert_eq!(all(&[p("a", &["b", "d"]), p("b", &["c", "d"]), p("c", &[]), p("d", &["c"])]).unwrap(), ["a: b[\"B\"] d[\"D\"]", "b: c[\"C\"] d[\"D\"]", "c: ", "d: c[\"C\"]"]);
+        assert_eq!((all(&[p("a", &["b"]), p("b", &["a"])]), all(&[p("a", &["x"])]), all(&[p("a", &["m.b"]), p("b", &[])])), (Err("b: a -> b -> a".into()), Err("a needs x".into()), Err("a needs b".into())));
     }
 }

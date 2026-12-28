@@ -796,8 +796,13 @@ fn callback_in<X>(i: *mut In, f: &Kept, a: impl FnOnce() -> Vec<V>, back: impl F
     let mut r = called(i, &f.0, a);
     // What it changed is in memory before compiled code looks at it again.
     settle("closure", &lent, Some(&mut r));
-    match back(r) { Some(x) => x, None => panic!("rustlive: a closure returned a value of the wrong type") }
+    let l = looked(std::slice::from_ref(&r)); let x = back(r); given(l);
+    match x { Some(x) => x, None => panic!("rustlive: a closure returned a value of the wrong type") }
 }
+fn looked(a: &[V]) -> Vec<std::rc::Weak<crate::value::Ext>> { a.iter().filter_map(|v| if let V::Ext(x) = v { x.looked() } else { None }).collect() }
+fn given(l: Vec<std::rc::Weak<crate::value::Ext>>) { for x in l { if let Some(x) = x.upgrade() { x.gone(); } } }
+/// Calls compiled code with these. What it took is not ours any more, with everything in it.
+fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<V> { let l = looked(&a); let r = at_home(|| call(a)); given(l); r }
 /// All that is left in it, which may run closures.
 pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     let n = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == cur()).map(|x| x.1))?;
@@ -910,11 +915,11 @@ impl Entry {
             self.again(why, if same { "compiled" } else { "as it was before the edit" });
             if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
             self.had = true;
-            return at_home(|| old(a));
+            return give(old, a);
         };
         self.again(why, "compiled");
         self.had = true;
-        at_home(|| n(a))
+        give(n, a)
     }
     fn again(&self, why: &str, how: &str) {
         say_once(&format!("{}: not supported: {why}. It runs from the start, {how}", full(self.key)), "");
@@ -1076,7 +1081,7 @@ impl Host for Auto {
                 // One that takes a `&T` leaves it where it is. If it should not have, nobody will miss it.
                 _ => l.iter().rev().filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
             };
-            let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = at_home(|| (s.call)(b)); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
+            let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = give(s.call, b); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
     fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
@@ -1097,7 +1102,7 @@ impl Host for Auto {
         if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
     }
-    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; at_home(|| (s.call)(vec![e.clone()])) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
+    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; give(s.call, vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
 }
 impl Auto {
     fn call_in(&self, g: &Reg, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1115,7 +1120,7 @@ impl Auto {
         let p = meant(full, l.iter().map(|s| named(s.name).1))?;
         let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
         let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
-        let r = { let _on = Active::new(i); let mut a = std::mem::take(a); written_back(&mut a); at_home(|| (s.call)(a)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); let mut a = std::mem::take(a); written_back(&mut a); give(s.call, a) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1126,7 +1131,7 @@ impl Auto {
         let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         let loud = crate::again::calls(name, s.args, &all);
-        let r = { let _on = Active::new(i); written_back(&mut all); at_home(|| (s.call)(all)) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
+        let r = { let _on = Active::new(i); written_back(&mut all); give(s.call, all) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
     }
 }
