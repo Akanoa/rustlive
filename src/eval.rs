@@ -812,6 +812,8 @@ impl In {
                 let mut a = self.args(a)?;
                 let host = self.host.clone();
                 for _ in 0..3 { if let Some(r) = host.call(self, p, &mut a, h.as_deref()) { return r; } if !host.missing(crate::rt::said(p)) { break; } }
+                // The wrapper is for something else that becomes a text: `chars.map(String::from)`, and nobody said which.
+                if let ("String::from", [V::S(_) | V::Str(_) | V::Char(_)]) = (crate::rt::said(p), &a[..]) { return Ok(string(match &a[0] { V::Char(c) => c.to_string(), v => str_of(v).unwrap().to_string() })); }
                 return un(format!("`{}` (not in this crate)", crate::rt::said(p)));
             }
             N::Unsupported(s) => return un(s.clone()),

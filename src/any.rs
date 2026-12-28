@@ -269,7 +269,8 @@ revs!(usize u8 u16 u32 u64 isize i8 i16 i32 i64);
 /// A place for it that stays.
 fn at<X>(v: V, mutable: bool) -> Option<*mut X> {
     if let Some(p) = <X as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(p); }
-    // Made for this. Nobody would see what changes in it.
-    if mutable { return None; }
+    // Made for this. Nobody would see what changes in it. For a `S` that is a `&mut Names` that is only the
+    // reference, and what it points to is where it was.
+    if mutable && !std::any::type_name::<X>().starts_with("&mut ") { return None; }
     Some(Box::into_raw(Box::new(from::<X>(v)?)))
 }
