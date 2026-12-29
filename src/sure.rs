@@ -206,7 +206,9 @@ pub fn beyond(p: &Prog, s: &Site, has: &dyn Fn(&str) -> bool) -> Option<String> 
     let ours = |t: &str| t.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | ':')).any(|w| p.tnames.get(w).map_or(false, |i| p.types[*i as usize].src.is_some()));
     let good = match halves(&s.path) {
         // `Layer::<Sink>::new`: its wrapper is called `Layer::new`.
-        None => std(&s.path) || p.fnames.contains_key(&s.path) || { let mut t = s.path.clone(); while let Some(i) = t.find("::<") { let mut d = 0; let Some(e) = t[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if t[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }).map(|e| i + 3 + e.0) else { break }; t.replace_range(i..e, ""); } let mut l = t.rsplit("::"); match (l.next(), l.next()) { (Some(b), Some(a)) => has(&format!("{a}::{b}")), _ => false } },
+        // `builder.spawn(..)`: nothing in here is like a `Builder`, and nobody could write down a wrapper for the closure.
+        None if std(&s.path) => !(crate::eval::M::of(name) == crate::eval::M::Other && !crate::eval::pens(name) && s.params.first().map_or(false, |t| { let t = bare(t); s.path.split("::<").next().unwrap().rsplit_once("::").map_or(false, |x| x.0.rsplit("::").next() == t.split('<').next()) })),
+        None => p.fnames.contains_key(&s.path) || { let mut t = s.path.clone(); while let Some(i) = t.find("::<") { let mut d = 0; let Some(e) = t[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if t[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }).map(|e| i + 3 + e.0) else { break }; t.replace_range(i..e, ""); } let mut l = t.rsplit("::"); match (l.next(), l.next()) { (Some(b), Some(a)) => has(&format!("{a}::{b}")), _ => false } },
         // A list has no idea of an index that somebody else came up with.
         Some(_) if matches!(name, "index" | "index_mut") => !s.params.get(1).map_or(false, |t| ours(t)),
         Some((_, tr)) if std(tr) => true,

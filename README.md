@@ -247,8 +247,8 @@ functions can be edited live.
 The two integration tests that fail do so with plain cargo as well, on the
 machine this was measured on.
 
-With everything interpreted at once except 11 functions, the results are the
-same: 506 and 922 pass. Those 11 use something that is not supported, and say so.
+With everything interpreted at once that can be, the results are the same: 506 and
+922 pass.
 
 If they are too much for the interpreter, most can be compiled alone: 383 of 447 when
 that was last counted. That they compile was checked, not that they behave the same.
