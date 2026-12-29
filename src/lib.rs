@@ -1,6 +1,8 @@
 //! rustlive: a small Rust interpreter that swaps in only the functions that
 //! changed, and can call into compiled code through `Host`. See README.md.
 #![cfg_attr(feature = "live", feature(specialization), allow(incomplete_features))]
+// The program itself needs only a part of what the apps use.
+#![cfg_attr(not(feature = "live"), allow(dead_code))]
 #[cfg(feature = "live")] pub mod any;
 #[cfg(feature = "live")] mod ask;
 pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; #[macro_use] pub mod list; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod text; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;

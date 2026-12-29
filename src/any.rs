@@ -121,7 +121,7 @@ wide!(u128 i128);
 fn as_error(v: &V) -> Option<&'static (dyn std::error::Error + 'static)> {
     let V::Ext(x) = v else { return None };
     macro_rules! t { ($($d:ty),*) => { $(t!(@ $d: &'static $d, Box<$d>, std::sync::Arc<$d>, std::rc::Rc<$d>);)* }; (@ $d:ty: $($t:ty),*) => { $(if let Some(p) = x.find::<$t>() { x.keep(); return Some(unsafe { &**p }); })* } }
-    t!((dyn std::error::Error + Send + Sync), (dyn std::error::Error + Send), (dyn std::error::Error));
+    t!(dyn std::error::Error + Send + Sync, dyn std::error::Error + Send, dyn std::error::Error);
     None
 }
 pub fn error_from(v: V) -> Option<&'static (dyn std::error::Error + 'static)> { if let Some(x) = as_error(&v) { return Some(x); } Of::take(v) }

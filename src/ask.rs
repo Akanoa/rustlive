@@ -4,7 +4,6 @@
 //! That is not in stable Rust, so this file is only in the part that goes into apps, which
 //! `ws.rs` compiles with `RUSTC_BOOTSTRAP`. It is worth it: every answer is a constant, made
 //! once for a type, where macros would have to ask again wherever a value is handed over.
-use crate::of::Of;
 use crate::rt::*;
 use crate::value::*;
 use std::ops::Deref;

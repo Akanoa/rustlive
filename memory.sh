@@ -19,4 +19,5 @@ all=$(wc -l < $T/list); ok=$(sed -n 's/^test result: .* \([0-9]*\) passed; .* \(
 echo "$all tests, $ok of them ok or ignored, $(cat $T/log.* | grep -ac "free'd") uses of freed memory"
 bad=$(grep -la "free'd" $T/log.*)
 for f in $bad; do echo "== one of:"; grep -a "^test .*::" $f; grep -a -m1 -B45 "free'd" $f | grep "Invalid\| by \| at \|Address" | grep -v "corosensei\|stack_call\|LocalKey\|???" | cut -c1-200 | head -40; done
+[ "$all" = "$ok" ] || { echo "== went wrong:"; grep -ah -A3 "' ([0-9]*) panicked at \|^test result: FAILED" $T/log.* | cut -c1-300; grep -aL "^test result:" $T/log.* | while read f; do echo "no result:"; tail -5 $f; done; }
 [ -z "$bad" ] && [ "$all" = "$ok" ]
