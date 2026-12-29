@@ -1,8 +1,8 @@
 //! A text that does not change, a `&str` for example.
 //!
-//! A short one is copied. A long one that is in the app's memory, or a part of another one, stays
-//! where it is: whoever has a `&str` can rely on that. Only what outlives the reference needs a
-//! copy (`own`), and what keeps its memory is kept here as well.
+//! One that is in the app's memory, or a part of another one, stays where it is: whoever has a
+//! `&str` can rely on that. Only what outlives the reference needs a copy (`own`), and what keeps
+//! its memory is kept here as well.
 //!
 //! And a `String`, see `Text`.
 use crate::value::*;
@@ -17,8 +17,8 @@ struct Part { p: *const u8, keep: Keep }
 #[derive(Clone)]
 pub enum Keep { /** Whoever called us, or the program itself. */ Caller, /** Something of ours. */ Ours(V), /** What it was borrowed from, or taken out of. */ Lent(Rc<Vec<V>>) }
 
-/// As long as that, it costs the same to copy it.
-fn short() -> usize { static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *N.get_or_init(|| std::env::var("LIVE_SHORT").ok().and_then(|n| n.parse().ok()).unwrap_or(256)) }
+/// `LIVE_SHORT=100`: those are copied, to find out what a difference comes from.
+fn short() -> usize { static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *N.get_or_init(|| std::env::var("LIVE_SHORT").ok().and_then(|n| n.parse().ok()).unwrap_or(0)) }
 
 impl Str {
     pub fn own(s: &str) -> Str { Rc::<str>::from(s).into() }
@@ -37,12 +37,12 @@ impl Str {
     /// As numbers, which are where the text is.
     pub fn bytes_v(&self) -> V {
         #[cfg(feature = "live")]
-        if self.len() > 16 { let _l = lend_to(Some(Rc::new(vec![V::Str(self.clone())]))); return crate::any::Shape::to_v(unsafe { std::mem::transmute::<&[u8], &'static [u8]>(self.as_bytes()) }); }
+        if !self.is_empty() { let _l = lend_to(Some(Rc::new(vec![V::Str(self.clone())]))); return crate::any::Shape::to_v(unsafe { std::mem::transmute::<&[u8], &'static [u8]>(self.as_bytes()) }); }
         arr(self.bytes().map(|b| V::Int(b as i64, T::U8)).collect())
     }
     /// The same for as long as the program runs, if nothing has to be copied for that.
     pub fn lasts(&self) -> Option<&'static str> {
-        match &self.part()?.keep { Keep::Caller => {} Keep::Ours(V::Ext(x)) => x.keep(), Keep::Ours(_) => return None, Keep::Lent(l) => for v in l.iter() { match v { V::Ext(x) => x.keep(), V::S(_) | V::Str(_) => return None, _ => {} } } }
+        match &self.part()?.keep { Keep::Caller => {} Keep::Ours(V::Ext(x)) => x.keep(), Keep::Ours(V::S(s)) if s.keeps() => {} Keep::Ours(_) => return None, Keep::Lent(l) => for v in l.iter() { match v { V::Ext(x) => x.keep(), V::S(_) | V::Str(_) => return None, _ => {} } } }
         Some(unsafe { std::mem::transmute::<&str, &'static str>(&**self) })
     }
 }
@@ -63,8 +63,8 @@ impl PartialEq for Str { fn eq(&self, o: &Str) -> bool { self.len() == o.len() &
 impl std::fmt::Display for Str { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&**self, f) } }
 impl std::fmt::Debug for Str { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(&**self, f) } }
 
-/// A `String`: ours, or a long one that is in memory. That one is not copied until somebody
-/// changes it here. Whoever overwrites the memory says so before (`all`).
+/// A `String`: ours, or one that is in memory. That one is not copied until somebody changes it
+/// here. Whoever overwrites the memory says so before (`all`).
 #[derive(Default)]
 pub struct Text { s: RefCell<String>, at: RefCell<Option<Spot>> }
 /// Where it is, and what it is a part of.

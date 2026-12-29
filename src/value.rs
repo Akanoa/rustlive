@@ -439,7 +439,7 @@ impl Ext {
     pub fn opens(&self) -> bool { self.vt.open.is_some() }
     /// Nobody frees it before the program ends. For handing out a reference.
     pub fn keep(&self) { if let Some(m) = &self.mem { if m.own.replace(false) { m.kept.set(true); } } self.keep_owners(); }
-    fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { o.keep(); } } }
+    fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if s.lasts().is_none() { std::mem::forget(s.clone()) }, V::S(s) => if !s.keeps() { std::mem::forget(s.clone()) }, _ => {} } } }
     /// By value: moves it if all of it is ours or it cannot be cloned.
     #[inline(always)]
     pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
@@ -728,7 +728,9 @@ impl Ext {
         if self.is_seen_by(&old) { self.sees(old); }
     }
     /// The memory behind it is about to go away.
-    pub fn close(&self) { self.leave(); let k = (self.seen.borrow_mut().take(), self.kids.take()); drop(k); if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
+    pub fn close(&self) { self.leave(); self.forget(); }
+    /// We are done with it, and it stays where it is.
+    pub fn forget(&self) { let k = (self.seen.borrow_mut().take(), self.kids.take()); drop(k); if let Ok(mut p) = self.parts.try_borrow_mut() { p.clear(); } }
     /// The same for a reference that is over, and for all that is known of what is in there.
     fn end(&self) { if let Ok(p) = self.parts.try_borrow() { for x in p.iter() { x.end(); } } self.close(); }
     /// Compiled code had a `&mut` to it.
@@ -1016,6 +1018,8 @@ fn move_in() {
 /// Before a call: writing back the list that one argument is from may move another one into it.
 /// So that happens before anybody asks where they are.
 pub fn written_back(a: &mut [V]) {
+    // A list or map that is in memory already goes as it is.
+    for v in a.iter_mut() { let x = match &*v { V::A(l) => l.v.place(), V::M(m) => m.m.place(), _ => None }; if let Some(x) = x { *v = V::Ext(x); } }
     // `f(&list, &list[0])`: the one argument is in the other, which will be moved into something that is made for this call.
     if a.len() > 1 && a.iter().any(|v| matches!(v, V::A(_) | V::M(_) | V::D(_))) {
         fn within(x: &Rc<Ext>, v: &V) -> bool { match v { V::Ext(y) => Rc::ptr_eq(x, y), V::A(a) => a.v.any(|v| within(x, v)), V::D(d) => d.f.borrow().iter().any(|v| within(x, v)), V::M(m) => if m.m.is_view() { m.m.any(|v| within(x, v)) } else { m.m.borrow().iter().any(|(k, v)| within(x, &k.0) || within(x, v)) }, _ => false } }

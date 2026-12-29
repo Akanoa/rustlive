@@ -47,8 +47,12 @@ pub struct Words<'a> { pub src: &'a str, pub at: usize }
 impl<'a> Words<'a> {
     pub fn next(&mut self) -> Option<&'a str> { let rest = self.src[self.at..].trim_start(); if rest.is_empty() { return None; } let from = self.src.len() - rest.len(); let n = rest.find(' ').unwrap_or(rest.len()); self.at = from + n; Some(&self.src[from..from + n]) }
     pub fn rest(&self) -> &'a str { &self.src[self.at..] }
+    pub fn rest_bytes(&self) -> &'a [u8] { &self.src.as_bytes()[self.at..] }
     pub fn bytes(&self) -> (u8, usize, u32) { let b = self.src.as_bytes(); (b[self.at], b.len(), b.iter().filter(|x| **x == b' ').count() as u32) }
 }
+pub fn digits() -> &'static [u8] { &"0123456789".as_bytes()[2..] }
+pub fn name(p: &Pair) -> &str { &p.a[1..] }
+pub fn whole(p: &Pair) -> &String { &p.b }
 pub fn owners(s: &str) -> (Rc<str>, Arc<str>, Box<str>, String, std::borrow::Cow<'_, str>) { (s.into(), Arc::from(s), Box::from(s), s.into(), s.into()) }
 thread_local!(static KEPT: std::cell::RefCell<Vec<Rc<str>>> = const { std::cell::RefCell::new(vec![]) });
 pub fn keep(s: &str) { let r: Rc<str> = s.into(); KEPT.with(|k| k.borrow_mut().push(r)); }
@@ -72,6 +76,10 @@ mod tests {
         let s = format!("{}  {} x", long('a'), long('b')); let mut w = Words { src: &s, at: 0 };
         let (a, b) = (w.next().unwrap(), w.next().unwrap()); assert_eq!((a, b, w.rest()), (&*long('a'), &*long('b'), " x")); assert_eq!((a.as_ptr(), b.as_ptr() as usize - a.as_ptr() as usize), (s.as_ptr(), 305));
         assert_eq!(w.bytes(), (b' ', 610, 3)); w.at = 5; let r = w.rest(); assert_eq!((r.as_ptr() as usize - s.as_ptr() as usize, r.len()), (5, 605)); w.at = 610; assert_eq!(w.next(), None);
+    }
+    #[test] fn t_borrowed() {
+        let s = "ab 12.5".to_string(); let w = Words { src: &s, at: 3 }; let r = w.rest_bytes(); let (d, e) = (digits(), digits()); let p = Pair { a: "name".into(), b: "other".into(), n: 0 }; let (n, o) = (name(&p), whole(&p));
+        let _other: Vec<String> = (0..200).map(|i| format!("{i:05}-{i}")).collect(); assert_eq!((r, d, e, n, &**o), (&b"12.5"[..], &b"23456789"[..], &b"23456789"[..], "ame", "other")); assert_eq!((r.as_ptr() as usize - s.as_ptr() as usize, n.as_ptr() as usize - p.a.as_ptr() as usize), (3, 1)); assert!(std::ptr::eq(o, &p.b));
     }
     #[test] fn t_owners() {
         let (r, a, b, t, c) = { let s = long('w'); let o = owners(&s); (o.0, o.1, o.2, o.3, o.4.into_owned()) }; let _other: Vec<String> = ('a'..'z').map(long).collect(); assert_eq!((&*r, &*a, &*b, &*t, &*c), (&*long('w'), &*long('w'), &*long('w'), &*long('w'), &*long('w')));

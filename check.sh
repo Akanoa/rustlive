@@ -35,8 +35,6 @@ alone others 60 3
 # A library without `std`.
 rm -f bare/target/rustlive/crates/*/rejected.txt; alone bare 20
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
-# Long texts are not copied as long as nobody changes them. Here the short ones are not either.
-export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take LIVE_SHORT=0; all $R hybrid tricky test > $T/tricky.s 2>&1; unset LIVE_SKIP LIVE_SHORT; result "tricky, texts where they are" $T/tricky.s
 # What a function costs does not depend on how much there is that it only passes on.
 rm -f size/target/rustlive/crates/*/rejected.txt; $R hybrid size build > $T/size.b 2>&1; B=size/target/rustlive/target/debug/size; [ -x $B ] || { wrong size; tail -20 $T/size.b; }
 for try in 1 2 3; do LIVE_QUIET=1 LIVE_SKIP=outside::len,outside::sum,outside::owns LIVE_ERRORS=$T/size.e LIVE=all $B 1000 300000 > $T/size; awk '$NF > 5' $T/size > $T/size.d; [ $(grep -c . $T/size) -gt 25 ] && [ ! -s $T/size.d ] && [ ! -s $T/size.e ] && break; done

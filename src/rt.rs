@@ -881,7 +881,7 @@ fn settle(key: &str, lent: &[V], r: Option<&mut V>) {
     if aliased() && !failed { settle_aliases(&[]); }
     let done: Vec<bool> = lent.iter().map(|v| if let V::Ext(x) = v { x.flush().is_some() } else { true }).collect();
     if let Some(r) = r { if went_any() { *r = here_in(std::mem::replace(r, V::Unit)); } }
-    for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.close(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
+    for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.forget(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
     went_by();
 }
 /// The interpreter's result does not convert to what compiled code expects.
