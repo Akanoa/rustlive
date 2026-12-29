@@ -166,7 +166,7 @@ impl In {
             M::clone => return Ok(r0),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(r0); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(r0); }
+            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(own_text(r0)); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(if t == "Cow" { r0 } else { own_text(r0) }); }
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne | M::cmp if matches!(r0, V::It(_)) => { let own = self.to_it(r0, false)?; return self.finish_iter(own, m, &mut a, h, name); }
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
@@ -199,7 +199,7 @@ impl In {
             }
             V::D(d) if d.tid == ORDERING => { let o = self.ordering(&r0)?; Some(match m { M::reverse => ord(o.reverse()), M::then => if o.is_eq() { a.remove(0) } else { r0.clone() }, M::then_with => if o.is_eq() { self.call_v(&a[0], vec![])? } else { r0.clone() }, M::is_eq => V::Bool(o.is_eq()), M::is_lt => V::Bool(o.is_lt()), M::is_gt => V::Bool(o.is_gt()), M::is_le => V::Bool(o.is_le()), M::is_ge => V::Bool(o.is_ge()), _ => { let _ = d; return un(format!("Ordering::{name}")) } }) }
             V::It(i) => match m {
-                _ if &**name == "as_str" => { if let It::Chars(s, k) | It::Indices(s, k) = &*i.borrow() { Some(sstr(&s[*k..])) } else { None } }
+                _ if &**name == "as_str" => { if let It::Chars(s, k) | It::Indices(s, k) = &*i.borrow() { Some(V::Str(s.sub(&s[*k..]))) } else { None } }
                 M::next => { let mut c = It::Dyn(r0.clone()); Some(opt(self.next(&mut c)?)) }
                 M::peek | M::next_if => {
                     let mut c = std::mem::replace(&mut *i.borrow_mut(), It::Own(VecDeque::new()));
@@ -236,7 +236,7 @@ impl In {
     /// The same method of something else, with arguments that are there already.
     fn again(&mut self, v: V, m: M, name: &Rc<str>, a: Vec<V>, h: Option<&syn::Type>, to: To) -> R { let a: Vec<N> = a.into_iter().map(N::Const).collect(); self.method_in(v, m, name, &a, h, &Who::is(to)) }
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
-    fn txt(&self, v: &V) -> R<Rc<str>> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
+    fn txt(&self, v: &V) -> R<Str> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
     /// `l.push(f(&other))`: `l` is known before `f` runs, and when that writes back what the interpreter
     /// changed, `l` may have got a place in memory.
@@ -318,25 +318,31 @@ impl In {
     fn string(&mut self, r: &V, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
         if let V::S(b) = r {
             match m {
-                M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.borrow_mut().push(c); return Ok(Some(V::Unit)); }
-                M::push_str | M::write_str => { let t = self.txt(&self.d(a.remove(0)))?; b.borrow_mut().push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
+                M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.push_str(c.encode_utf8(&mut [0; 4])); return Ok(Some(V::Unit)); }
+                M::push_str | M::write_str => { let t = self.txt(&self.d(a.remove(0)))?; b.push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
                 M::pop => return Ok(Some(opt(b.borrow_mut().pop().map(V::Char)))),
-                M::clear => { b.borrow_mut().clear(); return Ok(Some(V::Unit)); }
+                M::clear => { b.set(String::new()); return Ok(Some(V::Unit)); }
                 M::len => return Ok(Some(us(b.borrow().len()))),
                 M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
                 M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
                 M::drain => { let V::Range(r) = self.d(a[0].clone()) else { return un("drain") }; let n = b.borrow().len(); let (x, y) = self.bounds(&r, n)?; let l: Vec<V> = b.borrow_mut().drain(x..y).map(V::Char).collect(); return Ok(Some(it(It::Own(l.into())))); }
                 M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.borrow_mut().truncate(i as usize); return Ok(Some(V::Unit)); }
-                M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.borrow_mut().push(c), x => b.borrow_mut().push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
+                M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.push_str(c.encode_utf8(&mut [0; 4])), x => b.push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
                 _ => {}
             }
         }
         for v in a.iter_mut() { if v.is_ptr() { *v = self.d(v.clone()); } if let V::Ext(_) = v { if let Some(s) = crate::rt::str_arg(v) { *v = V::Str(s); } } }
         let s = str_of(r).unwrap();
+        // Parts of it are where it is.
+        let sstr = |t: &str| V::Str(s.sub(t));
         let strs = |v: Vec<&str>| it(It::Own(v.into_iter().map(sstr).collect()));
         Ok(Some(match m {
             M::len => us(s.len()), M::is_empty => V::Bool(s.is_empty()), M::as_str => V::Str(s), M::into_owned => string(&*s), M::into_iter => return Ok(None),
-            M::chars => it(It::Chars(s, 0)), M::bytes => it(It::Own(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect())), M::as_bytes => arr(s.bytes().map(|b| V::Int(b as i64, T::U8)).collect()),
+            M::chars => it(It::Chars(s, 0)), M::bytes | M::as_bytes => {
+                // Where they are, one at a time.
+                let l = s.bytes_v();
+                if m == M::bytes { it(self.to_it(l, false)?) } else { l }
+            }
             M::char_indices => it(It::Indices(s, 0)),
             M::trim => sstr(s.trim()), M::trim_start => sstr(s.trim_start()), M::trim_end => sstr(s.trim_end()),
             M::trim_matches | M::trim_start_matches | M::trim_end_matches => {
@@ -421,7 +427,7 @@ impl In {
                     let mid = if let V::A(l) = &sep { l.v.borrow().clone() } else { vec![sep] }; let mut o = vec![];
                     for (i, x) in xs.into_iter().enumerate() { if i > 0 { o.extend(mid.iter().map(V::deep)); } let V::A(l) = self.d(x) else { return un("join") }; o.extend(l.v.borrow().iter().map(V::deep)); }
                     arr(o)
-                } else { let sep = self.txt(&sep)?; let p: Vec<Rc<str>> = xs.iter().map(|x| self.txt(&self.d(x.clone()))).collect::<R<_>>()?; string(p.join(&sep)) }
+                } else { let sep = self.txt(&sep)?; let p: Vec<Str> = xs.iter().map(|x| self.txt(&self.d(x.clone()))).collect::<R<_>>()?; string(p.join(&sep)) }
             }
             M::concat => {
                 let xs: Vec<V> = v.v.borrow().iter().map(|x| self.d(x.clone())).collect();

@@ -890,6 +890,7 @@ impl<'p> Lw<'p> {
             ("Vec" | "VecDeque", "new" | "with_capacity") => N::Array(vec![], false),
             ("HashMap" | "BTreeMap", "new" | "with_capacity") => b("map_new", vec![]),
             ("HashSet" | "BTreeSet", "new" | "with_capacity") => b("set_new", vec![]),
+            ("Box", "from") => { self.same = true; b("own", a) }
             ("Box" | "Some" | "Cow", "new" | "pin" | "from") => { self.same = true; a.remove(0) }
             ("mem", "take") => b("take", a), ("mem", "swap") => b("swap", a), ("mem", "replace") => b("replace", a),
             ("cmp", "max") => b("max", a), ("cmp", "min") => b("min", a),

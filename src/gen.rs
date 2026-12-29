@@ -507,7 +507,7 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
     if open(t) || hashed(t) { return format!("::rustlive::any::Shape::see({e}, {sh})"); }
     match t {
         Type::Paren(p) => return see(&p.elem, e, sh), Type::Group(p) => return see(&p.elem, e, sh),
-        Type::Reference(r) if txt(&r.elem) == "str" => return format!("sstr(&**{e})"),
+        Type::Reference(r) if txt(&r.elem) == "str" => return format!("text(&**{e})"),
         Type::Reference(r) if matches!(ty_name(&r.elem).as_str(), "Path" | "OsStr") => return ref_v(&r.elem, &format!("(*{e})")),
         Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) && r.mutability.is_some() => return format!("::rustlive::any::Shape::see({e}, {sh})"),
         Type::Reference(r) if dynamic(&r.elem) || matches!(&*r.elem, Type::ImplTrait(_)) => return format!("::rustlive::lend!({e}, {sh})"),
@@ -517,6 +517,7 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
     }
     if shape(t) { return format!("Ext::lend({e} as *const _ as *const (), {}, {})", shape_vt(t), if matches!(t, Type::Reference(_)) { "true" } else { sh }); }
     if boxed(t) { return see(&args(t)[0], &format!("(&**{e})"), sh); }
+    if ty_name(t) == "String" && prim(t) { return format!("::rustlive::lend!({e}, {sh})"); }
     if prim(t) { return format!("rt::Conv::ref_v({e})"); }
     if matches!((ty_name(t).as_str(), args(t).as_slice()), ("Range" | "RangeInclusive", [x]) if prim(x)) { return ref_v(t, e); }
     format!("::rustlive::lend!({e}, {sh})")
@@ -1938,7 +1939,8 @@ impl Gen {
                 Type::Reference(r) => {
                     let (e, mu) = (&*r.elem, r.mutability.is_some());
                     if matches!(e, Type::TraitObject(_) | Type::ImplTrait(_)) { return None; }
-                    if matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr") { if mu { return None; } a.push(ref_v(e, &n)); continue; }
+                    if matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr") { if mu { return None; } a.push(if ty_name(e) == "str" { format!("text({n})") } else { ref_v(e, &n) }); continue; }
+                    if ty_name(e) == "String" && prim(e) && !mu { a.push(format!("::rustlive::lend!({n}, true)")); continue; }
                     if let (Type::Slice(s), true) = (e, mu) { a.push(format!("::rustlive::any::Shape::to_v(unsafe {{ rt::Of::recast::<&'static mut [{}]>(&mut *{n}) }})", fixed(&s.elem))); continue; }
                     if let Type::Slice(_) = e { a.push(format!("Ext::own(unsafe {{ rt::Of::recast::<{}>({n}) }}, {})", forever(&t), shape_vt(&t))); continue; }
                     let (e, n) = if mu && boxed(e) { unboxed(e, format!("(&mut *{n})")) } else { (e.clone(), n) }; let e = &e;
@@ -2489,7 +2491,7 @@ fn mangled_but(s: &str, theirs: &[String]) -> String {
                 // A lifetime that is another one for each call, see `clean`.
                 if &s[a..i] == "call__" { out.push_str(&s[from..a]); out.push('_'); from = i; continue; }
                 let named = a > 0 && matches!(b[a - 1], b'.' | b':' | b'\'') || s[..a].trim_end().ends_with("::");
-                let ours = !named && !(theirs.iter().any(|t| *t == s[a..i]) && !s[i..].strip_prefix("::").map_or(false, |r| s[a..i] != *"V" || ["Unit", "Bool", "Int", "F(", "Char", "Str", "S(", "A(", "D(", "Ext", "Clo", "FnP", "Ctor", "It", "Range"].iter().any(|v| r.starts_with(v)))) && match &s[a..i] { "V" | "Ext" | "Vt" | "ERROR" => true, "some" | "none" | "ok" | "err" | "sstr" | "arr" | "tuple" | "lend_to" | "string" | "error" | "ord" | "data" | "us" | "opt" => b.get(i) == Some(&b'('), _ => false };
+                let ours = !named && !(theirs.iter().any(|t| *t == s[a..i]) && !s[i..].strip_prefix("::").map_or(false, |r| s[a..i] != *"V" || ["Unit", "Bool", "Int", "F(", "Char", "Str", "S(", "A(", "D(", "Ext", "Clo", "FnP", "Ctor", "It", "Range"].iter().any(|v| r.starts_with(v)))) && match &s[a..i] { "V" | "Ext" | "Vt" | "ERROR" => true, "some" | "none" | "ok" | "err" | "sstr" | "text" | "arr" | "tuple" | "lend_to" | "string" | "error" | "ord" | "data" | "us" | "opt" => b.get(i) == Some(&b'('), _ => false };
                 if ours { out.push_str(&s[from..i]); out.push_str("__l"); from = i; }
             }
             _ => i += 1,

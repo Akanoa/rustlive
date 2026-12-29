@@ -1,0 +1,106 @@
+//! A text that does not change, a `&str` for example.
+//!
+//! A short one is copied. A long one that is in the app's memory, or a part of another one, stays
+//! where it is: whoever has a `&str` can rely on that. Only what outlives the reference needs a
+//! copy (`own`), and what keeps its memory is kept here as well.
+//!
+//! And a `String`, see `Text`.
+use crate::value::*;
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
+
+/// The size of an `Rc<str>`. It is one, or an `Rc<Part>` if the length says so.
+pub struct Str { p: *const (), n: usize }
+const PART: usize = 1 << (usize::BITS - 1);
+struct Part { p: *const u8, keep: Keep }
+/// What has to stay for that.
+#[derive(Clone)]
+pub enum Keep { /** Whoever called us, or the program itself. */ Caller, /** Something of ours. */ Ours(V), /** What it was borrowed from, or taken out of. */ Lent(Rc<Vec<V>>) }
+
+/// As long as that, it costs the same to copy it.
+fn short() -> usize { static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *N.get_or_init(|| std::env::var("LIVE_SHORT").ok().and_then(|n| n.parse().ok()).unwrap_or(256)) }
+
+impl Str {
+    pub fn own(s: &str) -> Str { Rc::<str>::from(s).into() }
+    /// It is there as long as anybody can ask for it.
+    pub fn at(s: &str, keep: Keep) -> Str {
+        if s.len() <= short() { return Str::own(s); }
+        Str { p: Rc::into_raw(Rc::new(Part { p: s.as_ptr(), keep })) as *const (), n: s.len() | PART }
+    }
+    fn part(&self) -> Option<&Part> { if self.n & PART != 0 { Some(unsafe { &*(self.p as *const Part) }) } else { None } }
+    /// `s`, which is a part of this one.
+    pub fn sub(&self, s: &str) -> Str {
+        let (from, to) = (self.as_ptr() as usize, s.as_ptr() as usize);
+        if s.len() <= short() || to < from || to + s.len() > from + self.len() { return Str::own(s); }
+        Str::at(s, match self.part() { Some(p) => p.keep.clone(), None => Keep::Ours(V::Str(self.clone())) })
+    }
+    /// As numbers, which are where the text is.
+    pub fn bytes_v(&self) -> V {
+        #[cfg(feature = "live")]
+        if self.len() > 16 { let _l = lend_to(Some(Rc::new(vec![V::Str(self.clone())]))); return crate::any::Shape::to_v(unsafe { std::mem::transmute::<&[u8], &'static [u8]>(self.as_bytes()) }); }
+        arr(self.bytes().map(|b| V::Int(b as i64, T::U8)).collect())
+    }
+    /// The same for as long as the program runs, if nothing has to be copied for that.
+    pub fn lasts(&self) -> Option<&'static str> {
+        match &self.part()?.keep { Keep::Caller => {} Keep::Ours(V::Ext(x)) => x.keep(), Keep::Ours(_) => return None, Keep::Lent(l) => for v in l.iter() { match v { V::Ext(x) => x.keep(), V::S(_) | V::Str(_) => return None, _ => {} } } }
+        Some(unsafe { std::mem::transmute::<&str, &'static str>(&**self) })
+    }
+}
+impl std::ops::Deref for Str {
+    type Target = str;
+    #[inline(always)]
+    fn deref(&self) -> &str { let p = match self.part() { Some(p) => p.p, None => self.p as *const u8 }; unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(p, self.n & !PART)) } }
+}
+impl From<Rc<str>> for Str { fn from(s: Rc<str>) -> Str { let n = s.len(); Str { p: Rc::into_raw(s) as *const (), n } } }
+impl From<&str> for Str { fn from(s: &str) -> Str { Str::own(s) } }
+impl From<String> for Str { fn from(s: String) -> Str { Str::own(&s) } }
+impl Str { /** The `Rc` that it is made of. */ fn rc(&self) -> *const str { std::ptr::slice_from_raw_parts(self.p as *const u8, self.n) as *const str } }
+impl Clone for Str { fn clone(&self) -> Str { unsafe { if self.n & PART != 0 { Rc::increment_strong_count(self.p as *const Part) } else { Rc::increment_strong_count(self.rc()) } } Str { p: self.p, n: self.n } } }
+impl Drop for Str { fn drop(&mut self) { unsafe { if self.n & PART != 0 { drop(Rc::from_raw(self.p as *const Part)) } else { drop(Rc::from_raw(self.rc())) } } } }
+impl AsRef<str> for Str { fn as_ref(&self) -> &str { self } }
+impl std::borrow::Borrow<str> for Str { fn borrow(&self) -> &str { self } }
+impl PartialEq for Str { fn eq(&self, o: &Str) -> bool { self.len() == o.len() && (self.as_ptr() == o.as_ptr() || **self == **o) } }
+impl std::fmt::Display for Str { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&**self, f) } }
+impl std::fmt::Debug for Str { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Debug::fmt(&**self, f) } }
+
+/// A `String`: ours, or a long one that is in memory. That one is not copied until somebody
+/// changes it here. Whoever overwrites the memory says so before (`all`).
+#[derive(Default)]
+pub struct Text { s: RefCell<String>, at: RefCell<Option<Spot>> }
+/// Where it is, and what it is a part of.
+struct Spot { p: *mut String, of: Ctx }
+pub enum Look<'a> { Ours(Ref<'a, String>), There(&'a String) }
+impl std::ops::Deref for Look<'_> { type Target = String; #[inline(always)] fn deref(&self) -> &String { match self { Look::Ours(s) => s, Look::There(s) => s } } }
+impl Text {
+    pub fn new(s: String) -> Text { Text { s: RefCell::new(s), at: RefCell::new(None) } }
+    /// A `String` in memory, which is a part of what is looked into just now.
+    pub fn at(x: &String, shared: bool) -> Text {
+        if x.len() <= short() { return Text::new(x.clone()); }
+        Text { s: RefCell::default(), at: RefCell::new(Some(Spot { p: x as *const String as *mut String, of: Ctx::now(shared) })) }
+    }
+    pub fn is_view(&self) -> bool { self.at.borrow().is_some() }
+    /// Nobody changed what is there, so there is nothing to write.
+    pub fn is_at(&self, p: *const ()) -> bool { self.at.borrow().as_ref().map_or(false, |a| a.p as *const () == p) }
+    pub fn borrow(&self) -> Look<'_> { if let Some(a) = &*self.at.borrow() { return Look::There(unsafe { &*a.p }); } Look::Ours(self.s.borrow()) }
+    /// From now on it is ours, and what is in memory is an old one.
+    pub fn all(&self) { let Some(a) = self.at.take() else { return }; *self.s.borrow_mut() = unsafe { (*a.p).clone() }; }
+    pub fn borrow_mut(&self) -> RefMut<'_, String> { self.all(); self.s.borrow_mut() }
+    pub fn set(&self, s: String) { let old = self.at.take(); *self.s.borrow_mut() = s; drop(old); }
+    pub fn swap(&self, o: &Text) { self.s.swap(&o.s); self.at.swap(&o.at); }
+    /// More at the end, right there if that is possible.
+    pub fn push_str(&self, t: &str) {
+        let there = if let Some(a) = &*self.at.borrow() { if a.of.shared() { None } else { Some((a.p, a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT))) } } else { None };
+        let Some((p, V::Ext(x))) = there else { return self.borrow_mut().push_str(t) };
+        unsafe fn cut(p: *mut (), n: usize) { (*(p as *mut String)).truncate(n) }
+        let s = unsafe { &mut *p }; if x.outside() { crate::again::grows(p as *mut (), cut, s.len()); } s.push_str(t);
+        x.wrote();
+    }
+    /// Compiled code had a `&mut` to it.
+    pub fn wrote(&self) { let x = self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)); if let Some(V::Ext(x)) = x { x.wrote(); } }
+    /// For compiled code that wants a `&String`, or a `&mut String`.
+    pub fn place(&self) -> *mut String { match &*self.at.borrow() { Some(a) => a.p, None => self.s.as_ptr() } }
+    /// It is in memory, and that stays.
+    pub fn keeps(&self) -> bool { match self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)) { Some(V::Ext(x)) => { x.keep(); true } _ => false } }
+    /// Somebody else sees what is written there.
+    pub fn outside(&self) -> bool { self.at.borrow().as_ref().map_or(false, |a| matches!(a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT), V::Ext(x) if x.outside())) }
+}

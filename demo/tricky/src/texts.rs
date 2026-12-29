@@ -1,0 +1,80 @@
+//! Long texts, lists and maps stay where they are in the app's memory. What is moved, swapped or
+//! overwritten there must not show up in what somebody still has.
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub fn long(c: char) -> String { let mut s = c.to_string().repeat(300); s.push_str("é."); s }
+#[derive(Debug, Clone, PartialEq, Default)] pub struct Pair { pub a: String, pub b: String, pub n: usize }
+#[derive(Debug, Clone, PartialEq, Default)] pub struct Shelf { pub l: Vec<String>, pub p: Vec<Pair>, pub m: HashMap<String, String>, pub b: BTreeMap<u32, Pair>, pub o: Option<String> }
+fn head(s: &str) -> (char, usize) { (s.chars().next().unwrap_or('-'), s.len()) }
+/// Never interpreted here: what compiled code gets to see.
+pub mod outside {
+    pub fn heads(l: &[String]) -> String { l.iter().map(|s| s.chars().next().unwrap_or('-')).collect() }
+    pub fn first(p: &super::Pair) -> &str { &p.a }
+    pub fn grow(s: &mut String) -> usize { s.insert(0, '!'); s.len() }
+    pub fn owned(s: String) -> usize { s.len() }
+}
+
+pub fn fields(p: &mut Pair) -> String { (p.a, p.b) = (std::mem::take(&mut p.b), std::mem::take(&mut p.a)); std::mem::swap(&mut p.a, &mut p.b); std::mem::swap(&mut p.a, &mut p.b); p.n += 1; format!("{:?}{:?}", head(&p.a), head(&p.b)) }
+pub fn replaced(p: &mut Pair) -> String { let old = std::mem::replace(&mut p.a, long('z')); p.b.push_str(&old); old }
+pub fn moved(mut p: Pair) -> (String, String, Pair) { let old = p.a; p.a = long('q'); let b = p.b; p.b = old.clone(); (old, b, p) }
+pub fn copied(p: &mut Pair) -> bool { let was = p.a.clone(); p.a.push('x'); let r = was.len() + 1 == p.a.len(); p.a = was; r }
+pub fn passed(p: &mut Pair) -> (usize, usize, usize, usize) { let n = outside::grow(&mut p.a); p.a.push('?'); let m = outside::first(p).len(); let k = outside::owned(p.a.clone()); p.a.truncate(5); (n, m, k, p.a.len()) }
+pub fn list(s: &mut Shelf) -> String {
+    let mut out = String::new();
+    s.l.swap(0, 2); out += &outside::heads(&s.l); s.l.reverse(); out += &outside::heads(&s.l); s.l.sort(); out += &outside::heads(&s.l);
+    let x = s.l.remove(1); s.l.push(long('0')); s.l.insert(0, x); out += &outside::heads(&s.l); s.l.rotate_left(1); out += &outside::heads(&s.l);
+    let y = std::mem::replace(&mut s.l[1], long('1')); s.l[0] = y; out += &outside::heads(&s.l); s.l.retain(|x| !x.starts_with('1')); out += &outside::heads(&s.l);
+    let last = s.l.pop().unwrap(); s.l.truncate(1); s.l.extend([last.clone(), last]); s.l[1].push_str("end"); out += &outside::heads(&s.l); out + if s.l[1].ends_with(".end") && s.l[2].ends_with('.') { "!" } else { "?" }
+}
+pub fn pairs(s: &mut Shelf) -> String {
+    s.p.swap(0, 1); let p = s.p.remove(0); let a = p.a.clone(); s.p.push(p); s.p[0].a = a; s.p[1].b = std::mem::take(&mut s.p[0].b);
+    let q = Pair { a: s.p[1].b.clone(), ..s.p[0].clone() }; s.p.insert(1, q); s.p.iter().map(|p| format!("{:?}{:?} ", head(&p.a), head(&p.b))).collect()
+}
+pub fn map(s: &mut Shelf) -> String {
+    s.m.entry("a".into()).or_default().push_str(&long('c')); s.m.entry("n".into()).or_default().push_str("new"); let old = s.m.insert("b".into(), long('d')); let gone = s.m.remove("a");
+    for i in 0..40 { s.m.insert(format!("k{i}"), long('k')); } if let Some(x) = s.m.get_mut("b") { x.push_str("more"); } for (_, v) in s.m.iter_mut() { if v.ends_with("more") { v.push('!'); } } s.m.retain(|k, _| !k.starts_with('k'));
+    let mut l: Vec<_> = s.m.iter().map(|(k, v)| format!("{k}{:?}", head(v))).collect(); l.sort(); format!("{:?}{:?}{}{}", old.map(|x| head(&x)), gone.map(|x| head(&x)), l.join(","), s.m["b"].ends_with("more!"))
+}
+pub fn tree(s: &mut Shelf) -> String {
+    let p = s.b.remove(&1).unwrap(); let first = p.a.clone(); s.b.insert(7, p); s.b.entry(2).and_modify(|p| p.a = first).or_insert_with(Pair::default); s.b.get_mut(&7).unwrap().b.push('7'); let e = s.b.entry(9).or_default(); e.n += 1; e.a = long('9');
+    let at = s.b.range(2..).next().map(|x| *x.0); format!("{at:?}{:?}{:?}", s.b.iter().map(|(k, p)| (*k, head(&p.a), head(&p.b), p.n)).collect::<Vec<_>>(), s.b.keys().next_back())
+}
+pub fn option(s: &mut Shelf) -> (Option<String>, usize) { let o = s.o.take(); s.o = Some(long('o')); if let Some(x) = &mut s.o { x.push('.'); } let n = s.o.as_ref().map_or(0, |x| x.len()); let t = s.o.replace(o.clone().unwrap_or_default()); (o, n + t.map_or(0, |t| t.len())) }
+/// What is borrowed from a text is a part of that text, and not of a copy.
+pub struct Words<'a> { pub src: &'a str, pub at: usize }
+impl<'a> Words<'a> {
+    pub fn next(&mut self) -> Option<&'a str> { let rest = self.src[self.at..].trim_start(); if rest.is_empty() { return None; } let from = self.src.len() - rest.len(); let n = rest.find(' ').unwrap_or(rest.len()); self.at = from + n; Some(&self.src[from..from + n]) }
+    pub fn rest(&self) -> &'a str { &self.src[self.at..] }
+    pub fn bytes(&self) -> (u8, usize, u32) { let b = self.src.as_bytes(); (b[self.at], b.len(), b.iter().filter(|x| **x == b' ').count() as u32) }
+}
+pub fn owners(s: &str) -> (Rc<str>, Arc<str>, Box<str>, String, std::borrow::Cow<'_, str>) { (s.into(), Arc::from(s), Box::from(s), s.into(), s.into()) }
+thread_local!(static KEPT: std::cell::RefCell<Vec<Rc<str>>> = const { std::cell::RefCell::new(vec![]) });
+pub fn keep(s: &str) { let r: Rc<str> = s.into(); KEPT.with(|k| k.borrow_mut().push(r)); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pair(a: char, b: char) -> Pair { Pair { a: long(a), b: long(b), n: 0 } }
+    fn shelf() -> Shelf { Shelf { l: ['c', 'a', 'b'].map(long).to_vec(), p: vec![pair('a', 'b'), pair('c', 'd')], m: [("a".to_string(), long('a')), ("b".to_string(), long('b'))].into(), b: [(1, pair('p', 'q')), (2, pair('r', 's'))].into(), o: Some(long('t')) } }
+    #[test] fn t_fields() { let mut p = pair('a', 'b'); assert_eq!(fields(&mut p), "('b', 303)('a', 303)"); assert_eq!(p, Pair { n: 1, ..pair('b', 'a') }); }
+    #[test] fn t_replaced() { let mut p = pair('a', 'b'); assert_eq!(replaced(&mut p), long('a')); assert_eq!((p.a, p.b), (long('z'), long('b') + &long('a'))); }
+    #[test] fn t_moved() { assert_eq!(moved(pair('a', 'b')), (long('a'), long('b'), pair('q', 'a'))); }
+    #[test] fn t_copied() { let mut p = pair('a', 'b'); assert!(copied(&mut p)); assert_eq!(p, pair('a', 'b')); }
+    #[test] fn t_passed() { let mut p = pair('a', 'b'); assert_eq!(passed(&mut p), (304, 305, 305, 5)); assert_eq!(p.a, "!aaaa"); }
+    #[test] fn t_list() { let mut s = shelf(); assert_eq!(list(&mut s), "baccababcbac0ac0bc10bc0bcbb!"); assert_eq!(s.l.len(), 3); }
+    #[test] fn t_pairs() { let mut s = shelf(); assert_eq!(pairs(&mut s), "('c', 303)('-', 0) ('b', 303)('-', 0) ('c', 303)('b', 303) "); }
+    #[test] fn t_map() { let mut s = shelf(); assert_eq!(map(&mut s), "Some(('b', 303))Some(('a', 606))b('d', 308),n('n', 3)true"); }
+    #[test] fn t_tree() { let mut s = shelf(); assert_eq!(tree(&mut s), "Some(2)[(2, ('p', 303), ('s', 303), 0), (7, ('p', 303), ('q', 304), 0), (9, ('9', 303), ('-', 0), 1)]Some(9)"); }
+    #[test] fn t_option() { let mut s = shelf(); assert_eq!(option(&mut s), (Some(long('t')), 608)); assert_eq!(s.o, Some(long('t'))); }
+    #[test] fn t_words() {
+        let s = format!("{}  {} x", long('a'), long('b')); let mut w = Words { src: &s, at: 0 };
+        let (a, b) = (w.next().unwrap(), w.next().unwrap()); assert_eq!((a, b, w.rest()), (&*long('a'), &*long('b'), " x")); assert_eq!((a.as_ptr(), b.as_ptr() as usize - a.as_ptr() as usize), (s.as_ptr(), 305));
+        assert_eq!(w.bytes(), (b' ', 610, 3)); w.at = 5; let r = w.rest(); assert_eq!((r.as_ptr() as usize - s.as_ptr() as usize, r.len()), (5, 605)); w.at = 610; assert_eq!(w.next(), None);
+    }
+    #[test] fn t_owners() {
+        let (r, a, b, t, c) = { let s = long('w'); let o = owners(&s); (o.0, o.1, o.2, o.3, o.4.into_owned()) }; let _other: Vec<String> = ('a'..'z').map(long).collect(); assert_eq!((&*r, &*a, &*b, &*t, &*c), (&*long('w'), &*long('w'), &*long('w'), &*long('w'), &*long('w')));
+        { let s = long('v'); keep(&s); keep(&s[..280]); } let _more: Vec<String> = ('a'..'z').map(long).collect(); KEPT.with(|k| assert_eq!(k.borrow().iter().map(|s| head(s)).collect::<Vec<_>>(), [('v', 303), ('v', 280)]));
+    }
+}

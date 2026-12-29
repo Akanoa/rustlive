@@ -271,6 +271,8 @@ impl<C: Held> Place<C> {
     /// From now on we have all of them, and whoever has the memory asks us.
     pub fn all(&self) {
         let Some(x) = self.place() else { return }; let l = C::read(&x);
+        // They may change places, and a text that is still in memory would be overwritten by another one.
+        l.any(&mut |v| { stays(v, 0); false });
         *self.at.borrow_mut() = None; *self.l.borrow_mut() = l;
         if Rc::strong_count(&x) > 1 { x.asks(self as *const Self as *const ()); } else { x.kids.take(); }
     }
@@ -288,6 +290,8 @@ impl<C: Held> Place<C> {
         let l = (self.l.take(), self.at.replace(Some(x))); drop(l); true
     }
 }
+/// For a place that is an element itself.
+unsafe fn here(p: *const (), _: usize) -> *const () { p }
 impl Items {
     /// Where its elements are, if they are of this type.
     pub fn ends(&self, id: TypeId) -> Option<(*const (), usize)> { let x = self.place()?; let row = x.row()?.1; if row.id != id || !row.flat { return None; } x.sync(); let (p, n, _) = now(&x); if n == 0 { return None; } Some((unsafe { (row.at)(p, 0) }, n)) }
@@ -312,8 +316,9 @@ impl Items {
         if i >= n || x.shared { return false; }
         // Something of ours, or in the place of something like that: it waits to be written, and the old one goes.
         if !v.is_plain() || !see_at(&x, unsafe { (row.at)(p, i) }, row.see).is_plain() { let Some(old) = get(&x, i) else { return false }; let at = x.home(); let k = x.kids.borrow_mut().put(i, v.clone()); drop(k); over(old, Some(at)); return true; }
+        // The `&mut [X]` may be gone before what it points to is.
+        if x.outside() { if row.part { crate::again::writes(unsafe { (row.at)(p, i) } as *mut (), here, 0, row.size); } else { crate::again::writes(p as *mut (), row.at, i, row.size); } }
         let p = unsafe { (row.at)(p, i) } as *mut ();
-        if x.outside() { crate::again::writes(p, row.size); }
         match x.within(|| unsafe { (row.put)(p, v) }) { Some(c) => { if c { x.wrote(); } true } None => false }
     }
     /// Ready to be changed as a list, where it is.
@@ -325,9 +330,10 @@ impl Items {
     pub fn insert(&self, i: usize, v: &V) -> bool {
         let Some((x, p, n, row)) = self.whole(true) else { return false };
         let first = |p| if n > 0 { unsafe { (row.at)(p, 0) } } else { std::ptr::null() };
-        let (was, moves) = (first(p), crate::again::waits());
+        let was = first(p);
         let (ok, _end) = x.storing(true, || Some(unsafe { (row.add)(p, i, v.clone()) })); if ok != Some(true) { return false; }
-        if x.outside() { if i == n { crate::again::grows(p, row.cut, n); if moves && first(p) != was { crate::again::did(); } } else { crate::again::did(); } }
+        if first(p) != was { if row.flat { crate::again::moved(was as usize, was as usize + n * row.size); } else { crate::again::moved_any(); } }
+        if x.outside() { if i == n { crate::again::grows(p, row.cut, n); } else { crate::again::did(); } }
         if i < n { x.kids.borrow_mut().shift(i, 1); }
         // Before anything is written: they are somewhere else now.
         refresh(&x);
@@ -343,7 +349,7 @@ impl Items {
         let v = match get(&x, i)? {
             V::Ext(k) => { if k.shared || k.addr() != at || !x.has(&V::Ext(k.clone())) { return None; } let v = k.move_out()?; vacant_in(at as usize, row.size); if let V::Ext(n) = &v { k.follow(n); } unsafe { (row.lose)(p, i, false) }; v }
             v if v.is_plain() && i + 1 == n => { if x.outside() { crate::again::shrinks(p, row.add, i, &v); } unsafe { (row.cut)(p, i) }; v }
-            v if v.is_plain() || matches!(v, V::S(_)) => { if x.outside() { crate::again::did(); } unsafe { (row.lose)(p, i, true) }; v }
+            v if v.is_plain() || matches!(v, V::S(_)) => { stays(&v, 0); if x.outside() { crate::again::did(); } unsafe { (row.lose)(p, i, true) }; v }
             _ => return None,
         };
         { let mut k = x.kids.borrow_mut(); let old = k.by.remove(&i); if i + 1 < n { k.shift(i + 1, -1); } drop(k); drop(old); }
@@ -361,7 +367,7 @@ impl Items {
     }
     pub fn swap(&self, i: usize, j: usize) -> bool {
         let Some((x, p, n, row)) = self.whole(false) else { return false }; if i >= n || j >= n { return false; }
-        if x.outside() { crate::again::swaps(p, row.swap, i, j); }
+        if x.outside() { if row.part { for k in [i, j] { crate::again::writes(unsafe { (row.at)(p, k) } as *mut (), here, 0, row.size); } } else { crate::again::swaps(p, row.swap, i, j); } }
         unsafe { (row.swap)(p, i, j) }; refresh(&x); x.wrote(); true
     }
     /// Each that we have, with the one in the same place there.
@@ -399,15 +405,16 @@ impl Pairs {
             let old = one(&x, at as usize, at, b.see, || Some(asks_for(k)));
             if !v.is_plain() || !old.is_plain() { let old = leave(old, Some(x.home())); let n = { let mut l = x.kids.borrow_mut(); l.keys.insert(at as usize, asks_for(k)); l.put(at as usize, v.clone()) }; drop(n); return Some(Some(old)); }
             let c = x.within(|| unsafe { (b.put)(at as *mut (), v) })?;
-            if c { if x.outside() { let (k, old) = (asks_for(k), old.clone()); crate::again::undoes(move || unsafe { if let Some(Some(at)) = (b.find)(p, &k) { (b.put)(at as *mut (), &old); } }); } x.wrote(); }
+            if c { if x.outside() { let (k, old) = (asks_for(k), old.clone()); crate::again::undoes(p, move || unsafe { if let Some(Some(at)) = (b.find)(p, &k) { (b.put)(at as *mut (), &old); } }); } x.wrote(); }
             return Some(Some(old));
         }
         if x.flush().is_none() { return None; }
         let (p, _) = read(&x); let mut new = None; let plain = v.is_plain();
         // It gets a key of its own.
         let key = match k { V::Ext(k) => k.dup()?, k => k.clone() };
+        if !plain { crate::again::moved_any(); }
         let (_, _end) = x.storing(true, || { new = unsafe { (b.add)(p as *mut (), key, v.clone()) }; Some(true) }); let at = new?;
-        if x.outside() { let k = asks_for(k); if plain && !matches!(k, V::Ext(_)) { crate::again::undoes(move || unsafe { (b.lose)(p as *mut (), &k, true); }); } else { crate::again::did(); } }
+        if x.outside() { let k = asks_for(k); if plain && !matches!(k, V::Ext(_)) { crate::again::undoes(p as *mut (), move || unsafe { (b.lose)(p as *mut (), &k, true); }); } else { crate::again::did(); } }
         refresh(&x);
         if !plain && !lone(v) { let n = one(&x, at as usize, at, b.see, || Some(asks_for(k))); if let V::Ext(_) = n { kept_as(v, n); } }
         x.wrote(); Some(None)
@@ -422,7 +429,7 @@ impl Pairs {
         let (x, b, p, at) = self.find(k)?; let Some(at) = at else { return Some(None) };
         let (v, drops) = if b.set { (V::Unit, true) } else { match one(&x, at as usize, at, b.see, || Some(asks_for(k))) {
             V::Ext(k) => { if k.shared || k.addr() != at || !x.has(&V::Ext(k.clone())) { return None; } let v = k.move_out()?; vacant_in(at as usize, k.vt.size); if let V::Ext(n) = &v { k.follow(n); } (v, false) }
-            v if v.is_plain() || matches!(v, V::S(_)) => (v, true),
+            v if v.is_plain() || matches!(v, V::S(_)) => { stays(&v, 0); (v, true) }
             _ => return None,
         } };
         { let mut l = x.kids.borrow_mut(); let old = (l.by.remove(&(at as usize)), l.keys.remove(&(at as usize))); drop(l); drop(old); }
@@ -438,4 +445,4 @@ impl Pairs {
     }
 }
 /// A key that stays when the one that was asked for is gone.
-fn asks_for(k: &V) -> V { match k { V::S(s) => V::Str(s.borrow().as_str().into()), V::Ext(x) if x.whole() => x.dup().unwrap_or_else(|| k.clone()), k => k.clone() } }
+fn asks_for(k: &V) -> V { match k { V::S(s) => sstr(&s.borrow()), V::Str(s) => sstr(s), V::Ext(x) if x.whole() => x.dup().unwrap_or_else(|| k.clone()), k => k.clone() } }

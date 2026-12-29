@@ -89,7 +89,7 @@ impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.
 
 /// `Cow::Borrowed` is a text that nobody owns here either, and some ask which one it is.
 pub fn cow(v: V) -> Option<std::borrow::Cow<'static, str>> { match look(v.clone()) { s @ V::Str(_) => leak(&s).map(std::borrow::Cow::Borrowed), _ => str_arg(&v).map(|s| std::borrow::Cow::Owned(s.to_string())) } }
-pub fn str_arg(v: &V) -> Option<Rc<str>> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Rc::from((*p).as_str())).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Rc::from(&**p))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
+pub fn str_arg(v: &V) -> Option<Str> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Str::at((*p).as_str(), Keep::Ours(v.clone()))).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Str::at(&**p, Keep::Ours(v.clone())))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
 /// What `Deref` of a type gives that only compiled code knows.
 pub fn through(v: &V) -> Option<V> {
     let a = [v.clone()];
@@ -102,7 +102,7 @@ pub fn str_ok(v: &V) -> bool { match v { V::Str(_) | V::S(_) => true, V::Ext(x) 
 /// string argument. Each distinct text is kept once.
 pub fn leak(v: &V) -> Option<&'static str> {
     thread_local!(static KEPT: RefCell<std::collections::HashSet<&'static str>> = RefCell::default());
-    let s = str_arg(v)?;
+    let s = str_arg(v)?; if let Some(s) = s.lasts() { return Some(s); }
     Some(KEPT.with(|k| { let mut k = k.borrow_mut(); if let Some(x) = k.get(&*s) { return *x; } let x: &'static str = Box::leak(s.to_string().into_boxed_str()); k.insert(x); x }))
 }
 pub fn tid(key: &str) -> u32 { current().ty_id(key).unwrap_or(u32::MAX) }
@@ -174,7 +174,7 @@ pub enum Back<X> { No, By(fn(X) -> V), Open(&'static Vt) , /** It changed where 
 impl<X> std::ops::Deref for Arg<X> { type Target = X; fn deref(&self) -> &X { match self { Arg::Ptr(p, ..) => unsafe { &**p }, Arg::Own(x, ..) => x.as_ref().unwrap() } } }
 impl<X> std::ops::DerefMut for Arg<X> { fn deref_mut(&mut self) -> &mut X { match self { Arg::Ptr(p, ..) => unsafe { &mut **p }, Arg::Own(x, ..) => x.as_mut().unwrap() } } }
 impl<X> Drop for Arg<X> { #[inline(always)] fn drop(&mut self) { match self {
-    Arg::Ptr(_, V::Ext(x), true) => x.touched(),
+    Arg::Ptr(_, V::Ext(x), true) => x.touched(), Arg::Ptr(_, V::S(s), true) => s.wrote(),
     Arg::Own(x, v, b) => if let Some(x) = x.take() { match b { Back::By(f) => graft(v, f(x)), Back::Open(vt) => opened(v, Box::into_raw(Box::new(x)) as *mut (), vt), Back::Seen => if let V::Ext(x) = &*v { x.touched() }, Back::No => {} } },
     _ => {}
 } } }
@@ -254,6 +254,7 @@ pub(crate) fn before(p: *const (), size: usize, v: &V) -> Before {
     if gone(v) { return Before::Done(Some(false)); }
     // Still the same place: it knows best what changed in it, or was moved out of it.
     if let V::Ext(e) = v { if e.addr() == p && e.vt.size == size { return Before::Done(e.flush().map(|_| false)); } }
+    if let V::S(s) = v { if s.is_at(p) { return Before::Done(Some(false)); } }
     if crate::value::vacant_in(p as usize, size) { Before::Vacant } else { Before::Look }
 }
 /// `Ok`: it has to be written. `true` if somebody may still look into the old one.

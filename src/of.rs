@@ -13,7 +13,7 @@ pub trait Of: Sized {
     fn own(x: Self) -> V { match Self::PLAIN { Some(p) => (p.to)(x), None => Ext::own(x, Self::VT) } }
     fn own_as(x: Self, next: fn() -> &'static Vt) -> V { Ext::own(x, pointing(Self::VT, next)) }
     fn shared(x: &Self) -> V { match Self::PLAIN { Some(p) => (p.by)(x), None => copy_of(x as *const Self as *const (), Self::VT) } }
-    fn lend(x: &Self, shared: bool) -> V { match Self::PLAIN { Some(p) => (p.by)(x), None => Ext::lend(x as *const Self as *const (), Self::VT, shared) } }
+    fn lend(x: &Self, shared: bool) -> V { match Self::PLAIN { Some(p) => if id_of::<Self>() == id_of::<String>() { string_at(unsafe { &*(x as *const Self as *const String) }, shared) } else { (p.by)(x) }, None => Ext::lend(x as *const Self as *const (), Self::VT, shared) } }
     fn lent(x: &Self, shared: bool) -> V { Ext::lend(x as *const Self as *const (), Self::VT, shared) }
     /// And back.
     fn take(v: V) -> Option<Self> { Self::taken(v, Self::HOW) }
@@ -25,6 +25,8 @@ pub trait Of: Sized {
     }
     fn arg(v: V, mutable: bool) -> Option<Arg<Self>> {
         if let Some(p) = Self::ptr_to(&v) { return Some(Arg::Ptr(p, v, mutable)); }
+        // Ours is one, too.
+        if let (V::S(s), true) = (&v, id_of::<Self>() == id_of::<String>()) { return Some(Arg::Ptr(s.place() as *mut Self, v, mutable)); }
         if let Some(a) = Self::PLAIN { return match (a.from)(look(v.clone())) { Some(x) => Some(Arg::Own(Some(x), v, Back::By(a.to))), None => None }; }
         match (Self::MINE?.build)(v.clone()) { Some(x) => Some(Arg::Own(Some(x), v, Back::Open(Self::VT))), None => None }
     }
@@ -129,7 +131,15 @@ pub trait Of: Sized {
         match Of::vec_from(v.clone(), &from).or_else(|| if mutable && intact(&v) { taking(|| Of::vec_from(v.clone(), &from)) } else { None }) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => { note_miss(&v, std::any::type_name::<[Self]>()); None } }
     }
     /// An argument the result may borrow from: `tied` keeps it alive.
-    fn hold(mut a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
+    /// One of ours that is lent for longer than a call gets a place for that.
+    fn kept(a: Arg<Self>) -> Arg<Self> {
+        let Arg::Ptr(_, V::S(s), _) = &a else { return a }; let v = V::S(s.clone());
+        // In memory it has one already.
+        if s.keeps() { return a; }
+        match Self::PLAIN { Some(p) => match (p.from)(v.clone()) { Some(x) => Arg::Own(Some(x), v, Back::By(p.to)), None => a }, None => a }
+    }
+    fn hold(a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
+        let mut a = Of::kept(a);
         if let Arg::Ptr(p, v, m) = &mut a { *m = false; return Some((*p, Touch(if mutable { Some(v.clone()) } else { None }))); }
         // Built for this call, so nobody would keep it, or see what changes in it.
         if mutable { None } else { Some((Of::left(a), Touch(None))) }
@@ -137,7 +147,7 @@ pub trait Of: Sized {
     /// The same for a `&mut` that the result may keep. What was built for this call stays where it is,
     /// and the value that it was built from shows what is in there from now on.
     fn house(a: Arg<Self>) -> Option<(*mut Self, Touch)> {
-        if let Arg::Ptr(..) = &a { return Of::hold(a, true); }
+        let a = Of::kept(a); if let Arg::Ptr(..) = &a { return Of::hold(a, true); }
         #[cfg(feature = "live")] { return housed_in(a); }
         #[cfg(not(feature = "live"))] None
     }
@@ -149,9 +159,9 @@ pub trait Of: Sized {
         match a { List::Vec(a) => <Vec<Self> as Of>::house(a).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), a => Of::hold_list(a, true) }
     }
     /// The same as an address.
-    fn stays(a: Arg<Self>) -> *mut Self { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } Of::left(a) }
+    fn stays(a: Arg<Self>) -> *mut Self { let a = Of::kept(a); if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } Of::left(a) }
     /// `&T` out of an argument, for good.
-    fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
+    fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { let a = Of::kept(a); if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
     /// It stays there for good, and what was moved into it is seen in there from now on.
     #[allow(unused_variables)]
     fn left(a: Arg<Self>) -> *mut Self {
@@ -162,7 +172,7 @@ pub trait Of: Sized {
         p
     }
     /// `&mut T`: what is written there has to be seen by whoever has it, so a copy would not do.
-    fn stay_there(a: Arg<Self>) -> Option<&'static mut Self> where Self: 'static { if let Arg::Ptr(..) = &a { Some(Of::stay(a)) } else { None } }
+    fn stay_there(a: Arg<Self>) -> Option<&'static mut Self> where Self: 'static { let a = Of::kept(a); if let Arg::Ptr(..) = &a { Some(Of::stay(a)) } else { None } }
     unsafe fn unbox(p: *mut ()) { drop(Box::from_raw(p as *mut Self)) }
     /// Out of a value: the thing itself, or made from it.
     fn taken(v: V, how: How) -> Option<Self> {

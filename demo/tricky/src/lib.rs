@@ -37,6 +37,7 @@ mod slices;
 mod small;
 mod state;
 mod text;
+mod texts;
 mod unseen;
 
 pub use names::pick;

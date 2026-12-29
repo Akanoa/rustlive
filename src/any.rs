@@ -148,7 +148,7 @@ fn whole(v: &V) -> bool {
     match v { V::Ext(x) => x.whole(), V::A(a) => !a.v.is_view() && a.v.every(whole), V::D(d) => { let p = crate::rt::current(); /* What a reference points to is not taken. */ let refs: Vec<bool> = if d.tid > crate::value::ERROR { p.types.get(d.tid as usize).and_then(|t| t.variants.get(d.var.get() as usize)).map_or(vec![], |v| v.ftypes.iter().map(|t| matches!(t, syn::Type::Reference(_))).collect()) } else { vec![] }; d.f.borrow().iter().enumerate().all(|(i, v)| refs.get(i).copied().unwrap_or(false) || whole(v)) } V::M(m) => m.m.borrow().iter().all(|(k, v)| whole(&k.0) && whole(v)), V::Range(r) => whole(&r.0) && whole(&r.1), _ => true }
 }
 /// An argument that has to stay for good.
-pub fn stay<X>(a: Arg<X>) -> *mut X { if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }
+pub fn stay<X>(a: Arg<X>) -> *mut X { let a = Of::kept(a); if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return *p; } let a = Box::leak(Box::new(a)); &mut **a }
 map!(map_v [K: Eq + Hash, X, S: BuildHasher + Default] HashMap<K, X, S>, K, X);
 map!(tree_v [K: Ord, X] BTreeMap<K, X>, K, X);
 set!(map_v [K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
@@ -218,7 +218,7 @@ other!(['a] Cow<'a, std::path::Path>, |x| Of::own(x), |x, s| Of::lend(x, s), |v|
 other!(['a] Cow<'a, std::ffi::OsStr>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| <std::ffi::OsString as Of>::path_from(v).map(Cow::Owned)));
 other!(['a, X: Clone] Cow<'a, X>, |x| Of::own(x), |x, s| Of::lend(x, s), |v| Of::or_whole(v, |v| { if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <X as Of>::ptr_to(&v) { e.keep(); return Some(Cow::Borrowed(unsafe { &*p })); } } } from(v).map(Cow::Owned) });
     fn fits(v: &V, by_ref: bool) -> bool { <Self as Of>::is_whole(v) || <X as Shape>::fits(v, by_ref) });
-other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; sstr(x) }, |v| leak(&v);
+other!(['a] &'a str, |x| sstr(x), |x, s| { let _ = s; text(x) }, |v| leak(&v);
     fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) });
 other!(['a] &'a std::path::Path, |x| Of::own(x.to_path_buf()), |x, s| { let _ = s; Of::own(x.to_path_buf()) }, |v| <std::path::PathBuf as Of>::path_arg(v).map(|a| &***Box::leak(Box::new(a)));
     fn fits(v: &V, _: bool) -> bool { <std::path::PathBuf as Of>::fits(v, true) || <Self as Of>::is_whole(v) }
@@ -282,8 +282,8 @@ macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*>
 fn plain_it(v: V) -> V { let i = match &v { V::It(i) => match &*i.borrow() { It::Dyn(x) => Some(x.clone()), _ => None }, _ => None }; i.map_or(v, plain_it) }
 goes!([X] std::vec::IntoIter<X>, |v| Of::all(left(&v)?, from).map(|l: Vec<X>| l.into_iter()));
 goes!(['a, X] std::slice::Iter<'a, X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Arr(a, k, _) = &*i else { return None }; from::<&'a [X]>(V::A(a.clone()))?.get(*k..).map(|l| l.iter()) });
-goes!(['a] std::str::Chars<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Chars(s, k) = &*i else { return None }; leak(&sstr(&s[*k..])).map(|s| s.chars()) });
-goes!(['a] std::str::CharIndices<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Indices(s, k) = &*i else { return None }; let mut c = leak(&sstr(&**s))?.char_indices(); while c.offset() < *k { c.next(); } Some(c) });
+goes!(['a] std::str::Chars<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Chars(s, k) = &*i else { return None }; leak(&V::Str(s.sub(&s[*k..]))).map(|s| s.chars()) });
+goes!(['a] std::str::CharIndices<'a>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Indices(s, k) = &*i else { return None }; let mut c = leak(&V::Str(s.clone()))?.char_indices(); while c.offset() < *k { c.next(); } Some(c) });
 goes!([X: Iterator] std::iter::Peekable<X>, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let It::Peek(i, None) = &*i else { return None }; from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))).map(|i| i.peekable()) });
 goes!([X] std::iter::Empty<X>, |v| left(&v)?.is_empty().then(std::iter::empty));
 goes!([X] std::iter::Once<X>, |v| { let mut l = Of::all(left(&v)?, from)?; if l.len() == 1 { l.pop().map(std::iter::once) } else { None } });

@@ -334,7 +334,7 @@ impl In {
         match (&b, &i) {
             (V::A(a), V::Int(..)) => { let i = self.idx(&i, a.v.len())?; match a.v.get(i) { Some(v) => Ok(v), None => un("an element that is gone") } }
             (V::A(a), V::Range(r)) => { let (s, e) = self.bounds(r, a.v.len())?; Ok(a.v.slice(s..e, false).unwrap_or_else(|| arr(a.v.some(s..e)))) }
-            (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(sstr(t)), None => pn("byte index is not a char boundary") } }
+            (V::S(_) | V::Str(_), V::Range(r)) => { let s = str_of(&b).unwrap(); let (x, y) = self.bounds(r, s.len())?; match s.get(x..y) { Some(t) => Ok(V::Str(s.sub(t))), None => pn("byte index is not a char boundary") } }
             (V::M(m), _) => match m.m.get(&i) { Some(v) => Ok(v), None => if let Some(w) = crate::value::odd() { un(w) } else { pn("key not found in map") } },
             (V::D(d), _) => match self.deref_fn(d.tid) { Some(g) if self.p.method(&self.p.types[d.tid as usize].key, "index").is_none() => { let t = self.call(g, vec![b.clone()])?; let t = self.d(t); self.index(t, i) } _ => self.user(&b, "index", vec![b.clone(), i]) },
             // `bytes[found]`: somebody gave lists an index of their own kind.
@@ -383,11 +383,11 @@ impl In {
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } let v = as_was(cur, v); self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => { let x = &mut d.f.borrow_mut()[*i as usize]; *x = as_was(x, v); }
             (V::PIdx(a, i), _) => { let i = *i as usize; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if !a.v.set(i, &v) { a.v.borrow_mut()[i] = v; } }
-            (V::S(a), V::Str(b)) => *a.borrow_mut() = b.to_string(),
+            (V::S(a), V::Str(b)) => a.set(b.to_string()),
             (V::PMap(m), _) => { m.0.m.insert(m.1.clone(), v, None); }
             (V::D(a), V::D(b)) => if !Rc::ptr_eq(a, b) { let f = b.f.borrow().clone(); a.var.set(b.var.get()); *a.f.borrow_mut() = f; },
             (V::A(a), V::A(b)) => if !Rc::ptr_eq(a, b) { let f = b.v.borrow().clone(); *a.v.borrow_mut() = f; },
-            (V::S(a), V::S(b)) => if !Rc::ptr_eq(a, b) { let f = b.borrow().clone(); *a.borrow_mut() = f; },
+            (V::S(a), V::S(b)) => if !Rc::ptr_eq(a, b) { let f = b.borrow().clone(); a.set(f); },
             (V::M(a), V::M(b)) => if !Rc::ptr_eq(a, b) { let f = b.m.take(); *a.m.borrow_mut() = f; },
             // One of ours gets what is in one of theirs, which stays where it is as long as somebody has a part of it.
             (V::D(_) | V::A(_) | V::S(_) | V::M(_), V::Ext(_)) => { let o = self.d(v.clone()); if let V::Ext(_) = o { return un("assigning through this reference"); } return self.write(t, o); }
@@ -610,7 +610,7 @@ impl In {
     #[inline(never)]
     fn field_of(&mut self, mut b: V, f: &FieldRef) -> R {
         if let V::Ext(x) = &b { if x.vt.key.is_empty() { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { if !x.opens() { self.temps.push(b.clone()); } return Ok(v); } } let Some(v) = self.look(x) else { return un(format!("field `{}` of {}", f.name, x.vt.rust())) }; b = v; }
-        if let V::M(m) = &b { return match m.m.borrow().get(&K(V::Str(f.name.clone()))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
+        if let V::M(m) = &b { return match m.m.borrow().get(&K(sstr(&f.name))) { Some(v) => Ok(v.clone()), None => un(format!("column `{}`", f.name)) }; }
         // `web::Form(x)` and friends are represented by `x` itself.
         if &*f.name == "0" { match &b { V::D(d) if self.p.types[d.tid as usize].variants.get(d.var.get() as usize).map_or(true, |v| v.tuple) => {} V::Range(_) => {} _ => return Ok(b) } }
         if let V::D(d) = &b { if let Some(g) = self.deref_fn(d.tid) { if self.field(&b, f).is_err() { b = self.call(g, vec![b.clone()])?; if let V::Ext(x) = &b { if x.vt.key.is_empty() { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { return Ok(v); } } if let Some(v) = x.open() { b = v; } } } } }
@@ -663,7 +663,7 @@ impl In {
                     _ => { let t = self.ref_mut(p)?; let mut t = if let Pl::Deref(_, false) = p { self.target(t, None)? } else { t };
                         // A guard of somebody else: what it points to.
                         while let (Pl::Deref(..), V::Ext(x)) = (p, self.d(t.clone())) { let Some(i) = x.inner() else { break }; t = i; }
-                        if let V::S(s) = &t { if let Some(x) = str_of(&r) { s.borrow_mut().push_str(&x); return Ok(V::Unit); } } let c = self.d(t.clone()); if let Some(r) = self.assigned(*op, &t, &c, &r) { r?; } else { let v = self.bin(*op, c, r)?; self.write(&t, v)?; } }
+                        if let V::S(s) = &t { if let Some(x) = str_of(&r) { s.push_str(&x); return Ok(V::Unit); } } let c = self.d(t.clone()); if let Some(r) = self.assigned(*op, &t, &c, &r) { r?; } else { let v = self.bin(*op, c, r)?; self.write(&t, v)?; } }
                 }
                 V::Unit
             }
@@ -797,7 +797,7 @@ impl In {
                     FK::Print | FK::Println => { crate::again::did(); if self.live { print!("{s}"); return Ok(V::Unit); } self.out.push_str(&s); if !self.capture && self.out.len() > 8192 { print!("{}", std::mem::take(&mut self.out)); } V::Unit }
                     FK::Eprint | FK::Eprintln => { crate::again::did(); eprint!("{s}"); V::Unit }
                     FK::Panic => return pn(s),
-                    FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.borrow_mut().push_str(&s), V::A(l) if !l.part && l.v.first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
+                    FK::Write | FK::Writeln => { let d = self.ev(dst.as_ref().unwrap())?; if let Some(r) = self.write_ours(&d, &s) { return r; } let d = if d.is_ptr() { self.d(d) } else { d }; match &d { V::S(b) => b.push_str(&s), V::A(l) if !l.part && l.v.first().map_or(true, |v| matches!(v, V::Int(_, T::U8 | T::Lit))) => l.v.borrow_mut().extend(s.bytes().map(|b| V::Int(b as i64, T::U8))), V::Ext(_) if crate::eval::pen(&d).is_some() => { return Ok(crate::eval::tell(crate::eval::pen(&d).unwrap().write_str(&s))); } V::Ext(_) => { let h = self.host.clone(); return h.method(self, &d, "write!", &mut vec![string(s)], None).unwrap_or_else(|| un(format!("write! to {}", self.type_name(&d)))); } _ => return un("write! to this target") } ok(V::Unit) }
                 }
             }
             N::Assert(c, txt, m) => { if !self.truth(c)? { let m = match m { Some(m) => { let v = self.ev(m)?; self.txt(&v)?.to_string() } None => format!("assertion failed: {txt}") }; return pn(m); } V::Unit }
@@ -871,7 +871,7 @@ impl In {
             _ if op == Eq => V::Bool(self.eq(&a, &b)?),
             _ if op == Ne => V::Bool(!self.eq(&a, &b)?),
             _ if matches!(op, Lt | Le | Gt | Ge) => { if let (V::Ext(x), V::Ext(y)) = (&a, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(V::Bool(o.map_or(false, |o| match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }))); } } } let o = self.cmp(&a, &b)?; V::Bool(match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }) }
-            (V::S(s), _) if op == Add => { let Some(t) = crate::rt::str_arg(&b) else { return un("adding this to a text") }; s.borrow_mut().push_str(&t); a }
+            (V::S(s), _) if op == Add => { let Some(t) = crate::rt::str_arg(&b) else { return un("adding this to a text") }; s.push_str(&t); a }
             (V::M(x), V::M(y)) if x.set => { let y = y.m.borrow(); let x = x.m.borrow(); let mut r = BTreeMap::new(); for k in x.keys() { if match op { And => y.contains_key(k), Sub => !y.contains_key(k), _ => true } { r.insert(K(k.0.clone()), V::Unit); } } if op == Or { for k in y.keys() { r.insert(K(k.0.clone()), V::Unit); } } map(r, true) }
             (V::D(_), _) => { let m = match op { Add => "add", Sub => "sub", Mul => "mul", Div => "div", Rem => "rem", _ => return un("operator on this type") }; return self.user(&a.clone(), m, vec![a, b]); }
             _ => return self.compiled(&a.clone(), sign(op), vec![b]).unwrap_or_else(|| un("operator on these types")),
@@ -933,7 +933,7 @@ impl In {
     fn guarded(&self, a: &V, b: &V) -> V {
         let mut a = a.clone();
         // `*cow == *"text"`
-        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && x.vt.prim.is_none() { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(Rc::from(&*s)); } } }
+        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && x.vt.prim.is_none() { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(s); } } }
         while let V::Ext(x) = &a { if x.opens() || x.vt.prim.is_some() || matches!(b, V::Ext(y) if y.vt.id == x.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) || y.vt.id != x.vt.id && !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
         a
     }
@@ -1071,6 +1071,7 @@ impl In {
         Ok(match b {
             // Compiled code that gets this takes it, and whoever lent it still has it.
             "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); if ours(&v) { v.twin().unwrap_or(v) } else { v } }
+            "own" => own_text(a.remove(0)),
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
             "take" => { let now = self.d(a[0].clone()); let fixed = matches!(self.strip(a[0].clone()), V::Ext(x) if x.vt.rust().starts_with('[')); let e = match &now { V::A(l) if fixed => { let l = l.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } arr(o) } V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.fill(&a[0], e, &old)?; old }
             "replace" => { let old = self.detach(&a[0]); let v = a.remove(1); self.fill(&a[0], v, &old)?; old }

@@ -61,6 +61,9 @@ backwards!(Unseen);
 fn unseen(l: &[u32]) -> Vec<u32> { let mut v: Vec<(Unseen, u32)> = l.iter().map(|n| (Unseen(*n), *n)).collect(); v.sort(); v.into_iter().map(|x| x.1).collect() }
 /// It changes what it was given, and only then something comes up that cannot be interpreted.
 fn changed(l: &mut Vec<u32>, m: &mut [u8]) -> Vec<u32> { l[0] += 1; l.push(9); l.pop(); l.pop(); l.push(7); m[1] += 5; for x in m[1..].iter_mut() { *x *= 2; } let mut v: Vec<(Unseen, u32)> = l.iter().map(|n| (Unseen(*n), *n)).collect(); v.sort(); l.push(1); v.into_iter().map(|x| x.1).collect() }
+/// The same with a list of lists, a text and a map.
+struct Several { l: Vec<Vec<u32>>, t: String, m: std::collections::BTreeMap<String, u32> }
+fn turned(s: &mut Several) -> Vec<u32> { s.l[0].push(4); s.l[0][1] *= 10; s.l.swap(0, 1); s.t.push_str("b"); s.t.push('c'); *s.m.entry("a".into()).or_insert(0) += 1; *s.m.entry("n".into()).or_insert(0) += 1; let mut v: Vec<(Unseen, u32)> = s.l.iter().flatten().filter(|n| **n != 2).map(|n| (Unseen(*n), *n)).collect(); v.sort(); v.into_iter().map(|x| x.1).collect() }
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +75,7 @@ mod tests {
     #[test] fn t_cloned() { assert_eq!(cloned(), 4); }
     #[test] #[ignore = "starts over: nothing says that there is an own order"] fn t_unseen() { assert_eq!(unseen(&[1, 3, 2]), [3, 2, 1]); }
     #[test] #[ignore = "starts over: what it was given has to be as it was before"] fn t_changed() { let (mut l, mut m) = (vec![1, 3, 2], [1, 2, 3]); assert_eq!(changed(&mut l, &mut m), [7, 3, 2]); assert_eq!((l, m), (vec![2, 3, 7, 1], [1, 14, 6])); }
+    #[test] #[ignore = "starts over: what it was given has to be as it was before"] fn t_turned() { let mut s = Several { l: vec![vec![1], vec![2, 3]], t: "a".repeat(400), m: [("a".to_string(), 1)].into() }; assert_eq!(turned(&mut s), [40, 3, 1]); assert_eq!((s.l, s.t, s.m), (vec![vec![2, 3], vec![1, 40]], "a".repeat(400) + "bc", [("a".to_string(), 2), ("n".to_string(), 1)].into())); }
     #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_nan() { assert_eq!(nan(), (false, false, true, true)); }
     #[test] #[ignore = "starts over: the map or the number would be asked, not the type"] fn t_set() { assert_eq!(set(), 1); }
     #[test] fn t_dedup() { assert_eq!(dedup(), 1); }
