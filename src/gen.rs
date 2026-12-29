@@ -388,11 +388,6 @@ fn box_key(t: &Type) -> String {
     if let Some(Type::TraitObject(o)) = args(t).first() { for b in &o.bounds { if let syn::TypeParamBound::Trait(t) = b { s.push(' '); s += &t.path.segments.last().unwrap().ident.to_string(); } } }
     s
 }
-/// The same with `Item = _`: rustc knows it, and all of its lifetimes.
-fn shadow_item(t: &Type) -> Type {
-    struct S; impl syn::visit_mut::VisitMut for S { fn visit_assoc_type_mut(&mut self, a: &mut syn::AssocType) { if a.ident == "Item" { a.ty = syn::parse_quote!(_); } } }
-    let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut S, &mut t); t
-}
 /// A function whose result is an iterator that only rustc has a name for: what it goes over.
 fn goes_over(ret: &Type) -> Option<Type> { if let Type::ImplTrait(i) = ret { iter_item(&i.bounds).filter(|x| !matches!(x, Type::Reference(r) if r.mutability.is_some())) } else { None } }
 /// `Trait` in `dyn Trait + Send`.
@@ -459,7 +454,6 @@ fn map_v(of: &Type, p: &str, e: &str, k: &str, v: &str, set: bool) -> String { l
 /// A function where a closure would do. A closure needs a second function to be called by.
 /// But a function cannot use the type parameters around it, and a closure can.
 fn native(body: &str) -> String { if any_open() { return format!("|a: Vec<V>| -> Option<V> {{ {body} }}"); } format!("{{ fn f__(a: Vec<V>) -> Option<V> {{ {body} }} f__ }}") }
-fn test_of(e: &str) -> String { if any_open() { return format!("|a: &[V]| -> bool {{ {e} }}"); } format!("{{ fn f__(a: &[V]) -> bool {{ {e} }} f__ }}") }
 fn value_of(e: &str) -> String { if any_open() { return format!("|| -> V {{ {e} }}"); } format!("{{ fn f() -> V {{ {e} }} f }}") }
 /// Expression of type `V` from `e: t`.
 fn to_v(t: &Type, e: &str) -> String {
@@ -551,8 +545,6 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
     if matches!((ty_name(t).as_str(), args(t).as_slice()), ("Range" | "RangeInclusive", [x]) if prim(x)) { return ref_v(t, e); }
     format!("::rustlive::lend!({e}, {sh})")
 }
-/// Expression of type `Option<bool>` that makes `p: &mut t` agree with `v: &V`.
-fn put_v(t: &Type, p: &str, v: &str) -> String { let from = from_v(t, "v").map_or("|v| { let _ = v; None }".into(), |f| format!("|v| {f}")); format!("rt::Of::put({p}, {v}, |x| {}, {from})?", see(t, "x", "false")) }
 /// How to look into one of the types above.
 fn shape_vt(t: &Type) -> String { format!("::rustlive::shape!({}; )", fixed(t)) }
 /// The type, as it is called where the code will stand.
@@ -1438,30 +1430,6 @@ impl Gen {
         } }
         for t in &self.p.types { if self.types.contains(&strip(&t.key)) { for v in &t.variants { for x in &v.ftypes { f.add(&t.module, x, 0); } } } }
         f.1
-    }
-    /// With every lifetime written out, or `None` if we cannot tell where they go.
-    fn spell(&self, module: &str, t: &Type) -> Option<String> {
-        struct S<'a>(&'a Gen, &'a str, bool);
-        impl syn::visit_mut::VisitMut for S<'_> {
-            fn visit_type_mut(&mut self, t: &mut Type) { if matches!(t, Type::Infer(_) | Type::BareFn(_) | Type::ImplTrait(_)) { self.2 = false; } syn::visit_mut::visit_type_mut(self, t); }
-            fn visit_type_path_mut(&mut self, t: &mut TypePath) {
-                syn::visit_mut::visit_type_path_mut(self, t);
-                let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
-                let p = &self.0.p;
-                let ty = if s[0] == "crate" { let k = s[1..].join("::"); p.tnames.get(&k).or_else(|| p.tnames.get(&format!("lib::{k}"))).or_else(|| p.tnames.get(&format!("main::{k}"))).copied() } else { p.type_at(self.1, &s) };
-                let n = ty.and_then(|i| match &p.types[i as usize].src { Some(Item::Struct(s)) => Some(s.generics.lifetimes().count()), Some(Item::Enum(s)) => Some(s.generics.lifetimes().count()), _ => None }).unwrap_or(0);
-                let n = if n == 0 && s.last().unwrap() == "Formatter" { 1 } else { n };
-                let last = t.path.segments.last_mut().unwrap();
-                if n == 0 || matches!(&last.arguments, syn::PathArguments::AngleBracketed(a) if a.args.iter().any(|a| matches!(a, syn::GenericArgument::Lifetime(_)))) { return; }
-                let given: Vec<TokenStream> = match &last.arguments { syn::PathArguments::AngleBracketed(a) => a.args.iter().map(|a| a.to_token_stream()).collect(), _ => vec![] };
-                let l = vec![quote::quote!('static); n];
-                last.arguments = syn::PathArguments::AngleBracketed(syn::parse2(quote::quote!(<#(#l,)* #(#given),*>)).unwrap());
-            }
-        }
-        let mut t = t.clone();
-        let mut s = S(self, module, true);
-        syn::visit_mut::VisitMut::visit_type_mut(&mut s, &mut t);
-        if s.2 { Some(forever(&t)) } else { None }
     }
     /// The same type, written so that it means the same in any module.
     fn qualify(&self, module: &str, t: &Type) -> Type {

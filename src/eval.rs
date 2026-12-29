@@ -43,6 +43,8 @@ pub trait Host {
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
     /// Could this function be interpreted?
     fn may(&self, _p: &Prog, _id: usize) -> bool { false }
+    /// Runs compiled code of the app, which may call a closure that it is given.
+    fn give(&self, _i: &mut In, f: Native, a: Vec<V>) -> Option<V> { crate::rt::give(f, a) }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
     /// The same, but only for the type parameters at hand.
@@ -126,7 +128,7 @@ impl In {
             let mut a: Vec<V> = self.stack.drain(nb..).collect::<Vec<V>>().into_iter().map(|v| self.lend(here(v), &mut back)).collect(); written_back(&mut a);
             let key = f.key.clone();
             self.host.note(&key); if aliased() { settle_aliases(&a); }
-            crate::again::did(); let r = crate::rt::give(n, a); if let Some(r) = &r { self.back(back, r)?; }
+            crate::again::did(); let r = self.host.clone().give(self, n, a); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
         if self.live && !direct && which.as_deref() != Some("!") && crate::prog::is_generic(f) {
@@ -143,7 +145,7 @@ impl In {
             let mut a: Vec<V> = had.iter().map(|v| self.lend(here(v.clone()), &mut back)).collect(); written_back(&mut a);
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }
             let loud = crate::again::calls_ours(&self.p, id, &a);
-            let r = crate::rt::give(n, a.clone()); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
+            let r = self.host.clone().give(self, n, a.clone()); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
             if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }

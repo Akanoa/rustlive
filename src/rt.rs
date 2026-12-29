@@ -129,8 +129,6 @@ pub fn parts(me: &Me, key: &'static str, v: V) -> Option<(u32, std::vec::IntoIte
     Some((d.var.get(), f.into_iter()))
 }
 pub(crate) fn is_var(v: &V, t: u32, var: u32) -> Option<V> { if let V::D(d) = &look(v.clone()) { if d.tid == t && d.var.get() == var { return Some(d.f.borrow().first().cloned().unwrap_or(V::Unit)); } } None }
-pub fn opt_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { is_var(v, OPTION, 0).is_some() || is_var(v, OPTION, 1).map_or(false, |x| f(&x)) }
-pub fn res_ok(v: &V, f: impl Fn(&V) -> bool, g: impl Fn(&V) -> bool) -> bool { match is_var(v, RESULT, 0) { Some(x) => f(&x), None => is_var(v, RESULT, 1).map_or(false, |x| g(&x)) } }
 pub(crate) fn list_of(v: V) -> Option<Vec<V>> { let V::A(a) = &look(v) else { return None }; let a = a.v.borrow().clone(); Some(a) }
 pub(crate) fn map_of(v: &V) -> Option<Vec<(V, V)>> {
     let v = look(v.clone());
@@ -142,14 +140,11 @@ pub fn items(l: Vec<V>) -> V { it(It::Own(l.into())) }
 /// An array: whoever gets one has a copy.
 pub fn array(v: V) -> V { if let V::A(a) = &v { return V::A(Rc::new(Arr { v: Items::new(a.v.take()), copy: true, part: false })); } v }
 pub fn range(a: V, b: V, inclusive: bool) -> V { V::Range(Rc::new((a, b, inclusive))) }
-pub fn range_ok(v: &V, inclusive: bool, f: impl Fn(&V) -> bool) -> bool { matches!(v, V::Range(r) if r.2 == inclusive && f(&r.0) && f(&r.1)) }
 pub fn map_ok(v: &V) -> bool { matches!(look(v.clone()), V::M(_)) }
 /// Arguments for the interpreter: lent by the function that was called, whatever we were doing.
 pub fn args(f: impl FnOnce() -> Vec<V>) -> Vec<V> { let _b = lend_to(None); f() }
 /// Turns a result into a value. If it borrows from the arguments, they stay alive with it.
 pub fn tied<X>(a: Option<Rc<Vec<V>>>, x: X, f: impl FnOnce(X) -> V) -> V { let _b = lend_to(a); f(x) }
-/// The name of a function of ours, where a pointer to one like that is needed.
-pub fn fn_ok(v: &V, ty: &str) -> bool { let V::FnP(i) = v else { return false }; let p = current(); p.fns.get(*i as usize).map_or(false, |f| reg().ptrs.iter().any(|p| p.0 == f.key && p.1 == ty)) }
 /// Somebody may keep a `&mut` to it for good.
 pub fn keeps(t: &Touch) { if let Some(V::Ext(x)) = &t.0 { x.keep(); } }
 /// And what an argument was put into for that.
@@ -168,14 +163,10 @@ pub fn housed(own: Option<Rc<Vec<V>>>, t: &Touch) -> Option<Rc<Vec<V>>> {
 pub fn with_text(own: Option<Rc<Vec<V>>>, s: &Str) -> Option<Rc<Vec<V>>> { if s.is_callers() { return own; } let mut l = own.map_or(vec![], |o| o.to_vec()); l.push(V::Str(s.clone())); Some(Rc::new(l)) }
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
 pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }
-pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }
 /// So many of them?
 pub fn many(v: &V, n: usize) -> bool { list_of(v.clone()).map_or(false, |l| l.len() == n) }
 pub fn grows(v: &V) -> bool { match v { V::A(a) => !a.part, V::Ext(x) => !matches!(x.open(), Some(V::A(a)) if a.part), _ => true } }
-pub fn vec_ok(v: &V, f: impl Fn(&V) -> bool) -> bool { if let V::A(a) = &look(v.clone()) { let x = a.v.first(); x.as_ref().map_or(true, f) } else { false } }
-pub fn tup_from<const K: usize>(v: V) -> Option<[V; K]> { tup_of(v, K)?.try_into().ok() }
 pub(crate) fn tup_of(v: V, n: usize) -> Option<Vec<V>> { let V::D(d) = &look(v) else { return None }; let f = d.f.borrow(); if d.tid != TUPLE || f.len() != n { return None; } Some(f.clone()) }
-pub fn tup_ok(v: &V, fs: &[&dyn Fn(&V) -> bool]) -> bool { if let V::D(d) = &look(v.clone()) { let f = d.f.borrow().clone(); d.tid == TUPLE && f.len() == fs.len() && f.iter().zip(fs).all(|(v, g)| g(v)) } else { false } }
 pub fn vals() -> Vec<V> { vec![] }
 pub fn pairs_v() -> Vec<(V, V)> { vec![] }
 /// The same for a `BTreeMap` or a `BTreeSet`.
@@ -200,8 +191,6 @@ paths!(PathBuf std::ffi::OsString);
 
 /// The same function. Only the pointer that it gets has another name.
 pub unsafe fn by_table(_: *const ()) -> V { unreachable!() }
-pub const unsafe fn opener<X>(f: fn(&X) -> V) -> Open { std::mem::transmute::<fn(&X) -> V, Open>(f) }
-pub const unsafe fn storer<X>(f: fn(&mut X, &V) -> Option<bool>) -> Store { std::mem::transmute::<fn(&mut X, &V) -> Option<bool>, Store>(f) }
 pub(crate) fn whole_as(v: &V, plain: bool, id: TypeId) -> Option<Got> {
     let (V::Ext(x), false) = (v, plain) else { return None };
     if x.is_a(id) { return Some(x.take_as(id)); }
@@ -1103,6 +1092,7 @@ impl Host for Auto {
     fn part(&self, of: &Ext, name: &str) -> Option<V> { reg().fields.get(name)?.iter().find_map(|f| of.part(f.1, f.2, f.3)) }
     fn put(&self, of: &Ext, name: &str, v: V) -> Option<bool> { let g = reg(); let (f, p) = g.fields.get(name)?.iter().find_map(|f| Some((f, of.find_as(f.1)?)))?; crate::again::did(); Some(!of.shared && unsafe { replace_at((p as *mut u8).add(f.2) as *mut (), v, f.3) }) }
     fn note(&self, s: &str) { *self.last.borrow_mut() = s.into(); }
+    fn give(&self, i: &mut In, f: Native, a: Vec<V>) -> Option<V> { let _on = Active::new(i); give(f, a) }
     fn pauses(&self) -> bool { self.y.get().is_some() }
     fn undo(&self, id: &str, v: V) -> Option<Vec<V>> { let f = *reg().undo.get(id)?; f(v) }
     fn instance(&self, me: &mut In, id: u32, key: &str, a: &[V], which: Option<&str>) -> Option<R> {

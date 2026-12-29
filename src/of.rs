@@ -592,17 +592,8 @@ pub trait Of: Sized {
     fn or_whole(v: V, f: impl FnOnce(V) -> Option<Self>) -> Option<Self> { if is_a(&v, Self::VT) { return made!(|p| whole_at(p, &v, Self::VT)); } f(v) }
     fn opt_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Option<Self>> { if is_a(&v, <Option<Self> as Known>::VT) { return made!(|p| whole_at(p, &v, <Option<Self> as Known>::VT)); } if is_var(&v, OPTION, 0).is_some() { return Some(None); } match f(is_var(&v, OPTION, 1)?) { Some(x) => Some(Some(x)), None => None } }
     fn res_from<Y>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<Y>) -> Option<Result<Self, Y>> { if is_a(&v, <Result<Self, Y> as Known>::VT) { return made!(|p| whole_at(p, &v, <Result<Self, Y> as Known>::VT)); } match is_var(&v, RESULT, 0) { Some(x) => match f(x) { Some(x) => Some(Ok(x)), None => None }, None => match g(is_var(&v, RESULT, 1)?) { Some(x) => Some(Err(x)), None => None } } }
-    fn vec_from(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { made!(|p| vec_by(p, v, Self::ROWS.vec, &|v, p| new(&f, v, p))) }
     fn all(l: Vec<V>, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { made!(|p| all_by(p, l, Self::ROWS.vec, &|v, p| new(&f, v, p))) }
-    /// A reference that compiled code may keep.
-    fn slice_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<&'static [Self]> where Self: 'static { made!(|p| slice_at(p, v, Self::ROWS, &|v, p| new(&from, v, p))) }
     fn pairs<B>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(Self, B)>> { let l = map_of(&v)?; let mut out = Vec::with_capacity(l.len()); for (k, v) in l { match (f(k), g(v)) { (Some(k), Some(v)) => out.push((k, v)), _ => return None } } Some(out) }
-    fn singles(v: V, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { if let V::A(a) = &look(v.clone()) { let l = a.v.borrow().clone(); return Of::all(l, f); } Of::all(map_of(&v)?.into_iter().map(|x| x.0).collect(), f) }
-    /// A function pointer that compiled code can call.
-    fn fn_from(v: V, ty: &str) -> Option<Self> {
-        let v = match v { V::FnP(i) => { let k = current().fns.get(i as usize)?.key.clone(); (reg().ptrs.iter().find(|p| p.0 == k && p.1 == ty)?.2)() } v => v };
-        if let Some(x) = made!(|p| whole_at(p, &v, Self::VT)) { return Some(x); } note_miss(&v, Self::VT.rust()); None
-    }
     /// `&T` where `&dyn Trait` is needed.
     fn dyn_from(name: &str, v: V, whole: impl Fn(V) -> Option<Self>) -> Option<Self> {
         if !dyn_ok(name, &v) { return whole(v); }
@@ -611,27 +602,10 @@ pub trait Of: Sized {
         for b in g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)) { if let Some(x) = (b.2)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }
         None
     }
-    /// It is borrowed if it lives elsewhere.
-    fn cow_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<std::borrow::Cow<'static, Self>> where Self: Clone + 'static {
-        if is_a(&v, <std::borrow::Cow<'static, Self> as Known>::VT) { return Of::take(v); }
-        if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <Self as Of>::ptr_to(&v) { e.keep(); return Some(std::borrow::Cow::Borrowed(unsafe { &*p })); } } }
-        match from(v) { Some(x) => Some(std::borrow::Cow::Owned(x)), None => None }
-    }
-    /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
-    fn box_from(name: &str, v: V) -> Option<Self> { made!(|p| box_at(p, name, v, Self::VT)) }
-    /// For `&Vec<T>`, `&mut Option<T>` and the like.
-    fn arg_as(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: impl Fn(Self) -> V) -> Option<Arg<Self>> { Arg::of(arg_by(v, mutable, <Self as crate::any::Shape>::TABLE, &|v, p| new(&from, v, p), by(to))) }
-    /// For `&[T]`.
-    fn list_arg(v: V, mutable: bool, from: impl Fn(V) -> Option<Self>, to: impl Fn(Vec<Self>) -> V) -> Option<List<Self>> { match slice_arg(v, mutable, Self::ROWS, &|v, p| new(&from, v, p), by(to)) { Some(s) => Some(List(s, PhantomData)), None => None } }
     fn hold(a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> { match a.0.hold(mutable) { Some((p, t)) => Some((p as *mut Self, t)), None => None } }
     fn house(a: Arg<Self>) -> Option<(*mut Self, Touch)> { match a.0.house() { Some((p, t)) => Some((p as *mut Self, t)), None => None } }
-    fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> { match a.0.hold(mutable, Self::ROWS) { Some((p, n, t)) => Some((std::ptr::slice_from_raw_parts_mut(p as *mut Self, n), t)), None => None } }
-    fn house_list(a: List<Self>) -> Option<(*mut [Self], Touch)> { match a.0.house(Self::ROWS) { Some((p, n, t)) => Some((std::ptr::slice_from_raw_parts_mut(p as *mut Self, n), t)), None => None } }
-    fn stay_list(a: List<Self>) -> Option<*mut [Self]> { match a.0.stay(Self::ROWS) { Some((p, n)) => Some(std::ptr::slice_from_raw_parts_mut(p as *mut Self, n)), None => None } }
     /// `&T` out of an argument, for good.
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { unsafe { &mut *(a.0.stays() as *mut Self) } }
-    /// `&mut T`: what is written there has to be seen by whoever has it, so a copy would not do.
-    fn stay_there(a: Arg<Self>) -> Option<&'static mut Self> where Self: 'static { let r = a.0.stays_there()?; Some(unsafe { &mut *(r as *mut Self) }) }
     /// A field, or an element: `v` is what the interpreter now has in it.
     fn put(p: &mut Self, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> { let q = at(p); unsafe { put_by(q, v, Self::VT, &|| see(&*(q as *const Self)), &|v, p| new(&from, v, p)) } }
     /// The whole value was replaced, by another variant for instance.
