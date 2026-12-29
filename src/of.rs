@@ -244,22 +244,22 @@ pub const BOOK: (Give, Make) = (book_to, book_make);
 /// A `&T` or `&mut T` for compiled code: the real thing if it lives in memory.
 /// A value we had to build goes back to its owner afterwards, with whatever the
 /// call changed.
-pub struct Raw { pub p: *mut (), pub v: V, how: Back, vt: &'static Vt }
+pub struct Raw { pub p: *mut (), pub v: V, how: Back, vt: &'static Vt, /** When it was made, see `moving`. */ id: u64 }
 #[derive(Clone, Copy)]
 enum Back { /** That is where it lives. `true`: it may be changed. */ There(bool), /** It was made for this, and nobody would see what changes. */ No, By(Give), Open, /** It changed where it is, by way of a pointer. */ Seen, /** Somebody else has it now. */ Taken }
 impl Drop for Raw { #[inline(never)] fn drop(&mut self) { unsafe { match self.how {
     Back::There(true) => match &self.v { V::Ext(x) => x.touched(), V::S(s) => s.wrote(), _ => {} },
-    Back::By(f) => { let n = f(self.p, self.vt); self.vt.free(self.p); graft(&self.v, n); }
+    Back::By(f) => { let _m = moved(self.id); let n = f(self.p, self.vt); self.vt.free(self.p); graft(&self.v, n); }
     // `n` is emptied into `v`. By then nobody else may have it, who would write that back.
-    Back::Open => { let n = if let V::Ext(x) = Ext::owned(self.p, self.vt) { x.open() } else { None }; if let Some(n) = n { graft(&self.v, n) } }
+    Back::Open => { let _m = moved(self.id); let n = if let V::Ext(x) = Ext::owned(self.p, self.vt) { x.open() } else { None }; if let Some(n) = n { graft(&self.v, n) } }
     Back::Seen => { if let V::Ext(x) = &self.v { x.touched() } self.vt.end(self.p); }
     Back::No => self.vt.end(self.p),
     Back::There(false) | Back::Taken => {}
 } } } }
 impl Raw {
-    pub fn there(p: *mut (), v: V, mutable: bool, vt: &'static Vt) -> Raw { Raw { p, v, how: Back::There(mutable), vt } }
+    pub fn there(p: *mut (), v: V, mutable: bool, vt: &'static Vt) -> Raw { Raw { p, v, how: Back::There(mutable), vt, id: 0 } }
     /// Made for this call.
-    pub fn made(v: V, vt: &'static Vt, make: &mut dyn FnMut(*mut ()) -> bool) -> Option<Raw> { let p = vt.room(); if !make(p) { unsafe { vt.free(p) }; return None; } Some(Raw { p, v, how: Back::No, vt }) }
+    pub fn made(v: V, vt: &'static Vt, make: &mut dyn FnMut(*mut ()) -> bool) -> Option<Raw> { let p = vt.room(); let (ok, id) = moving(|| make(p)); if !ok { unsafe { vt.free(p) }; return None; } Some(Raw { p, v, how: Back::No, vt, id }) }
     fn back(mut self, how: Back) -> Raw { self.how = how; self }
     pub fn seen(self) -> Raw { self.back(Back::Seen) }
     fn is_there(&self) -> bool { matches!(self.how, Back::There(_)) }
@@ -281,6 +281,8 @@ impl Raw {
         if a.is_there() { a.how = Back::There(false); let v = &a.v; return Some((a.p, Touch(match v { _ if mutable => Some(v.clone()), V::S(_) => Some(arr(vec![v.clone()])), _ => None }))); }
         // Nobody would see what changes in it.
         if mutable { return None; }
+        // One of ours that has fields is there for as long as somebody has the result, and found there by the next reference.
+        if a.in_fields() { let (p, e) = a.placed_in(); return Some((p, Touch(Some(arr(vec![e]))))); }
         if intact(&a.v) { let vt = a.vt; let p = a.out(); let e = Ext::owned(p, vt); if let V::Ext(o) = &e { o.made.set(true); } return Some((p, Touch(Some(arr(vec![e]))))); }
         Some((a.left(), Touch(None)))
     }
@@ -288,7 +290,7 @@ impl Raw {
     /// and the value that it was built from shows what is in there from now on.
     #[inline(never)]
     pub fn house(self) -> Option<(*mut (), Touch)> {
-        let a = self.kept(); if a.is_there() { return a.hold(true); }
+        let a = self.kept(); let _m = moved(a.id); if a.is_there() { return a.hold(true); }
         let (vt, name, v) = (a.vt, a.vt.rust(), look(a.v.clone()));
         // For a `S` that is a `&mut Names`: only the reference was made for this, and what it points to is where it was.
         if let (V::Ext(_), true) = (&v, name.starts_with("&mut ")) { return Some((a.out(), Touch(Some(v)))); }
@@ -309,17 +311,21 @@ impl Raw {
     pub fn left(mut self) -> *mut () {
         // Not the value that it was made from: that may be a lock.
         if self.is_there() { self.how = Back::There(false); return self.p; }
-        let (vt, v) = (self.vt, self.v.clone()); let p = self.out();
+        let _m = moved(self.id); let (vt, v) = (self.vt, self.v.clone()); let p = self.out();
         if !intact(&v) { let n = unsafe { see_at(p, false, vt) }; let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
         p
     }
     /// The same, and it is found in there from now on: `a.doc as *const _ == b.doc as *const _`.
     #[inline(never)]
     pub fn placed(self) -> *mut () {
-        let v = look(self.v.clone()); if self.is_there() || !matches!(v, V::D(_)) || self.vt.open.is_none() { return self.stays(); }
-        let vt = self.vt; let p = self.out(); let e = Ext::owned(p, vt);
-        if let V::Ext(n) = &e { n.keep(); if let Some(seen) = n.open() { if let V::D(_) = seen { graft(&v, seen); n.shows(v.clone()); has_place(&v, &e); } } }
-        std::mem::forget(e); p
+        if !self.in_fields() { return self.stays(); }
+        let (p, e) = self.placed_in(); if let V::Ext(n) = &e { n.keep(); } std::mem::forget(e); p
+    }
+    fn in_fields(&self) -> bool { !self.is_there() && self.vt.open.is_some() && matches!(look(self.v.clone()), V::D(_)) }
+    fn placed_in(self) -> (*mut (), V) {
+        let _m = moved(self.id); let (v, vt) = (look(self.v.clone()), self.vt); let p = self.out(); let e = Ext::owned(p, vt);
+        if let V::Ext(n) = &e { if let Some(seen) = n.open() { if let V::D(_) = seen { graft(&v, seen); n.shows(v.clone()); has_place(&v, &e); } } }
+        (p, e)
     }
     /// And if nobody knows for how long.
     #[inline(never)]

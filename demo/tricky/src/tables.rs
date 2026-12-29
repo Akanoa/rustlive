@@ -90,6 +90,7 @@ pub fn d() -> (bool, String) { let mut d = Doc { n: vec![1], name: "d".into() };
 impl PartialEq for Node<'_> { fn eq(&self, o: &Self) -> bool { (self.id, self.doc as *const _) == (o.id, o.doc as *const _) } }
 impl<'a> Node<'a> { fn last(&self) -> Option<Self> { self.d.last.map(|i| self.doc.node(i).unwrap()) } fn first(&self) -> Option<Self> { self.d.last.map(|_| self.doc.node(self.id + 1).unwrap()) } fn both(&self) -> (Option<Self>, Option<Self>) { (self.first(), self.last()) } }
 impl Doc { fn node(&self, id: usize) -> Option<Node<'_>> { self.nodes.get(id).map(|d| Node { id, doc: self, d }) } fn root(&self) -> Node<'_> { Node { id: 0, d: &self.nodes[0], doc: self } } }
+fn last_of(d: &Doc) -> Node<'_> { let p = d as *const Doc; unsafe { (*p).root().last().unwrap_or((*p).root()) } } pub fn far(n: usize) -> (bool, usize) { let mut d = make(n); let k = raw(&d, 0); let r = d.root(); let l = last_of(&d); let s = r.last().map_or(l == r, |x| x == l) && l.d.name.len() == last_of(&d).d.name.len() && r.d.name == "0"; let m = d.root().d.name.len() + r.d.name.len(); d.nodes.truncate(1); (s, k + m) }
 fn raw(d: &Doc, n: usize) -> usize { let p = d as *const Doc; unsafe { (*p).nodes.len() + n } }
 fn same(d: &Doc) -> bool { let (a, b) = d.root().both(); a == b }
 fn make(n: usize) -> Doc { let mut d = Doc { nodes: vec![], ns: Ns::default() }; for i in 0..n { let k = raw(&d, i); d.nodes.push(Data { up: None, last: if i == 0 && n > 1 { Some(n - 1) } else { None }, name: format!("{k}") }); } d }
@@ -142,5 +143,6 @@ mod tests {
     #[test] fn t_same_place() { use places::one::*; assert_eq!((a(), b(), c(), d()), ((true, false, true), (true, false, 2), (1, 6), (true, "Doc { n: [1, 5, 6], name: \"d!\" }".into()))); }
     #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
     #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
+    #[test] fn t_far() { use places::moved::far; assert_eq!((far(1), far(2), far(3)), ((true, 3), (true, 4), (true, 5))); }
     #[test] fn t_moved() { use places::moved::*; assert_eq!((go(1).0, go(2).0, go(3).0, at(2), at(3)), (true, true, false, (true, 4), (false, 5))); assert_eq!(go(2).1, r#"Doc { nodes: [Data { up: None, last: Some(1), name: "0" }, Data { up: None, last: None, name: "2" }], ns: Ns { v: ["2"] } }"#); }
 }

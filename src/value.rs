@@ -399,13 +399,12 @@ thread_local!(/** What is dropped now was replaced by what is in memory, and has
 struct Older(bool);
 impl Drop for Older { fn drop(&mut self) { OLD.with(|o| o.set(self.0)); } }
 impl Drop for Ending { fn drop(&mut self) { ENDING.with(|e| e.set(self.0)); } }
-/// While something of ours goes into memory for good: whoever has a part of it is told where that is, see `follow`.
-pub(crate) struct Moving((u64, u64), u64);
-impl Moving {
-    pub(crate) fn new() -> Moving { let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() }); Moving(FLUSH.with(|f| f.replace((id, 0))), id) }
-    /// It is there, and is looked at as long as somebody has this.
-    pub(crate) fn over(self) -> Stored { FLUSH.with(|f| f.set((self.0.0, self.1))); Stored(self.0) }
+/// While something of ours goes into memory. Whoever has a part of it is told where that is when it is looked at again, see `follow`.
+pub(crate) fn moving<X>(f: impl FnOnce() -> X) -> (X, u64) {
+    let id = FLUSHES.with(|n| { n.set(n.get() + 1); n.get() }); let _back = Stored(FLUSH.with(|f| f.replace((id, 0)))); (f(), id)
 }
+/// And now it is looked at, as long as somebody has this.
+pub(crate) fn moved(id: u64) -> Stored { FLUSH.with(|f| { let was = f.get(); if id != 0 { f.set((was.0, id)); } Stored(was) }) }
 /// Until it was read again, that was the last time that something was written.
 pub(crate) struct Stored((u64, u64));
 impl Drop for Stored { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
