@@ -63,7 +63,7 @@ impl Drop for Forget { fn drop(&mut self) { FORGET.with(|f| f.set(false)); } }
 /// The arguments as they are now: what the interpreter has of them, it may change in place.
 pub fn kept(v: &V) -> V {
     match v {
-        V::S(s) => string(s.borrow().clone()),
+        V::S(s) => V::S(Rc::new(s.like())),
         V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().iter().map(kept).collect()), copy: a.copy, part: false })),
         V::D(d) => V::D(Rc::new(Data { tid: d.tid, var: Cell::new(d.var.get()), f: RefCell::new(d.f.borrow().iter().map(kept).collect()) })),
         V::M(m) => V::M(Rc::new(MapV { m: Pairs::new(m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), kept(v))).collect()), set: m.set })),

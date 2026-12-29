@@ -78,6 +78,8 @@ impl Text {
         if x.len() <= short() { return Text::new(x.clone()); }
         Text { s: RefCell::default(), at: RefCell::new(Some(Spot { p: x as *const String as *mut String, of: Ctx::now(shared) })) }
     }
+    /// Another one with the same text, or in the same place.
+    pub fn like(&self) -> Text { match &*self.at.borrow() { Some(a) => Text { s: RefCell::default(), at: RefCell::new(Some(Spot { p: a.p, of: a.of.clone() })) }, None => Text::new(self.s.borrow().clone()) } }
     pub fn is_view(&self) -> bool { self.at.borrow().is_some() }
     /// Nobody changed what is there, so there is nothing to write.
     pub fn is_at(&self, p: *const ()) -> bool { self.at.borrow().as_ref().map_or(false, |a| a.p as *const () == p) }

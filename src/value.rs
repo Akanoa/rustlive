@@ -185,7 +185,7 @@ pub struct Ext {
     /// The arguments of the call that returned this reference. They keep it valid.
     owner: Option<Rc<Vec<V>>>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Ctx { mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>> }
 impl Ctx {
     pub fn now(shared: bool) -> Ctx { CTX.with(|c| match &*c.borrow() { Some(c) => Ctx { mem: c.mem.clone(), root: c.root.clone(), shared: shared || c.shared, owner: c.owner.clone() }, None => Ctx { shared, ..Ctx::default() } }) }
