@@ -88,13 +88,22 @@ pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new
 /// `pub use Colour as Color`: rustc says the one, and the wrapper has the other.
 static ALSO: std::sync::RwLock<std::collections::BTreeSet<(String, String)>> = std::sync::RwLock::new(std::collections::BTreeSet::new());
 fn also(a: &Ident, b: &Ident) -> bool { let l = ALSO.read().unwrap_or_else(|e| e.into_inner()); !l.is_empty() && { let k = (a.to_string(), b.to_string()); l.contains(&k) || l.contains(&(k.1, k.0)) } }
+/// What was asked once about types.
+#[derive(Default)]
+pub struct Said { could: HashMap<(String, String), bool>, flat: HashMap<(usize, usize), Rc<str>> }
+thread_local!(static SAID: std::cell::RefCell<Said> = std::cell::RefCell::default());
+impl Said {
+    pub fn first() { SAID.with(|_| {}); }
+    /// For the next thread, which nobody shares it with.
+    pub fn leave() -> Said { let mut s = SAID.try_with(|s| std::mem::take(&mut *s.borrow_mut())).unwrap_or_default(); s.flat.retain(|_, s| Rc::strong_count(s) == 1); s }
+    pub fn enter(self) { SAID.with(|s| *s.borrow_mut() = self); }
+}
 /// Can a wrapper that takes these be the one that rustc means? It says so by the types, unless
 /// one of them has a name that only the function around it knows, or none at all.
 pub fn could(want: &str, have: &str) -> bool {
-    thread_local!(static KNOWN: std::cell::RefCell<HashMap<(String, String), bool>> = std::cell::RefCell::default());
     if want == have { return true; }
     let k = (want.to_string(), have.to_string());
-    if let Some(b) = KNOWN.with(|l| l.borrow().get(&k).copied()) { return b; }
+    if let Some(b) = SAID.with(|l| l.borrow().could.get(&k).copied()) { return b; }
     fn open(t: &Type) -> bool { match t { Type::Infer(_) | Type::ImplTrait(_) | Type::TraitObject(_) | Type::Verbatim(_) | Type::BareFn(_) => true, Type::Path(p) => p.qself.is_some() || p.path.segments.len() == 1 && { let i = p.path.segments[0].ident.to_string(); i.ends_with("__") || i == "Dyn" || i == "Self" || i.starts_with("Impl") || i.len() < 3 && i.starts_with(|c: char| c.is_uppercase()) || i.chars().all(|c| c.is_uppercase() || c == '_') }, _ => false } }
     // `args(list.iter().map(|x| ..))`: nobody can write that type down, so the wrapper is the one for any iterator.
     fn nameless(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.segments.len() > 2 && p.path.segments[1].ident == "iter") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "Dyn") }
@@ -118,10 +127,10 @@ pub fn could(want: &str, have: &str) -> bool {
     // Written without its spaces, `&mut X` would not be one.
     let read = |s: &str| read(&s.replace("&mut", "&mut ").replace("dyn", "dyn "));
     let r = match (read(want), read(have)) { (Some(a), Some(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| same(a, b)), _ => true };
-    KNOWN.with(|l| l.borrow_mut().insert(k, r)); r
+    SAID.with(|l| l.borrow_mut().could.insert(k, r)); r
 }
 /// The types that a wrapper takes, as `flat` writes them.
-pub fn flat_args(s: &'static str) -> Rc<str> { thread_local!(static KNOWN: std::cell::RefCell<HashMap<(usize, usize), Rc<str>>> = std::cell::RefCell::default()); KNOWN.with(|l| l.borrow_mut().entry((s.as_ptr() as usize, s.len())).or_insert_with(|| flat(s).into()).clone()) }
+pub fn flat_args(s: &'static str) -> Rc<str> { SAID.with(|l| l.borrow_mut().flat.entry((s.as_ptr() as usize, s.len())).or_insert_with(|| flat(s).into()).clone()) }
 /// An iterator of `std` that compiled code cannot get from us: we have only made our own. For the
 /// others see `goes!` in `any.rs`.
 pub fn only_ours(t: &Type) -> bool {

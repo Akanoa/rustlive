@@ -242,6 +242,10 @@ pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X { let _
 /// The same for as long as this lives.
 pub struct Lent(Option<Ctx>);
 impl Drop for Lent { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
+/// All that is used here has to be there before a value of the app that is dropped when the thread ends.
+pub fn first() { CTX.with(|_| {}); MOVED.with(|_| {}); PLACES.with(|_| {}); ALIASES.with(|_| {}); WENT.with(|_| {}); WATCHED.with(|_| {}); PUT_IN.with(|_| {}); SETTLING.with(|_| {}); WAYS.with(|_| {}); SEEN.with(|_| {}); }
+/// The thread ends.
+pub fn last() { let _ = CTX.try_with(|c| c.take()); }
 pub fn lend_to(owner: Option<Rc<Vec<V>>>) -> Lent { Lent(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() })))) }
 thread_local! {
     /// There have been values here for which it matters when they are dropped.
@@ -1278,9 +1282,9 @@ pub fn error(msg: impl AsRef<str>, kind: &str, cause: V) -> V { data(ERROR, 0, v
 
 /// Types of the app that have no lifetime.
 pub static FREE: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+thread_local!(static SEEN: RefCell<std::collections::HashMap<TypeId, bool>> = RefCell::default());
 /// Could there be something borrowed in it? What we do not know may well have.
 fn borrows(vt: &'static Vt) -> bool {
-    thread_local!(static SEEN: RefCell<std::collections::HashMap<TypeId, bool>> = RefCell::default());
     if let Some(b) = SEEN.with(|s| s.borrow().get(&vt.id).copied()) { return b; }
     let n = (vt.ty)();
     let known = FREE.lock().unwrap_or_else(|e| e.into_inner());

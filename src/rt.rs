@@ -89,14 +89,27 @@ impl Conv for String {
 /// Stands in for a type that has no name (a query row, a closure's type, a type
 /// parameter) wherever compiled code only passes it along.
 #[derive(Clone)]
-pub struct Dyn(pub V, usize);
+pub struct Dyn(pub V, Out);
+/// The crate that a `Dyn` belongs to, and how many of its thread there still are.
+struct Out(&'static Away);
+struct Away { me: usize, n: std::sync::atomic::AtomicIsize }
+thread_local!(static AWAY: RefCell<Vec<Option<&'static Away>>> = const { RefCell::new(vec![]) });
+impl Out {
+    fn new() -> Out { let a = AWAY.with(|a| *mine(&mut a.borrow_mut()).get_or_insert_with(|| Box::leak(Box::new(Away { me: cur(), n: Default::default() })))); a.add(1); Out(a) }
+    /// Who has it gives it back as soon as a call is over.
+    fn lent() -> Out { let o = Out::new(); o.0.add(-1); o }
+}
+// Mostly it is the thread that made it, so this does not have to be exact otherwise.
+impl Away { #[inline(always)] fn add(&self, k: isize) { self.n.store(self.n.load(Relaxed) + k, Relaxed); } }
+impl Clone for Out { fn clone(&self) -> Out { self.0.add(1); Out(self.0) } }
+impl Drop for Out { fn drop(&mut self) { self.0.add(-1); } }
 unsafe impl Send for Dyn {} // see `OneThread`
 unsafe impl Sync for Dyn {}
-impl Dyn { fn text(&self, f: &mut std::fmt::Formatter, debug: bool) -> std::fmt::Result { let _in = within(self.1); let mut run = || In::new(current(), Rc::new(Auto::default())).print(&self.0, f, debug); let r = if room() { run() } else { roomy(run).expect("a stack") }; r.unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })) } }
+impl Dyn { fn text(&self, f: &mut std::fmt::Formatter, debug: bool) -> std::fmt::Result { let _in = within(self.1.0.me); let mut run = || In::new(current(), Rc::new(Auto::default())).print(&self.0, f, debug); let r = if room() { run() } else { roomy(run).expect("a stack") }; r.unwrap_or_else(|e| panic!("rustlive: {}", match *e { Ctl::Unsupported(s) => format!("not supported: {s}"), _ => "printing failed".into() })) } }
 impl std::fmt::Display for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, false) } }
 impl std::fmt::Debug for Dyn { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.text(f, true) } }
 impl std::error::Error for Dyn {}
-impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, cur())) } fn ok(_: &V) -> bool { true } by_address!(Dyn); }
+impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.clone() } fn from_v(v: V) -> Option<Dyn> { Some(Dyn(v, Out::new())) } fn ok(_: &V) -> bool { true } by_address!(Dyn); }
 
 /// `Cow::Borrowed` is a text that nobody owns here either, and some ask which one it is.
 pub fn cow(v: V) -> Option<std::borrow::Cow<'static, str>> { match look(v.clone()) { s @ V::Str(_) => leak(&s).map(std::borrow::Cow::Borrowed), _ => str_arg(&v).map(|s| std::borrow::Cow::Owned(s.to_string())) } }
@@ -112,7 +125,6 @@ pub fn str_ok(v: &V) -> bool { match v { V::Str(_) | V::S(_) => true, V::Ext(x) 
 /// For compiled code that wants a `&'static str`, or whose result borrows from a
 /// string argument. Each distinct text is kept once.
 pub fn leak(v: &V) -> Option<&'static str> {
-    thread_local!(static KEPT: RefCell<std::collections::HashSet<&'static str>> = RefCell::default());
     let s = str_arg(v)?; if let Some(s) = s.lasts() { return Some(s); }
     Some(KEPT.with(|k| { let mut k = k.borrow_mut(); if let Some(x) = k.get(&*s) { return *x; } let x: &'static str = Box::leak(s.to_string().into_boxed_str()); k.insert(x); x }))
 }
@@ -259,7 +271,7 @@ pub fn formatting<R>(v: &V, g: impl FnOnce(&'static mut std::fmt::Formatter<'sta
 pub fn formatter_ok(v: &V) -> bool { crate::eval::pen(v).is_some() }
 pub use crate::eval::{pen, tell, told};
 /// `&dyn Debug`: whatever it is, the interpreter can print it.
-pub fn printed(v: V) -> &'static Dyn { Box::leak(Box::new(Dyn(v, cur()))) }
+pub fn printed(v: V) -> &'static Dyn { Box::leak(Box::new(Dyn(v, Out::lent()))) }
 pub fn prints(v: &V, debug: bool) -> bool { match v { V::Clo(_) | V::FnP(_) | V::Ctor(..) => false, V::Ext(x) => x.opens() || x.shown(debug).is_some(), _ => true } }
 /// `Box Shape Send` for a `Box<dyn Shape + Send>`, as the generator calls the ways to make one.
 pub fn boxed_dyn(t: &str) -> Option<String> {
@@ -447,7 +459,6 @@ impl Me {
     /// but `mdbook_core::config::Config` in all other crates.
     pub fn name(&self, key: &'static str) -> &'static str {
         if self.0.load(Acquire) == cur() { return key; }
-        thread_local!(static FAR: RefCell<HashMap<(usize, usize, usize), &'static str>> = RefCell::default());
         FAR.with(|f| *f.borrow_mut().entry((self.1.as_ptr() as usize, key.as_ptr() as usize, key.len())).or_insert_with(|| Box::leak(format!("{}::{}", self.1, key.trim_start_matches("lib::")).into_boxed_str())))
     }
     pub fn tid(&self, key: &'static str) -> u32 { tid(self.name(key)) }
@@ -485,6 +496,57 @@ fn held(g: u64) -> Option<String> {
 struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
 // A tree as deep as the code, which may be too deep for what the thread has left.
 impl Drop for Live { fn drop(&mut self) { let p = unsafe { std::mem::ManuallyDrop::take(&mut self.prog) }; roomy(move || drop(p)); } }
+/// What a thread has when it ends, for the next one: see `hand.rs`.
+struct Left { live: Vec<Option<Live>>, reg: Vec<Option<(usize, Rc<Reg>)>>, made: HashMap<usize, Rc<Reg>>, files: crate::hand::Files, said: crate::sure::Said }
+// Nobody else has any of it: `leave` looks at that.
+unsafe impl Send for Left {}
+static LEFT: std::sync::Mutex<Vec<Left>> = std::sync::Mutex::new(vec![]);
+/// The first to go when a thread ends, because it was the last to come.
+struct Leaves;
+thread_local!(static LEAVES: Leaves = const { Leaves });
+impl Drop for Leaves { fn drop(&mut self) { OVER.with(|o| o.set(true)); let _ = std::panic::catch_unwind(leave); } }
+fn leave() -> Option<()> {
+    let live = LIVE.try_with(|l| std::mem::take(&mut *l.borrow_mut())).ok()?;
+    let mut reg = REG.try_with(|r| std::mem::take(&mut *r.borrow_mut())).ok()?;
+    // What was made for calls that are over. Some of it may be gone already.
+    crate::again::leave(); crate::value::last();
+    let _ = LENT_FNS.try_with(|l| std::mem::take(&mut *l.borrow_mut())); let _ = KNOWN.try_with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let _ = LOCALS.try_with(|l| std::mem::take(&mut *l.borrow_mut()));
+    // Somebody still has a value or a closure of ours, in a `static` or a `thread_local!` of the app.
+    if AWAY.try_with(|a| a.borrow().iter().flatten().any(|a| a.n.load(Relaxed) != 0)).ok()? { return None; }
+    for l in live.iter().flatten() { if Rc::strong_count(&l.prog) != 1 || Rc::weak_count(&l.prog) != 0 { return None; } }
+    for l in live.iter().flatten() { for g in &l.prog.globals { let v = g.val.take(); drop(v); } }
+    for r in &mut reg { if r.as_ref().map_or(false, |r| Rc::strong_count(&r.1) != 1) { *r = None; } }
+    let mut made = MADE.try_with(|l| std::mem::take(&mut *l.borrow_mut())).unwrap_or_default(); made.retain(|_, r| Rc::strong_count(r) == 1);
+    let files = crate::hand::leave()?;
+    let mut l = LEFT.lock().ok()?;
+    // As many as there are at a time, and not those of a thousand threads.
+    if l.len() < 32 { l.push(Left { live, reg, made, files, said: crate::sure::Said::leave() }); }
+    Some(())
+}
+thread_local! {
+    /// The thread ends, and there is nothing any more to interpret with.
+    static OVER: Cell<bool> = const { Cell::new(false) };
+    static KEPT: RefCell<std::collections::HashSet<&'static str>> = RefCell::default();
+    static FAR: RefCell<HashMap<(usize, usize, usize), &'static str>> = RefCell::default();
+    static ALL: RefCell<((usize, usize), HashMap<String, Vec<usize>>)> = RefCell::default();
+}
+/// They go in the other order. So what is needed to interpret something, or by `leave`, has to be there before `LEAVES`,
+/// and that before a value of the app that is dropped at the end, by a function that may have been edited.
+fn begins() {
+    MISS.with(|_| {}); KEPT.with(|_| {}); FAR.with(|_| {}); ALL.with(|_| {}); ACTIVE.with(|_| {}); LENT_FNS.with(|_| {}); KNOWN.with(|_| {}); LOCALS.with(|_| {}); MADE.with(|_| {}); AWAY.with(|_| {});
+    crate::again::first(); crate::value::first(); crate::stacks::first(); crate::sure::Said::first();
+    LEAVES.with(|_| {});
+}
+/// Takes over what a thread has left.
+fn enter() {
+    let Some(l) = LEFT.lock().ok().and_then(|mut l| l.pop()) else { return };
+    if !crate::hand::enter(l.files) { return; }
+    for (i, x) in l.live.iter().enumerate() { if let Some(x) = x { let _in = within(i); crate::value::ways(&x.prog.ways); } }
+    l.said.enter(); MADE.with(|x| *x.borrow_mut() = l.made);
+    LIVE.with(|x| *x.borrow_mut() = l.live); REG.with(|x| if x.borrow().is_empty() { *x.borrow_mut() = l.reg; });
+    begins();
+}
 thread_local! {
     static LIVE: RefCell<Vec<Option<Live>>> = const { RefCell::new(vec![]) };
     static REG: RefCell<Vec<Option<(usize, Rc<Reg>)>>> = const { RefCell::new(vec![]) };
@@ -645,12 +707,12 @@ fn start() -> Live {
         let m = module(&base, &f);
         p.dirs.insert(m.clone(), Path::new(s.src).join(rel).parent().unwrap().into());
         let t = std::fs::read_to_string(&f).unwrap_or_default();
-        if let Ok(mut x) = syn::parse_file(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
+        if let Ok(mut x) = crate::hand::read(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
         text.insert(Path::new(s.src).join(rel), t);
     }
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
     for (m, x) in l { p.load(&m, x); }
-    p.finish(); p.stale.clear();
+    crate::hand::done(); p.finish(); p.stale.clear();
     crate::value::FREE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).extend(p.types.iter().filter(|t| match &t.src { Some(syn::Item::Struct(s)) => s.generics.lifetimes().next().is_none(), Some(syn::Item::Enum(s)) => s.generics.lifetimes().next().is_none(), _ => false }).map(|t| t.key.trim_start_matches("lib::").trim_start_matches("main::").to_string()));
     p.known = p.types.iter().filter_map(|t| Some((t.key.clone(), t.src.clone()?))).collect();
     for (k, f) in &reg.fns { if let Some(i) = p.fnames.get(*k) { p.fns[*i as usize].native.set(Some(*f)); } }
@@ -669,6 +731,7 @@ fn start() -> Live {
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
+    begins();
     Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
@@ -689,10 +752,11 @@ fn sync(l: &mut Live) {
         let new = std::fs::read_to_string(f).unwrap_or_default();
         if new.is_empty() { l.seen.remove(f); continue; }
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
-        let parsed = crate::parse_text(f, crate::without_tests(&new));
+        let parsed = crate::said(f, crate::hand::read(crate::without_tests(&new)));
         l.text.insert(f.clone(), new);
         match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(_) if syn::parse_file(&std::fs::read_to_string(base().join(f.strip_prefix(&l.root).unwrap_or(f))).unwrap_or_default()).is_err() => {} Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
+    crate::hand::done();
     let mut why = away;
     let mut changed = p.finish();
     // Nothing new here, maybe in another crate? Then there is nothing new to say.
@@ -761,7 +825,7 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
 fn crates() -> PathBuf { std::env::var_os("LIVE_BASE").map_or_else(|| PathBuf::from(app().setup.base), PathBuf::from) }
 fn base() -> PathBuf { crates().join(app().setup.at).join("src") }
 /// The program as of now.
-pub fn current() -> Rc<Prog> { LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = mine(&mut l); if l.as_ref().map_or(false, |l| l.gen == GEN.load(Relaxed)) || room() { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) } else { /* It is read here, and that takes more than a thread may have. */ roomy(|| { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) }).expect("stack overflow") } } Err(_) => panic!("rustlive is still loading") }) }
+pub fn current() -> Rc<Prog> { if LIVE.with(|l| l.try_borrow().map_or(false, |l| l.is_empty())) { enter(); } LIVE.with(|l| match l.try_borrow_mut() { Ok(mut l) => { let l = mine(&mut l); if l.as_ref().map_or(false, |l| l.gen == GEN.load(Relaxed)) || room() { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) } else { /* It is read here, and that takes more than a thread may have. */ roomy(|| { let l = l.get_or_insert_with(start); sync(l); Rc::clone(&l.prog) }).expect("stack overflow") } } Err(_) => panic!("rustlive is still loading") }) }
 /// Asked by every compiled function on entry. Costs one atomic load until something is edited.
 #[inline]
 pub fn live(me: &'static Me, key: &'static str) -> bool { GEN.load(Relaxed) != 0 && is_live(me, key) }
@@ -774,6 +838,8 @@ fn is_live(me: &'static Me, key: &'static str) -> bool {
         if seen.lock().unwrap().insert((cur(), key)) { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = f.write_all(format!("{}\n", full(key)).as_bytes()); } }
         return false;
     }
+    // What is dropped now had been there before us. It goes the way that it was compiled.
+    if OVER.with(|o| o.get()) { return false; }
     let app = app();
     { let h = app.hot.read().unwrap(); if h.0 == GEN.load(Relaxed) && !h.1.contains(key) { return false; } }
     let p = current();
@@ -1209,7 +1275,6 @@ fn lends_plain(s: &syn::Signature) -> bool {
 }
 /// Everything of ours that `x.name()` may mean.
 fn all_named(p: &Prog, name: &str) -> Vec<usize> {
-    thread_local!(static ALL: RefCell<((usize, usize), HashMap<String, Vec<usize>>)> = RefCell::default());
     ALL.with(|a| { let mut a = a.borrow_mut(); let now = (p as *const Prog as usize, p.fns.len());
         if a.0 != now { let mut m: HashMap<String, Vec<usize>> = HashMap::new(); for (i, f) in p.fns.iter().enumerate() { let k = f.key.rsplit("::").next().unwrap().split(['@', '#']).next().unwrap(); if matches!(f.sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { m.entry(k.to_string()).or_default().push(i); } } *a = (now, m); }
         a.1.get(name).cloned().unwrap_or_default() })

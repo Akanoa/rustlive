@@ -37,6 +37,7 @@ mod slices;
 mod small;
 mod state;
 mod tables;
+mod threads;
 mod text;
 mod texts;
 mod unseen;

@@ -23,6 +23,7 @@ thread_local! {
     static FREE: RefCell<Vec<DefaultStack>> = const { RefCell::new(vec![]) };
     static TAKEN: Cell<usize> = const { Cell::new(0) };
 }
+pub fn first() { FREE.with(|_| {}); }
 #[inline(always)]
 fn here() -> usize { let x = 0u8; std::hint::black_box(&x) as *const u8 as usize }
 #[inline(always)]

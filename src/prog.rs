@@ -280,7 +280,7 @@ pub struct Prog {
     pub changed: Vec<String>,
     pub relower: bool,
     /// By type, as bits.
-    ways: Vec<u8>,
+    pub ways: Vec<u8>,
     /// Modules of other crates that can be edited: `mdbook_core::config`.
     kin: std::collections::HashSet<String>,
     /// The types in them. Generated code does not know which types of a crate it uses are

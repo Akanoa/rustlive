@@ -5,6 +5,7 @@
 #![cfg_attr(not(feature = "live"), allow(dead_code))]
 #[cfg(feature = "live")] pub mod any;
 #[cfg(feature = "live")] mod ask;
+#[cfg(feature = "live")] mod hand;
 pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; #[macro_use] pub mod list; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod text; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -60,7 +61,9 @@ pub fn parse(f: &Path) -> Result<Option<syn::File>, String> {
     if src.is_empty() { return Ok(None); } // caught mid-write: the next pass sees the rest
     parse_text(f, &src).map(Some)
 }
-pub fn parse_text(f: &Path, src: &str) -> Result<syn::File, String> { syn::parse_file(src).map_err(|e| { let s = e.span().start(); format!("{}:{}:{}: {e}", f.display(), s.line, s.column + 1) }) }
+pub fn parse_text(f: &Path, src: &str) -> Result<syn::File, String> { said(f, syn::parse_file(src)) }
+/// With the place of the error.
+pub fn said(f: &Path, r: syn::Result<syn::File>) -> Result<syn::File, String> { r.map_err(|e| { let s = e.span().start(); format!("{}:{}:{}: {e}", f.display(), s.line, s.column + 1) }) }
 /// The file without the `#[cfg(test)] mod tests { ... }` at its end, which a
 /// running program has no use for and which is often half of the text.
 pub fn without_tests(src: &str) -> &str {

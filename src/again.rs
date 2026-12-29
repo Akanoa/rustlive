@@ -22,6 +22,10 @@ pub fn did() { DID.with(|d| d.set(true)); UNDO.with(|u| u.borrow_mut().clear());
 enum Undo { Bytes(*mut (), unsafe fn(*const (), usize) -> *const (), usize, usize, [u8; 16]), Do(*mut (), Box<dyn FnOnce()>) }
 impl Undo { /** The list, map or text that it is about. */ fn of(&self) -> usize { match self { Undo::Bytes(p, ..) | Undo::Do(p, _) => *p as usize } } }
 thread_local!(static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(vec![]) });
+thread_local!(/** See `quiet`. */ static SAID: RefCell<HashMap<(usize, u32), bool>> = RefCell::default());
+pub fn first() { UNDO.with(|_| {}); SAID.with(|_| {}); }
+/// The thread ends.
+pub fn leave() { let _ = UNDO.try_with(|u| std::mem::take(&mut *u.borrow_mut())); }
 fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
 /// The element `i` of this list, something plain of that size, is overwritten.
 pub fn writes(p: *mut (), at: unsafe fn(*const (), usize) -> *const (), i: usize, n: usize) { if n > 16 { return did(); } let mut b = [0; 16]; unsafe { std::ptr::copy_nonoverlapping(at(p, i) as *const u8, b.as_mut_ptr(), n) }; note(Undo::Bytes(p, at, i, n, b)); }
@@ -96,7 +100,6 @@ fn noisy(p: &str) -> bool {
 }
 /// Can nobody notice that this function of ours ran, unless by what it was given a `&mut` to?
 pub fn quiet(p: &Prog, id: u32) -> bool {
-    thread_local!(static SAID: RefCell<HashMap<(usize, u32), bool>> = RefCell::default());
     fn go(p: &Prog, f: &FnE, seen: &mut Vec<String>) -> bool {
         if seen.contains(&f.key) { return true; } seen.push(f.key.clone());
         let Some(b) = &p.book else { return false };
