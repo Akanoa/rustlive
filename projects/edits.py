@@ -46,6 +46,16 @@ def run(cmd, cwd):
     failed = tuple(sorted(x for x in set(re.findall(r'^test (\S+) .*FAILED$', out, re.M)) if not any(s.fullmatch(x) for s in SHAKY)))
     return failed or ('fine' if r.returncode in (0, 101) else f'ended with {r.returncode}'), t, out
 
+def again(a, b, live, cargo):
+    """Some tests are not the same twice. Only what always fails here and never there is different."""
+    l, c = [a[0]] + [live()[0] for _ in range(2)], [b[0]] + [cargo()[0] for _ in range(2)]
+    if set(l) & set(c): return a, (a[0], *b[1:])
+    of = lambda x: set() if x == 'fine' else set(x) if isinstance(x, tuple) else {x}
+    l, c = [of(x) for x in l], [of(x) for x in c]
+    here, there = set.intersection(*l) - set.union(*c), set.intersection(*c) - set.union(*l)
+    if not here and not there: return a, (a[0], *b[1:])
+    return (tuple(sorted(here)) or 'fine', *a[1:]), (tuple(sorted(there)) or 'fine', *b[1:])
+
 def rest(d):
     """Between two edits, somebody thinks. That is when rustlive builds what plain cargo has done meanwhile."""
     try:
@@ -78,8 +88,7 @@ def main():
         old = open(f).read(); l = old.splitlines(True); was, l[i] = l[i], x
         try:
             open(f, 'w').write(''.join(l)); a = run(live, d); rest(d); b = run(cargo, d)
-            # Some tests are not the same twice.
-            if a[0] != b[0]: rest(d); a2, b2 = run(live, d)[0], run(cargo, d)[0]; b = (a[0], *b[1:]) if a2 == b2 or a[0] == b2 else b
+            if a[0] != b[0]: a, b = again(a, b, lambda: (rest(d), run(live, d))[1], lambda: run(cargo, d))
         finally: open(f, 'w').write(old)
         rest(d)
         w = re.search(r'^\[rustlive\] (?:building the tests|with plain cargo this time): (.*)', a[2], re.M); b_ = bool(w) or ' can be edited live. Generated' in a[2]; built += b_

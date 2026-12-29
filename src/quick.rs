@@ -14,7 +14,8 @@ fn around(ws: &Ws) -> Vec<PathBuf> {
     for (d, _) in &ws.others { l.push(d.join("Cargo.toml")); l.push(d.join("build.rs")); files(&d.join("src"), &mut l); }
     l.sort(); l.dedup(); l
 }
-fn told(ws: &Ws, who: &str, base: &str) -> String { let mut s = format!("{who}\n{base}\n"); for f in around(ws) { s += &format!("{}\t{}\n", f.display(), stamp(&f).map_or_else(|| "-".into(), stamp_text)); } s }
+fn seen(f: &Path) -> String { stamp(f).map_or_else(|| "-".into(), stamp_text) }
+fn inside(f: &Path) -> String { std::fs::read(f).map_or_else(|_| "-".into(), |t| format!("{:x}", crate::ws::hash(&t))) }
 /// Only one at a time may write here. Until the file is dropped, or whoever has it ends.
 pub fn turn(ws: &Ws) -> Result<std::fs::File, String> { let f = lock(ws, "turn")?; if f.try_lock().is_err() { eprintln!("[rustlive] waiting for another one that builds here"); f.lock().map_err(|e| e.to_string())?; } Ok(f) }
 fn lock(ws: &Ws, name: &str) -> Result<std::fs::File, String> { std::fs::create_dir_all(&ws.out).and_then(|_| std::fs::File::create(ws.out.join(name))).map_err(|e| format!("{}: {e}", ws.out.display())) }
@@ -24,15 +25,21 @@ pub fn later(ws: &Ws) -> Option<std::fs::File> { let f = lock(ws, "later").ok()?
 pub fn forget(ws: &Ws) { let _ = std::fs::remove_file(note(ws)); }
 /// It is complete, and `base` is the source that it was made from. `before`: from when nobody had looked at anything yet.
 pub fn made(ws: &Ws, before: &str) { let _ = std::fs::write(note(ws), before); }
-pub fn now(ws: &Ws, who: &str, base: &str) -> String { told(ws, who, base) }
+pub fn now(ws: &Ws, who: &str, base: &str) -> String { let mut s = format!("{who}\n{base}\n"); for f in around(ws) { s += &format!("{}\t{}\t{}\n", f.display(), seen(&f), inside(&f)); } s }
 
 /// The folder with the source as it was built, and whether that is still the same. An error if more has changed than functions
 /// that no test is in: what.
 pub fn only_functions(ws: &Ws, who: &str) -> Result<(PathBuf, bool), String> {
     let was = std::fs::read_to_string(note(ws)).unwrap_or_default();
     let Some(base) = was.lines().nth(1) else { return Err("there is no build yet".into()) };
-    let now = told(ws, who, base);
-    if was != now { return Err(match was.lines().zip(now.lines()).position(|(a, b)| a != b) { Some(0) => "rustlive or rustc is another one".into(), Some(i) => format!("{} changed", Path::new(now.lines().nth(i).unwrap_or("").split('\t').next().unwrap_or("")).strip_prefix(&ws.root).unwrap_or(Path::new("a file around the source")).display()), None => "there are other files around the source".into() }); }
+    if was.lines().next() != Some(who) { return Err("rustlive or rustc is another one".into()); }
+    let short = |f: &Path| f.strip_prefix(&ws.root).unwrap_or(f).display().to_string();
+    let mut old: std::collections::BTreeMap<&str, (&str, &str)> = was.lines().skip(2).filter_map(|l| { let mut l = l.split('\t'); Some((l.next()?, (l.next()?, l.next()?))) }).collect();
+    for f in around(ws) {
+        // Only touched is the same.
+        match old.remove(&*f.to_string_lossy()) { Some((at, text)) if seen(&f) == at || inside(&f) == text => {} _ => return Err(format!("{} changed", short(&f))) }
+    }
+    if let Some(f) = old.keys().next() { return Err(format!("{} is gone", short(Path::new(f)))); }
     let (at, mut same) = (ws.out.join(base), true);
     for u in &ws.units { same &= unit(ws, u, &at)?; }
     Ok((at, same))
