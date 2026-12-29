@@ -199,6 +199,7 @@ impl In {
                 It::Zip(a, b) | It::Chain(a, b, _) | It::Cycle(a, b) => { iter(i, a, at, f, deep); iter(i, b, at, f, deep) }
                 It::Dyn(v) | It::RepeatWith(v) | It::FromFn(v) | It::After(_, v) | It::Repeat(v) => clo(i, v, at, f, deep),
                 It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => {}
+                It::Parts(_, _, c) => if let Cut::At(v) = c { clo(i, v, at, f, deep) },
             }
         }
         if let V::It(_) | V::Clo(_) | V::D(_) = v { clo(self, v, (nb, n), &mut None, 0); }

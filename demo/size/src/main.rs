@@ -19,9 +19,9 @@ fn all(n: usize) -> Vec<(&'static str, f64)> {
     let mut out = vec![];
     macro_rules! t { ($($name:ident $e:expr;)*) => { $(out.push((stringify!($name), time(|| { black_box($e); })));)* } }
     t! {
-        text_len text_len(&s); text_byte text_byte(&s, i); text_part text_part(&s, i); text_rest text_rest(&s, i); text_starts text_starts(&s, i); text_pass text_pass(&s); string_len string_len(&s);
+        text_len text_len(&s); text_byte text_byte(&s, i); text_part text_part(&s, i); text_rest text_rest(&s, i); text_starts text_starts(&s, i); text_pass text_pass(&s); text_find text_find(&s, i); text_split text_split(&s, i); string_len string_len(&s);
         src_peek src.peek(); src_next src.next(); src_bump src.bump();
-        text_count text.count(); text_push { let k = text.push('x'); text.buf.pop(); k }; text_last text.last();
+        text_count text.count(); text_push { let k = text.push('x'); text.buf.pop(); k }; text_last text.last(); text_both text.both("xy");
         list_get list_get(&l, i); list_set list_set(&mut l, i); list_pass list_pass(&l); owns_get owns_get(&o, i); owns_pass owns_pass(&o);
         nums_count nums.count(); nums_get nums.get(i); nums_set nums.set(i); nums_push nums.push();
         owns_count owns.count(); owns_get_self owns.get(i); owns_set owns.set(i); owns_push owns.push();

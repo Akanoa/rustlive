@@ -19,6 +19,8 @@ pub fn text_part(s: &str, i: usize) -> bool { &s[i..i + 2] == "ab" }
 pub fn text_rest(s: &str, i: usize) -> Option<char> { s[i..].chars().next() }
 pub fn text_starts(s: &str, i: usize) -> bool { s[i..].starts_with("abc") }
 pub fn text_pass(s: &str) -> usize { outside::len(s) }
+pub fn text_find(s: &str, i: usize) -> Option<usize> { s[i..].find('d') }
+pub fn text_split(s: &str, i: usize) -> Option<&str> { s[i..].split(|c| c == 'c').next() }
 pub fn string_len(s: &String) -> usize { s.len() }
 impl Src<'_> {
     pub fn peek(&self) -> Option<char> { self.src[self.at..].chars().next() }
@@ -29,6 +31,7 @@ impl Text {
     pub fn count(&mut self) -> usize { self.n += 1; self.n }
     pub fn push(&mut self, c: char) -> usize { self.buf.push(c); self.buf.len() }
     pub fn last(&self) -> bool { self.buf.ends_with('x') }
+    pub fn both(&mut self, s: &str) -> usize { self.buf.push_str(s); let n = self.buf.len(); self.buf.truncate(n - s.len()); n }
 }
 // ---- lists ----
 pub fn list_get(l: &[u32], i: usize) -> u32 { l[i] }

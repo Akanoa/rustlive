@@ -965,6 +965,9 @@ pub const ENTRY: u32 = 4;
 pub const ERROR: u32 = 5; // message, kind, cause
 
 
+/// Where a text is taken apart: `lines()`, `split_whitespace()`, `split(..)`.
+#[derive(Clone)]
+pub enum Cut { Lines, White, At(V) }
 pub enum It {
     Range(i64, i64, T),
     RevRange(i64, i64, T),
@@ -972,6 +975,7 @@ pub enum It {
     Own(VecDeque<V>),
     Chars(Str, usize),
     /** `char_indices()` */ Indices(Str, usize),
+    /** Parts of a text, and where the next one begins, if there is one. */ Parts(Str, Option<usize>, Cut),
     Map(Box<It>, V),
     Filter(Box<It>, V),
     FilterMap(Box<It>, V),
@@ -1197,7 +1201,7 @@ impl It {
             It::RevRange(a, e, t) => It::RevRange(*a, *e, *t),
             It::Arr(a, i, m) => It::Arr(a.clone(), *i, *m),
             It::Own(q) => It::Own(q.clone()),
-            It::Chars(s, i) => It::Chars(s.clone(), *i), It::Indices(s, i) => It::Indices(s.clone(), *i),
+            It::Chars(s, i) => It::Chars(s.clone(), *i), It::Indices(s, i) => It::Indices(s.clone(), *i), It::Parts(s, i, c) => It::Parts(s.clone(), *i, c.clone()),
             It::Map(i, f) => It::Map(b(i), f.clone()),
             It::Filter(i, f) => It::Filter(b(i), f.clone()),
             It::FilterMap(i, f) => It::FilterMap(b(i), f.clone()),

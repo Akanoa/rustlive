@@ -45,6 +45,15 @@ impl In {
             It::Own(q) => q.pop_front(),
             It::Chars(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(V::Char(c)) } None => None },
             It::Indices(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(tuple(vec![V::Int((*k - c.len_utf8()) as i64, T::Usize), V::Char(c)])) } None => None },
+            It::Parts(s, at, cut) => {
+                let Some(p) = *at else { return Ok(None) }; let rest = &s[p..];
+                let (from, to, next) = match cut {
+                    Cut::Lines => { if rest.is_empty() { *at = None; return Ok(None); } match rest.find('\n') { Some(n) => (0, if rest[..n].ends_with('\r') { n - 1 } else { n }, Some(n + 1)), None => (0, rest.len(), None) } }
+                    Cut::White => { let t = rest.trim_start(); if t.is_empty() { *at = None; return Ok(None); } let from = rest.len() - t.len(); let n = t.find(char::is_whitespace).unwrap_or(t.len()); (from, from + n, Some(from + n)) }
+                    Cut::At(q) => { let q = q.clone(); match self.found(rest, &q, 1, false)?.first() { Some((x, y)) => (0, *x, Some(*y)), None => (0, rest.len(), None) } }
+                };
+                *at = next.map(|n| p + n); Some(V::Str(s.sub(&s[p + from..p + to])))
+            }
             It::Map(i, f) => match self.next(i)? { Some(x) => Some(self.call_v(f, vec![x])?), None => None },
             It::Filter(i, f) => loop { match self.next(i)? { Some(x) => if self.test(f, x.clone())? { break Some(x); }, None => break None } },
             It::FilterMap(i, f) => loop { match self.next(i)? { Some(x) => if let V::D(d) = self.call_v(f, vec![x])? { if d.var.get() == (d.tid == OPTION) as u32 { break Some(d.f.borrow()[0].clone()); } }, None => break None } },
@@ -102,7 +111,7 @@ impl In {
     }
     /// The last one that is left. A closure is only asked about what comes out of it.
     pub fn from_end(&mut self, i: &mut It) -> R<Option<V>> {
-        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b), _ => true } }
+        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Parts(_, _, c) => matches!(c, Cut::At(V::Clo(_) | V::FnP(_))), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b), _ => true } }
         Ok(match i {
             It::Range(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
             It::RevRange(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },

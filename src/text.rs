@@ -92,12 +92,22 @@ impl Text {
     pub fn borrow_mut(&self) -> RefMut<'_, String> { self.all(); self.s.borrow_mut() }
     pub fn set(&self, s: String) { let old = self.at.take(); *self.s.borrow_mut() = s; drop(old); }
     pub fn swap(&self, o: &Text) { self.s.swap(&o.s); self.at.swap(&o.at); }
+    /// Where it is, if it can be changed there.
+    fn there(&self) -> Option<(&mut String, Rc<Ext>)> {
+        let a = self.at.borrow(); let a = a.as_ref().filter(|a| !a.of.shared())?;
+        if let V::Ext(x) = a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT) { Some((unsafe { &mut *a.p }, x)) } else { None }
+    }
     /// More at the end, right there if that is possible.
     pub fn push_str(&self, t: &str) {
-        let there = if let Some(a) = &*self.at.borrow() { if a.of.shared() { None } else { Some((a.p, a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT))) } } else { None };
-        let Some((p, V::Ext(x))) = there else { return self.borrow_mut().push_str(t) };
-        let s = unsafe { &mut *p }; if x.outside() { let n = s.len(); crate::again::undoes(p as *mut (), move || unsafe { (*p).truncate(n) }); } s.push_str(t);
-        x.wrote();
+        let Some((s, x)) = self.there() else { return self.borrow_mut().push_str(t) };
+        if x.outside() { let (n, p) = (s.len(), s as *mut String); crate::again::undoes(p as *mut (), move || unsafe { (*p).truncate(n) }); }
+        s.push_str(t); x.wrote();
+    }
+    /// And less.
+    pub fn truncate(&self, n: usize) {
+        let Some((s, x)) = self.there() else { return self.borrow_mut().truncate(n) }; if n >= s.len() { return; }
+        if x.outside() { let (t, p) = (s.get(n..).unwrap_or("").to_string(), s as *mut String); crate::again::undoes(p as *mut (), move || unsafe { (*p).push_str(&t) }); }
+        s.truncate(n); x.wrote();
     }
     /// Compiled code had a `&mut` to it.
     pub fn wrote(&self) { let x = self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)); if let Some(V::Ext(x)) = x { x.wrote(); } }

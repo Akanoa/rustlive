@@ -310,23 +310,26 @@ impl In {
     }
     /// Does char `c` match a pattern argument (char, closure, slice of chars)?
     fn cpat(&mut self, p: &V, c: char) -> R<bool> { match p { V::Char(d) => Ok(c == *d), V::A(a) => Ok(a.v.borrow().iter().any(|x| matches!(x, V::Char(d) if *d == c))), V::Clo(_) | V::FnP(_) => self.test(p, V::Char(c)), _ => un("this string pattern") } }
-    /// Byte ranges where pattern `p` matches in `s`.
-    fn matches(&mut self, s: &str, p: &V) -> R<Vec<(usize, usize)>> {
-        if let Some(q) = str_of(p) { return Ok(s.match_indices(&*q).map(|(i, t)| (i, i + t.len())).collect()); }
-        let mut v = vec![]; for (i, c) in s.char_indices() { if self.cpat(p, c)? { v.push((i, i + c.len_utf8())); } } Ok(v)
+    /// Byte ranges where pattern `p` matches in `s`: all, or only the first ones, or the last.
+    fn matches(&mut self, s: &str, p: &V) -> R<Vec<(usize, usize)>> { self.found(s, p, usize::MAX, false) }
+    pub fn found(&mut self, s: &str, p: &V, most: usize, back: bool) -> R<Vec<(usize, usize)>> {
+        let to = |(i, t): (usize, &str)| (i, i + t.len());
+        if let Some(q) = str_of(p) { return Ok(if back { s.rmatch_indices(&*q).take(most).map(to).collect() } else { s.match_indices(&*q).take(most).map(to).collect() }); }
+        let mut v = vec![]; let (mut a, mut b) = (s.char_indices(), s.char_indices().rev());
+        while v.len() < most { let Some((i, c)) = (if back { b.next() } else { a.next() }) else { break }; if self.cpat(p, c)? { v.push((i, i + c.len_utf8())); } } Ok(v)
     }
     fn string(&mut self, r: &V, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
         if let V::S(b) = r {
             match m {
                 M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.push_str(c.encode_utf8(&mut [0; 4])); return Ok(Some(V::Unit)); }
                 M::push_str | M::write_str => { let t = self.txt(&self.d(a.remove(0)))?; b.push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
-                M::pop => return Ok(Some(opt(b.borrow_mut().pop().map(V::Char)))),
+                M::pop => { let c = b.borrow().chars().next_back(); if let Some(c) = c { let n = b.borrow().len() - c.len_utf8(); b.truncate(n); } return Ok(Some(opt(c.map(V::Char)))); }
                 M::clear => { b.set(String::new()); return Ok(Some(V::Unit)); }
                 M::len => return Ok(Some(us(b.borrow().len()))),
                 M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
                 M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
                 M::drain => { let V::Range(r) = self.d(a[0].clone()) else { return un("drain") }; let n = b.borrow().len(); let (x, y) = self.bounds(&r, n)?; let l: Vec<V> = b.borrow_mut().drain(x..y).map(V::Char).collect(); return Ok(Some(it(It::Own(l.into())))); }
-                M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.borrow_mut().truncate(i as usize); return Ok(Some(V::Unit)); }
+                M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.truncate(i as usize); return Ok(Some(V::Unit)); }
                 M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.push_str(c.encode_utf8(&mut [0; 4])), x => b.push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
                 _ => {}
             }
@@ -351,17 +354,18 @@ impl In {
                 else { if m != M::trim_end_matches { while let Some(c) = s[i..j].chars().next() { if self.cpat(&a[0], c)? { i += c.len_utf8() } else { break } } } if m != M::trim_start_matches { while let Some(c) = s[i..j].chars().next_back() { if self.cpat(&a[0], c)? { j -= c.len_utf8() } else { break } } } }
                 sstr(&s[i..j])
             }
-            M::split => { let ms = self.matches(&s, &a[0])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
-            M::splitn => { let V::Int(n, _) = a[0] else { return un("splitn") }; let ms = self.matches(&s, &a[1])?; let mut v = vec![]; let mut p = 0; for (x, y) in ms.into_iter().take(n as usize - 1) { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
-            M::split_whitespace => strs(s.split_whitespace().collect()), M::lines => strs(s.lines().collect()),
+            M::split if str_of(&a[0]).map_or(false, |q| q.is_empty()) => { let mut v = vec![]; let mut p = 0; for (x, y) in self.matches(&s, &a[0])? { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
+            M::split => it(It::Parts(s, Some(0), Cut::At(a.remove(0)))),
+            M::splitn => { let V::Int(n, _) = a[0] else { return un("splitn") }; if n == 0 { return Ok(Some(strs(vec![]))); } let ms = self.found(&s, &a[1], (n as usize).max(1) - 1, false)?; let mut v = vec![]; let mut p = 0; for (x, y) in ms { v.push(&s[p..x]); p = y; } v.push(&s[p..]); strs(v) }
+            M::split_whitespace => it(It::Parts(s, Some(0), Cut::White)), M::lines => it(It::Parts(s, Some(0), Cut::Lines)),
             M::matches => { let ms = self.matches(&s, &a[0])?; strs(ms.into_iter().map(|(x, y)| &s[x..y]).collect()) } M::match_indices => { let ms = self.matches(&s, &a[0])?; it(It::Own(ms.into_iter().map(|(x, y)| tuple(vec![us(x), sstr(&s[x..y])])).collect())) }
-            M::contains => V::Bool(!self.matches(&s, &a[0])?.is_empty()),
-            M::find => opt(self.matches(&s, &a[0])?.first().map(|x| us(x.0))), M::rfind => opt(self.matches(&s, &a[0])?.last().map(|x| us(x.0))),
+            M::contains => V::Bool(!self.found(&s, &a[0], 1, false)?.is_empty()),
+            M::find => opt(self.found(&s, &a[0], 1, false)?.first().map(|x| us(x.0))), M::rfind => opt(self.found(&s, &a[0], 1, true)?.first().map(|x| us(x.0))),
             M::starts_with => V::Bool(match str_of(&a[0]) { Some(q) => s.starts_with(&*q), None => match s.chars().next() { Some(c) => self.cpat(&a[0], c)?, None => false } }),
             M::ends_with => V::Bool(match str_of(&a[0]) { Some(q) => s.ends_with(&*q), None => match s.chars().next_back() { Some(c) => self.cpat(&a[0], c)?, None => false } }),
             M::strip_prefix => match str_of(&a[0]) { Some(q) => opt(s.strip_prefix(&*q).map(sstr)), None => match s.chars().next() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[c.len_utf8()..])), _ => none() } },
             M::strip_suffix => match str_of(&a[0]) { Some(q) => opt(s.strip_suffix(&*q).map(sstr)), None => match s.chars().next_back() { Some(c) if self.cpat(&a[0], c)? => some(sstr(&s[..s.len() - c.len_utf8()])), _ => none() } },
-            M::split_once => opt(self.matches(&s, &a[0])?.first().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))), M::rsplit_once => opt(self.matches(&s, &a[0])?.last().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))),
+            M::split_once => opt(self.found(&s, &a[0], 1, false)?.first().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))), M::rsplit_once => opt(self.found(&s, &a[0], 1, true)?.first().map(|(x, y)| tuple(vec![sstr(&s[..*x]), sstr(&s[*y..])]))),
             M::replace => { let ms = self.matches(&s, &a[0])?; let q = self.txt(&a[1])?; let mut o = String::new(); let mut p = 0; for (x, y) in ms { o += &s[p..x]; o += &q; p = y; } o += &s[p..]; string(o) }
             M::to_uppercase => string(s.to_uppercase()), M::to_lowercase => string(s.to_lowercase()), M::to_ascii_uppercase => string(s.to_ascii_uppercase()), M::to_ascii_lowercase => string(s.to_ascii_lowercase()),
             M::repeat => { let V::Int(n, _) = a[0] else { return un("repeat") }; string(s.repeat(n as usize)) }

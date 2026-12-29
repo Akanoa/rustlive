@@ -159,6 +159,10 @@ pub trait Of: Sized {
     fn hold_list(a: List<Self>, mutable: bool) -> Option<(*mut [Self], Touch)> {
         match a { List::Part(p, t) => Some((p, t)), List::Ref(r, _) if !mutable => Some((r as *const [Self] as *mut [Self], Touch(None))), List::Vec(a) => Of::hold(a, mutable).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), _ => None }
     }
+    /// And if nobody knows for how long.
+    fn stay_list(a: List<Self>) -> Option<*mut [Self]> {
+        match a { List::Vec(a) => Some(unsafe { (*<Vec<Self> as Of>::stays(a)).as_mut_slice() as *mut [Self] }), a => Of::hold_list(a, false).map(|x| x.0) }
+    }
     /// The same for a list.
     fn house_list(a: List<Self>) -> Option<(*mut [Self], Touch)> {
         match a { List::Vec(a) => <Vec<Self> as Of>::house(a).map(|(p, t)| (unsafe { (*p).as_mut_slice() as *mut [Self] }, t)), a => Of::hold_list(a, true) }

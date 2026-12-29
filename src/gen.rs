@@ -664,7 +664,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if open(t) && matches!(e, Type::Slice(_)) { return if mu { None } else { Some((format!("let a{i} = <{} as ::rustlive::any::Shape>::from_v({v})?;", txt(t)), format!("a{i}"))) }; }
     if let Type::Slice(s) = e {
         let get = format!("let mut a{i} = rt::Of::list_arg({v}, {mu}, |v| {}, {})?;", look(&s.elem, by_ref(from_v(&s.elem, "v")?)), if mu || moves(&s.elem) { format!("|x| {}", list_v("x", &to_v(&s.elem, "x"))) } else { "|x| { let _ = x; V::Unit }".into() });
-        return Some(if long == For::Call { (get, format!("&{m}a{i}[..]")) } else { (format!("{get} let (a{i}, t{i}) = rt::Of::hold_list(a{i}, {mu})?;"), format!("unsafe {{ &{m}*a{i} }}")) });
+        return Some(match long { For::Call => (get, format!("&{m}a{i}[..]")), For::Ever if !mu => (format!("{get} let a{i} = rt::Of::stay_list(a{i})?;"), format!("unsafe {{ &*a{i} }}")), _ => (format!("{get} let (a{i}, t{i}) = rt::Of::hold_list(a{i}, {mu})?;"), format!("unsafe {{ &{m}*a{i} }}")) });
     }
     if open(t) && !dynamic(e) || hashed(e) {
         let get = format!("let mut a{i} = ::rustlive::any::arg::<{}>({v}, {mu})?;", if open(t) { txt(e) } else { fixed(e) });

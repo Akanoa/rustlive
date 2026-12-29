@@ -55,10 +55,22 @@ pub fn uncons(s: &str) -> (&str, &str) { s.split_at(s.chars().next().map_or(0, |
 pub fn zipped(l: &[String]) -> String { let mut l: Vec<&str> = l.iter().map(|r| r.as_ref()).collect(); let (mut out, mut i) = (String::new(), 0); while l.iter().any(|r: &&str| !r.is_empty()) { let (head, rest) = uncons(l[i]); l[i] = rest; i = (i + 1) % l.len(); out.push_str(head); } out }
 pub fn locked(t: &(i32, std::sync::Mutex<String>)) -> usize { let mut g = t.1.lock().unwrap(); g.push_str("é"); g.as_str().len() + g.chars().count() }
 pub fn unlocked() -> (i64, std::sync::Mutex<String>) { let a = std::sync::Mutex::new("cc".to_string()); let r = { { let mut g = a.lock().unwrap(); *g = "bé".to_string(); } let g = a.lock().unwrap(); let x = &*g; x.len() as i64 }; (r, a) }
+/// What it was given is in what it gives back, or in what it was called on.
+pub struct Wanted { pub l: Vec<&'static [u8]>, pub s: Vec<&'static str> }
+impl Wanted { pub fn skip(&mut self, l: &'static [u8], s: &'static str) -> Result<(), (&'static [u8], &'static str)> { self.l.push(l); self.s.push(s); if l.len() > 3 { Err((l, s)) } else { Ok(()) } } }
+pub fn wanted(w: &mut Wanted) -> Result<(), (&'static [u8], &'static str)> { w.skip(b"abc", "abc")?; w.skip(&[1, 2], "12")?; w.skip(b"version", "version")?; w.skip(b"no", "no") }
 /// `k` could be kept for as long as that. The lock may not be.
 pub struct Table<'a> { l: Vec<&'a str> } impl<'a> Table<'a> { pub fn add(&mut self, k: &'a str) -> usize { self.l.push(k); self.l.len() } }
 pub fn shown(m: &std::sync::Mutex<String>, n: &std::sync::Mutex<Vec<u8>>) -> usize { let r = { let g = m.lock().unwrap(); let b = n.lock().unwrap(); let mut t = Table { l: vec![] }; let k = t.add(&g[1..]) + t.add(&g); k + outside::ends(&g[1..], &b[1..]) + outside::ends(g.as_str(), g.as_bytes()) }; m.lock().unwrap().push('x'); n.lock().unwrap().push(1); r }
 pub fn unlocked2(_n: i32) -> (i64, std::sync::Mutex<String>) { #[allow(unused_mut)] let mut a: std::sync::Mutex<String> = std::sync::Mutex::new("cc".to_string()); let r = { { { let mut g = a.lock().unwrap(); *g = "bé".to_string(); } let g = a.lock().unwrap(); let x = &*g; x.len() as i64 } }; (r, a) }
+pub fn cuts(s: &str) -> Vec<String> {
+    let mut n = 0; let at = s.find(|c: char| { n += 1; c == ',' }); let mut out = vec![format!("{at:?} {n} {:?} {:?}", s.rfind("aa"), "aaa".rfind("aa"))];
+    out.push(format!("{:?} {:?} {:?}", s.lines().next(), s.lines().nth(1), s.lines().count())); out.push(s.split(',').map(|x| x.len().to_string()).collect::<Vec<_>>().join("+")); out.push(s.split_whitespace().rev().take(2).collect::<Vec<_>>().join("|"));
+    out.push(format!("{:?} {:?} {:?}", "".lines().next(), "".split(',').next(), " ".split_whitespace().next())); out.push("a\r\nb\n\nc\n".lines().collect::<Vec<_>>().join("/")); out.push("abc".split("").collect::<Vec<_>>().join("-"));
+    out.push("a1b22c".split(|c: char| c.is_ascii_digit()).collect::<Vec<_>>().join("-")); out.push(format!("{:?} {:?} {:?}", "a=b=c".split_once('='), "a=b=c".rsplit_once('='), "a=b=c".splitn(2, '=').collect::<Vec<_>>()));
+    let mut parts = "x y z".split(' '); let first = parts.next(); let mut rest = parts.clone(); out.push(format!("{first:?} {:?} {:?} {:?}", parts.next_back(), parts.collect::<Vec<_>>(), rest.next())); out
+}
+pub fn shorter(p: &mut Pair) -> (Option<char>, usize) { let c = p.a.pop(); p.a.pop(); p.b.truncate(3); while p.a.len() > 290 { p.a.pop(); } p.b.push('!'); (c, p.a.len()) }
 pub fn digits() -> &'static [u8] { &"0123456789".as_bytes()[2..] }
 pub fn name(p: &Pair) -> &str { &p.a[1..] }
 pub fn whole(p: &Pair) -> &String { &p.b }
@@ -92,6 +104,9 @@ mod tests {
     }
     #[test] fn t_shown() { let (m, n) = (std::sync::Mutex::new("abc".to_string()), std::sync::Mutex::new(vec![1u8, 2, 3])); assert_eq!(shown(&m, &n), 13); assert_eq!((m.into_inner().unwrap(), n.into_inner().unwrap()), ("abcx".to_string(), vec![1, 2, 3, 1])); }
     #[test] fn t_unlocked2() { assert_eq!(format!("{:?}", unlocked2(1)), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
+    #[test] fn t_cuts() { assert_eq!(cuts("aaa b,c\nd e, f\n"), ["Some(5) 6 Some(1) Some(1)", "Some(\"aaa b,c\") Some(\"d e, f\") 2", "5+5+3", "f|e,", "None Some(\"\") None", "a/b//c", "-a-b-c-", "a-b--c", "Some((\"a\", \"b=c\")) Some((\"a=b\", \"c\")) [\"a\", \"b=c\"]", "Some(\"x\") Some(\"z\") [\"y\"] Some(\"y\")"]); }
+    #[test] fn t_shorter() { let mut p = pair('a', 'b'); assert_eq!(shorter(&mut p), (Some('.'), 290)); assert_eq!((p.a, p.b), ("a".repeat(290), "bbb!".to_string())); }
+    #[test] fn t_wanted() { let mut w = Wanted { l: vec![], s: vec![] }; let e = wanted(&mut w); let _other: Vec<String> = (0..200).map(|i| format!("{i}{i}")).collect(); assert_eq!(e, Err((&b"version"[..], "version"))); assert_eq!((w.l, w.s), (vec![&b"abc"[..], &[1, 2], b"version"], vec!["abc", "12", "version"])); }
     #[test] fn t_zipped() { assert_eq!(uncons("éa"), ("é", "a")); assert_eq!(zipped(&["adg".to_string(), "beh".into(), "cf".into()]), "abcdefgh"); }
     #[test] fn t_locked() { let t = (3, std::sync::Mutex::new("b".to_string())); assert_eq!(locked(&t), 5); assert_eq!(format!("{t:?}"), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); assert_eq!(format!("{:?}", unlocked()), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
     #[test] fn t_owners() {
