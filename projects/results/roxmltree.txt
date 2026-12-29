@@ -1,7 +1,5 @@
-# 145 right, 19 refused, 10 slow
-# all at once: 310 right, 2 slow
-slow all at once: api@tests/api.rs deeply_nested_elements
-slow all at once: api@tests/api.rs too_many_attributes_on_one_element
+# 154 right, 19 refused, 1 slow
+# all at once: 312 right
 right char::is_xml_char
 right char::is_xml_name
 right char::is_xml_name_start
@@ -100,7 +98,7 @@ refused parse::Context::append_text
 right parse::Context::merge_text
 right parse::Context::reset_after_text
 refused parse::Context::resolve_entity
-slow parse::Context::resolve_namespaces
+right parse::Context::resolve_namespaces
 right parse::Context::token
 right parse::Error::fmt@Display
 right parse::LoopDetector::dec_depth
@@ -121,37 +119,37 @@ right parse::get_ns_idx_by_prefix
 right parse::normalize_attribute
 refused parse::parse
 right parse::parse_next_chunk
-slow parse::process_attribute
+right parse::process_attribute
 right parse::process_cdata
 slow parse::process_element
 right parse::process_text
 right parse::resolve_attributes
-slow tokenizer::StrSpan::as_str
+right tokenizer::StrSpan::as_str
 right tokenizer::StrSpan::from@str
 right tokenizer::StrSpan::from_substr
 right tokenizer::StrSpan::range
-slow tokenizer::StrSpan::slice_region
+right tokenizer::StrSpan::slice_region
 right tokenizer::Stream.consume_qname::is_xml_name_start
 right tokenizer::Stream::advance
-slow tokenizer::Stream::advance_until2
-slow tokenizer::Stream::as_bytes
+right tokenizer::Stream::advance_until2
+right tokenizer::Stream::as_bytes
 right tokenizer::Stream::at_end
 right tokenizer::Stream::calc_curr_col
 right tokenizer::Stream::calc_curr_row
 right tokenizer::Stream::consume_byte
 right tokenizer::Stream::consume_eq
 right tokenizer::Stream::consume_name
-slow tokenizer::Stream::consume_qname
+right tokenizer::Stream::consume_qname
 right tokenizer::Stream::consume_quote
 right tokenizer::Stream::consume_reference
 right tokenizer::Stream::consume_spaces
 right tokenizer::Stream::curr_byte
-slow tokenizer::Stream::curr_byte_unchecked
+right tokenizer::Stream::curr_byte_unchecked
 right tokenizer::Stream::from_substr
 right tokenizer::Stream::gen_text_pos
 right tokenizer::Stream::gen_text_pos_from
 right tokenizer::Stream::new
-slow tokenizer::Stream::next_byte
+right tokenizer::Stream::next_byte
 right tokenizer::Stream::pos
 right tokenizer::Stream::range_from
 right tokenizer::Stream::skip_name

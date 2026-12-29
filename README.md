@@ -58,9 +58,9 @@ Interpreted code works on your values where they are in memory, not on copies. I
 can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
 A text, list or map is not read before somebody asks for something in it, and then only
-that is read. So `self.src[self.pos..].chars().next()` takes 2.7 µs, whether `src` has
-a thousand letters or 300,000, and `self.items[i].n += 1`, `push`, `pop`, `insert` and
-`map.get(..)` do not depend on the size either (`demo/size`).
+that is read. So a function with `self.src[self.at..].chars().next()` takes 2 µs, whether
+`src` has a thousand letters or 300,000, and `self.items[i].n += 1`, `push`, `pop`,
+`insert` and `map.get(..)` do not depend on the size either (`demo/size`).
 Locks and other values end when they would in Rust: what you overwrite or remove from a
 list is dropped at that moment, and what a reference points to is not.
 
@@ -104,7 +104,7 @@ The first look is the one that counts. These five were new, and nothing had been
 | Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
 | Too slow for the time limit | 2 |
 
-What failed there is fixed. These are 21 projects now, at commit e55eabf:
+What failed there is fixed. These are 21 projects now, at commit 2a068e1:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -115,21 +115,21 @@ What failed there is fixed. These are 21 projects now, at commit e55eabf:
 | cron | 97 | 85 | 12 | 0 |
 | humantime | 26 | 26 | 0 | 0 |
 | evalexpr | 203 | 151 | 52 | 0 |
-| semver | 60 | 43 | 16 | 1 |
+| semver | 60 | 44 | 16 | 0 |
 | pastel | 164 | 140 | 24 | 0 |
 | rust-csv | 253 | 187 | 66 | 0 |
-| roxmltree | 174 | 145 | 19 | 10 |
+| roxmltree | 174 | 154 | 19 | 1 |
 | handlebars | 220 | 187 | 33 | 0 |
 | tera | 433 | 303 | 130 | 0 |
-| fancy-regex | 469 | 372 | 64 | 33 |
-| ron | 373 | 276 | 83 | 14 |
-| fend | 534 | 222 | 311 | 1 |
-| similar | 407 | 197 | 148 | 62 |
+| fancy-regex | 469 | 390 | 64 | 15 |
+| ron | 373 | 285 | 83 | 5 |
+| fend | 534 | 223 | 311 | 0 |
+| similar | 407 | 204 | 148 | 55 |
 | minijinja | 765 | 503 | 261 | 1 |
-| algorithms | 1,158 | 955 | 188 | 15 |
-| exercism | 370 | 356 | 9 | 5 |
+| algorithms | 1,158 | 959 | 188 | 11 |
+| exercism | 371 | 354 | 9 | 8 |
 | zero2prod | 69 | 52 | 17 | 0 |
-| **all** | **6,038** | **4,430** | **1,466** | **142** |
+| **all** | **6,039** | **4,477** | **1,466** | **96** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, or their tests measure
@@ -137,8 +137,8 @@ time themselves. At most 120 tests run for each function. What each function did
 `projects/results`, and every pull request is compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,413 tests, 8,390 are right,
-23 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,421 tests, 8,405 are right,
+16 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 

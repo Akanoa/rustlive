@@ -1,8 +1,6 @@
-# 276 right, 83 refused, 14 slow
-# all at once: 484 right, 2 slow
-slow all at once: 607_quadratic_float_parsing@tests/607_quadratic_float_parsing.rs parsing_many_floats_scales_linearly
-slow all at once: 609_quadratic_escaped_string_parsing@tests/609_quadratic_escaped_string_parsing.rs parsing_many_escapes_scales_linearly
-slow de::CommaSeparated::has_element
+# 285 right, 83 refused, 5 slow
+# all at once: 486 right
+right de::CommaSeparated::has_element
 right de::CommaSeparated::new
 refused de::Deserializer::deserialize_any
 right de::Deserializer::deserialize_bool
@@ -19,7 +17,7 @@ refused de::Deserializer::deserialize_ignored_any
 refused de::Deserializer::deserialize_newtype_struct
 refused de::Deserializer::deserialize_option
 refused de::Deserializer::deserialize_seq
-slow de::Deserializer::deserialize_str
+right de::Deserializer::deserialize_str
 refused de::Deserializer::deserialize_string
 refused de::Deserializer::deserialize_tuple
 refused de::Deserializer::deserialize_tuple_struct
@@ -34,7 +32,7 @@ right de::Deserializer::extensions
 right de::Deserializer::from_bytes
 right de::Deserializer::from_bytes_with_options
 right de::Deserializer::from_str
-right de::Deserializer::from_str_with_options
+slow de::Deserializer::from_str_with_options
 refused de::Deserializer::handle_float_range_or_value
 refused de::Deserializer::handle_struct_after_name
 right de::Deserializer::remainder
@@ -128,7 +126,7 @@ right error::Position::from_src_end
 right error::Span::fmt@Display
 right error::SpannedError::fmt@Display
 right extensions::Extensions::from_ident
-right options::Options::default
+slow options::Options::default
 refused options::Options::from_bytes
 refused options::Options::from_reader
 refused options::Options::from_str
@@ -148,7 +146,7 @@ right parse::Parser.byte_string::expected_byte_string_found_base64
 right parse::Parser.check_struct_type::check_struct_type_inner
 right parse::Parser::advance_bytes
 refused parse::Parser::any_number
-right parse::Parser::attribute
+slow parse::Parser::attribute
 right parse::Parser::bool
 right parse::Parser::byte_literal
 right parse::Parser::byte_string
@@ -156,16 +154,16 @@ right parse::Parser::byte_string_no_base64
 right parse::Parser::char
 right parse::Parser::check_any_number_start
 right parse::Parser::check_char
-slow parse::Parser::check_ident
+right parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
-slow parse::Parser::check_str
-slow parse::Parser::check_string_literal_start
-right parse::Parser::check_struct_type
+right parse::Parser::check_str
+right parse::Parser::check_string_literal_start
+slow parse::Parser::check_struct_type
 right parse::Parser::comma
 right parse::Parser::consume_all
-slow parse::Parser::consume_char
-slow parse::Parser::consume_ident
-slow parse::Parser::consume_str
+right parse::Parser::consume_char
+right parse::Parser::consume_ident
+right parse::Parser::consume_str
 refused parse::Parser::consume_string_continuation
 right parse::Parser::consume_struct_name
 right parse::Parser::consume_unit
@@ -187,23 +185,23 @@ refused parse::Parser::next_bytes_is_float
 slow parse::Parser::next_char
 refused parse::Parser::parse_escape
 right parse::Parser::peek_char
-slow parse::Parser::peek_char_or_eof
+right parse::Parser::peek_char_or_eof
 right parse::Parser::pre_ws_src
 refused parse::Parser::raw_byte_buf
 right parse::Parser::raw_byte_string
 right parse::Parser::raw_string
-slow parse::Parser::set_cursor
+right parse::Parser::set_cursor
 refused parse::Parser::skip_comment
 refused parse::Parser::skip_identifier
 right parse::Parser::skip_next_char
 refused parse::Parser::skip_ws
 right parse::Parser::span_error
-slow parse::Parser::src
+right parse::Parser::src
 right parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
 right parse::find_double_dot
-slow parse::is_ident_first_char
+right parse::is_ident_first_char
 right parse::is_ident_raw_char
 right ser::Compound::end
 right ser::Compound::end#2
@@ -328,7 +326,7 @@ refused ser::to_string_pretty
 refused ser::to_writer
 refused ser::to_writer_pretty
 right value::SeqAccessor::size_hint
-slow value::Value::deserialize
+right value::Value::deserialize
 right value::Value::from@()
 right value::Value::from@Cow
 right value::Value::from@Option

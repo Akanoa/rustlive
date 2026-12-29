@@ -1,5 +1,5 @@
-# 356 right, 9 refused, 5 slow
-# all at once: 1606 right, 2 slow
+# 354 right, 9 refused, 8 slow
+# all at once: 1610 right, 6 slow
 right acronym::abbreviate
 right acronym::split_camel
 right affine_cipher::decode
@@ -7,8 +7,12 @@ right affine_cipher::decode_char
 right affine_cipher::encode
 right affine_cipher::encode_char
 right affine_cipher::modular_multiplicative_inverse
+slow all at once: alphametics@alphametics/tests/alphametics.rs puzzle_with_ten_letters
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_largest_palindrome_from_four_digit_factors
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_smallest_palindrome_from_four_digit_factors
+slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_abundant_number_is_classified_correctly
+slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_deficient_number_is_classified_correctly
+slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_perfect_number_is_classified_correctly
 right allergies::Allergies::allergens
 right allergies::Allergies::allergies
 right allergies::Allergies::is_allergic_to
@@ -73,6 +77,7 @@ right clock::Clock::build
 right clock::Clock::fmt@Display
 right clock::Clock::new
 right collatz_conjecture::collatz
+right crypto_square::encrypt
 right custom_set::CustomSet::add
 right custom_set::CustomSet::contains
 right custom_set::CustomSet::eq
@@ -208,10 +213,10 @@ right paasio::WriteStats::get_ref
 right paasio::WriteStats::new
 right paasio::WriteStats::write
 right paasio::WriteStats::writes
-right palindrome_products::Palindrome::add_factor
-right palindrome_products::Palindrome::into_factors
+slow palindrome_products::Palindrome::add_factor
+slow palindrome_products::Palindrome::into_factors
 right palindrome_products::Palindrome::new
-right palindrome_products::Palindrome::value
+slow palindrome_products::Palindrome::value
 slow palindrome_products::is_palindrome
 slow palindrome_products::palindrome_products
 right pangram::english_letter_set

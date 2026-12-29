@@ -1,12 +1,9 @@
-# 955 right, 188 refused, 15 slow
-# all at once: 2491 right, 8 slow
+# 959 right, 188 refused, 11 slow
+# all at once: 2494 right, 5 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
-slow all at once: the_algorithms_rust@src/lib.rs data_structures::probabilistic::bloom_filter::tests::a_multi_binary_bloom_filter_must_not_return_false_negatives
-slow all at once: the_algorithms_rust@src/lib.rs general::permutations::naive::tests::test_some_elements
 slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
-slow all at once: the_algorithms_rust@src/lib.rs graph::lowest_common_ancestor::tests::small_binary_tree
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_sine_frequency_range
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_unharmonic_sines
@@ -387,7 +384,7 @@ refused data_structures::linked_list::LinkedList::new
 right data_structures::linked_list::Node::new
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::contains
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::from_estimate
-slow data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
+right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::with_dimensions
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::contains
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::insert
@@ -521,7 +518,7 @@ right dynamic_programming::task_assignment::count_task_assignments::count_ways_u
 right dynamic_programming::trapped_rainwater::calculate_max_values
 right dynamic_programming::trapped_rainwater::create_iter
 right dynamic_programming::trapped_rainwater::trapped_rainwater
-right dynamic_programming::word_break::search
+slow dynamic_programming::word_break::search
 refused dynamic_programming::word_break::word_break
 right financial::depreciation::diminishing_balance_depreciation
 right financial::depreciation::double_declining_balance_depreciation
@@ -558,7 +555,7 @@ right general::kadane_algorithm::max_sub_array
 right general::mex::mex_using_set
 right general::mex::mex_using_sort
 right general::permutations::heap::heap_recurse
-slow general::permutations::naive::permute_recurse
+right general::permutations::naive::permute_recurse
 right general::permutations::naive::permute_recurse_unique
 right general::subarray_sum_equals_k::subarray_sum_equals_k
 right general::two_sum::two_sum
@@ -673,7 +670,7 @@ right graph::lee_breadth_first_search::lee
 right graph::lee_breadth_first_search::validate
 right graph::lowest_common_ancestor::LowestCommonAncestorOffline::add_query
 right graph::lowest_common_ancestor::LowestCommonAncestorOffline::answer_queries
-slow graph::lowest_common_ancestor::LowestCommonAncestorOffline::calculate_answers
+right graph::lowest_common_ancestor::LowestCommonAncestorOffline::calculate_answers
 right graph::lowest_common_ancestor::LowestCommonAncestorOffline::new
 right graph::lowest_common_ancestor::LowestCommonAncestorOnline::fill_sparse_table
 right graph::lowest_common_ancestor::LowestCommonAncestorOnline::get_ancestor
@@ -1035,7 +1032,7 @@ right signal_analysis::yin::YinResult::get_frequency
 right signal_analysis::yin::YinResult::get_frequency_with_interpolation
 right signal_analysis::yin::cumulative_mean_normalized_difference_function
 slow signal_analysis::yin::difference_function
-slow signal_analysis::yin::difference_function_values
+right signal_analysis::yin::difference_function_values
 right signal_analysis::yin::find_cmndf_argmin
 right signal_analysis::yin::parabolic_interpolation
 right sorting::bead_sort::bead_sort
@@ -1073,7 +1070,7 @@ right sorting::odd_even_sort::odd_even_sort
 right sorting::pancake_sort::pancake_sort
 right sorting::pigeonhole_sort::pigeonhole_sort
 right sorting::quick_sort::_quick_sort
-slow sorting::quick_sort::partition
+right sorting::quick_sort::partition
 right sorting::quick_sort::quick_sort
 slow sorting::quick_sort_3_ways::_quick_sort_3_ways
 slow sorting::quick_sort_3_ways::quick_sort_3_ways

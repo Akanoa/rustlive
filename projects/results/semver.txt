@@ -1,6 +1,5 @@
-# 43 right, 16 refused, 1 slow
-# all at once: 32 right, 1 slow
-slow all at once: test_identifier@tests/test_identifier.rs test_new
+# 44 right, 16 refused
+# all at once: 33 right
 right display::digits
 right error::Position::fmt@Display
 right error::QuotedChar::fmt@Display
@@ -55,7 +54,7 @@ right parse::Error::new
 refused parse::build_identifier
 refused parse::comparator
 right parse::dot
-slow parse::identifier
+right parse::identifier
 right parse::numeric_identifier
 right parse::op
 refused parse::prerelease_identifier

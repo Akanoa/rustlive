@@ -1,19 +1,19 @@
-# 197 right, 148 refused, 62 slow
-# all at once: 158 right, 4 slow
+# 204 right, 148 refused, 55 slow
+# all at once: 159 right, 3 slow
 right String::as_diffable_str
 right String::into_diff_input
 refused Vec::get
-slow Vec::index
-slow Vec::index_mut
+right Vec::index
+right Vec::index_mut
 right Vec::insert
-slow Vec::remove
+right Vec::remove
 right Vec::seek
 refused Vec::swap
 refused algorithms::anchored::diff_with_anchors
 right algorithms::anchored::longest_increasing_run
 right algorithms::capture::Capture::delete
 slow algorithms::capture::Capture::equal
-slow algorithms::capture::Capture::insert
+right algorithms::capture::Capture::insert
 right algorithms::capture::Capture::into_grouped_ops
 slow algorithms::capture::Capture::into_ops
 right algorithms::capture::Capture::ops
@@ -32,7 +32,7 @@ slow algorithms::compact::OpsBuffer::into_vec
 slow algorithms::compact::OpsBuffer::len
 slow algorithms::compact::OpsBuffer::move_gap
 slow algorithms::compact::OpsBuffer::new
-slow algorithms::compact::OpsBuffer::remove
+right algorithms::compact::OpsBuffer::remove
 slow algorithms::compact::OpsBuffer::seek
 slow algorithms::compact::OpsBuffer::swap
 refused algorithms::compact::cleanup_diff_ops
@@ -189,7 +189,6 @@ refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_ha
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_mix
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_two_blocks
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_write_u64
-slow all at once: similar@src/lib.rs algorithms::compact::test_gap_buffer_matches_vector_compaction
 slow all at once: similar@src/lib.rs algorithms::histogram::test_left_nested_anchors_do_not_grow_the_stack
 slow all at once: similar@src/lib.rs algorithms::histogram::test_scattered_changes_do_not_grow_the_stack
 slow all at once: similar@src/lib.rs edit_script::tests::test_random_invariants
@@ -204,7 +203,7 @@ right edit_script::Analysis::block_pair_matches
 right edit_script::Analysis::context_similarity
 right edit_script::Analysis::emit
 right edit_script::Analysis::find_blocks
-slow edit_script::Analysis::find_splits_and_merges
+right edit_script::Analysis::find_splits_and_merges
 right edit_script::Analysis::find_updates
 right edit_script::Analysis::make_block
 right edit_script::Analysis::match_round
@@ -390,7 +389,7 @@ right types::DiffOp::shrink_left
 right types::DiffOp::shrink_right
 slow types::DiffOp::tag
 slow types::IntKeyHasher::finish
-slow types::IntKeyHasher::write_u64
+right types::IntKeyHasher::write_u64
 right types::IntKeyHasher::write_usize
 right udiff::MissingNewlineHint::fmt@Display
 right udiff::UnifiedDiff::context_radius
