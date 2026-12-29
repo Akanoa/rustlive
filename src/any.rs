@@ -158,6 +158,8 @@ other!(['a, X] &'a mut X, to: Some(mut_to), see: Some(mut_see), make: Some(mut_m
 /// A place for it that stays.
 fn at(v: V, mutable: bool, t: Table) -> Option<*mut ()> {
     if let V::Ext(e) = &v { if let Some(p) = e.find_as(t.id) { e.keep(); return Some(p); } }
+    // A text of ours is one, too.
+    if let (V::S(_), true) = (&v, t.id == id_of::<String>()) { let a = arg_at(v, mutable, t)?; return if mutable { a.stays_there() } else { Some(a.stays()) }; }
     // Made for this. Nobody would see what changes in it. For a `S` that is a `&mut Names` that is only the
     // reference, and what it points to is where it was.
     if mutable && !t.rust().starts_with("&mut ") { return None; }
@@ -178,14 +180,29 @@ other!(['a] Cow<'a, std::ffi::OsStr>, make: Some({ unsafe fn f(p: *mut (), v: V,
 unsafe fn cow_make<'a, X: Clone + 'a>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<Cow<'a, X>>(p, v, vt, |v| { if let V::Ext(e) = &v { if !e.whole() { if let Some(p) = <X as Of>::ptr_to(&v) { e.keep(); return Some(Cow::Borrowed(unsafe { &*p })); } } } from(v).map(Cow::Owned) }) }
 fn cow_fits<X>(v: &V, by_ref: bool, vt: Table) -> bool { is_a(v, vt) || fits_at(v, by_ref, <X as Shape>::TABLE) }
 other!(['a, X: Clone] Cow<'a, X>, make: Some(cow_make::<X>), fits: Some(cow_fits::<X>));
-other!(['a] &'a str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { sstr(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }),
+other!(['a] &'a str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }),
     make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match leak(&v) { Some(s) => { (p as *mut &'static str).write(s); true } None => false } } f }), fits: Some(text_fits));
 macro_rules! printed { ($($t:ident $d:literal)*) => { $(other!(['a] &'a (dyn std::fmt::$t + 'a), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { (p as *mut &'static dyn std::fmt::$t).write(printed(v)); true } f }), fits: Some({ fn f(v: &V, _: bool, _: Table) -> bool { prints(v, $d) } f }));)* } }
 printed!(Debug true Display false);
 other!(['a] &'a (dyn std::error::Error + 'static), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match <&'static (dyn std::error::Error + 'static) as Of>::dyn_from("Error", v, error_from) { Some(x) => { (p as *mut &'static (dyn std::error::Error + 'static)).write(x); true } None => false } } f }));
+other!([] std::path::PathBuf, make: Some({ unsafe fn f(p: *mut (), v: V, vt: Table) -> bool { if let V::Ext(_) = &v { return take_at(p, v, vt); } match str_of(&v) { Some(s) => { (p as *mut std::path::PathBuf).write(s.to_string().into()); true } None => false } } f }));
+other!([] std::ffi::OsString, make: Some({ unsafe fn f(p: *mut (), v: V, vt: Table) -> bool { if let V::Ext(_) = &v { return take_at(p, v, vt); } match str_of(&v) { Some(s) => { (p as *mut std::ffi::OsString).write(s.to_string().into()); true } None => false } } f }));
+other!(['a] &'a std::ffi::OsStr, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { Of::own((*(p as *mut &'static std::ffi::OsStr)).to_os_string()) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { Of::own((*(p as *const &'static std::ffi::OsStr)).to_os_string()) } f }),
+    make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match <std::ffi::OsString as Paths>::path_arg(v) { Some(a) => { (p as *mut &'static std::ffi::OsStr).write(&***Box::leak(Box::new(a))); true } None => false } } f }),
+    fits: Some({ fn f(v: &V, _: bool, vt: Table) -> bool { fits_as(v, <std::ffi::OsString as Known>::VT, true) || is_a(v, vt) } f }), arg: Some(ref_arg));
+/// An error in a box, out of a text.
+macro_rules! errors { ($($t:ty, $k:literal;)*) => { $(other!([] $t, make: Some({ unsafe fn f(p: *mut (), v: V, vt: Table) -> bool { match str_arg(&v) { Some(s) if !matches!(&v, V::Ext(_)) => { let e: Box<dyn std::error::Error + Send + Sync> = s.to_string().into(); (p as *mut $t).write(e); true } _ => box_at(p, $k, v, vt) } } f }));)* } }
+errors!(Box<dyn std::error::Error>, "Box Error"; Box<dyn std::error::Error + Send + Sync>, "Box Error Send Sync"; Box<dyn std::error::Error + Send>, "Box Error Send";);
+/// An iterator of ours in a box.
+macro_rules! lazy { ($($n:ident [$($b:tt)*];)*) => { $(
+    unsafe fn $n<'a, X: 'a>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<Box<dyn $($b)* + 'a>>(p, v, vt, |v| match crate::rt::Lazy::new("an iterator", v, from::<X>) { Some(i) => Some(Box::new(i) as Box<dyn $($b)* + 'a>), None => None }) }
+    other!(['a, X: 'a] Box<dyn $($b)* + 'a>, make: Some($n::<X>));
+)* } }
+lazy!(one_by_one [Iterator<Item = X>]; sent [Iterator<Item = X> + Send]; shared [Iterator<Item = X> + Send + Sync]; from_both_ends [DoubleEndedIterator<Item = X>]; so_many [ExactSizeIterator<Item = X>];);
 other!(['a] &'a std::path::Path, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { Of::own((*(p as *mut &'static std::path::Path)).to_path_buf()) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { Of::own((*(p as *const &'static std::path::Path)).to_path_buf()) } f }),
     make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match <std::path::PathBuf as Paths>::path_arg(v) { Some(a) => { (p as *mut &'static std::path::Path).write(&***Box::leak(Box::new(a))); true } None => false } } f }),
-    fits: Some({ fn f(v: &V, _: bool, vt: Table) -> bool { fits_as(v, <std::path::PathBuf as Known>::VT, true) || is_a(v, vt) } f }), arg: Some(ref_arg));
+    // `AsRef<Path>` of a text gives the text, here.
+    fits: Some({ fn f(v: &V, _: bool, vt: Table) -> bool { fits_as(v, <std::path::PathBuf as Known>::VT, true) || is_a(v, vt) || matches!(v, V::Str(_) | V::S(_)) } f }), arg: Some(ref_arg));
 
 // Of numbers and the like: the interpreter has its own.
 fn ranges(v: &V, inc: bool, first: bool, last: bool) -> bool { matches!(v, V::Range(r) if r.2 == inc && first != matches!(r.0, V::Unit) && last != matches!(r.1, V::Unit)) }
@@ -199,8 +216,8 @@ macro_rules! range { ($t:ty, |$x:ident| $see:expr, |$v:ident| $from:expr, $inc:l
             unsafe fn see_it<X>(p: *const (), sh: bool, vt: Table) -> V { if <X as Shape>::TABLE.how.plain { let $x = &*(p as *const $t); $see } else { Ext::lend(p, vt, sh) } }
             unsafe fn to_it<X>(p: *mut (), vt: Table) -> V { if <X as Shape>::TABLE.how.plain { see_it::<X>(p, true, vt) } else { Ext::moved(p, vt) } }
             unsafe fn make<X>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<$t>(p, v, vt, |$v| $from) }
-            fn fits(v: &V, _: bool, vt: Table) -> bool { ranges(v, $inc, $first, $last) || is_a(v, vt) }
-            &Vt { by: None, see: Some(see_it::<X>), to: Some(to_it::<X>), make: Some(make::<X>), fits: Some(fits), ..*<Self as Known>::VT }
+            fn fits<X>(v: &V, by_ref: bool, vt: Table) -> bool { is_a(v, vt) || ranges(v, $inc, $first, $last) && matches!(v, V::Range(r) if [($first, &r.0), ($last, &r.1)].iter().all(|x| !x.0 || fits_at(x.1, by_ref, <X as Shape>::TABLE))) }
+            &Vt { by: None, see: Some(see_it::<X>), to: Some(to_it::<X>), make: Some(make::<X>), fits: Some(fits::<X>), ..*<Self as Known>::VT }
         };
         const BY: Option<fn() -> Table> = Some(crate::ask::table::<Self>);
     }

@@ -144,6 +144,8 @@ pub struct Vt {
     /// It is an `Option` or a `Result`, or a tuple.
     pub sum: Option<crate::of::Sum>,
     pub tup: Option<&'static [(usize, &'static Vt)]>,
+    /// It is one of the app's own types, and that is how to find its parts and to make a new one of them.
+    pub app: Option<crate::of::App>,
     pub store: Option<Store>,
     /// How to convert it, if that is not simply to say where it is: see `of.rs`.
     pub see: Option<See>,
@@ -182,8 +184,8 @@ impl Vt {
     /// Like a `Box` that goes.
     pub unsafe fn end(&self, p: *mut ()) { struct Free<'a>(&'a Vt, *mut ()); impl Drop for Free<'_> { fn drop(&mut self) { unsafe { self.0.free(self.1) } } } let _f = Free(self, p); if let Some(d) = self.drop { d(p) } }
     /// There is a way to write what the interpreter has of it.
-    fn stores(&self) -> bool { self.store.is_some() || self.row.is_some() || self.book.is_some() || self.sum.is_some() || self.tup.is_some() }
-    unsafe fn store_in(&'static self, p: *mut (), v: &V) -> Option<bool> { if let Some(s) = self.store { return s(p, v); } if let Some(r) = &self.row { return r.store(p, v); } if let Some(b) = &self.book { return b.store(p, v); } if let Some(s) = &self.sum { return s.store(p, v, self); } crate::of::tup_store(p, v, self.tup?) }
+    fn stores(&self) -> bool { self.store.is_some() || self.row.is_some() || self.book.is_some() || self.sum.is_some() || self.tup.is_some() || self.app.is_some() }
+    unsafe fn store_in(&'static self, p: *mut (), v: &V) -> Option<bool> { if let Some(s) = self.store { return s(p, v); } if let Some(r) = &self.row { return r.store(p, v); } if let Some(b) = &self.book { return b.store(p, v); } if let Some(s) = &self.sum { return s.store(p, v, self); } if let Some(a) = &self.app { return a.store(p, v, self); } crate::of::tup_store(p, v, self.tup?) }
     /// What the program at hand calls it.
     pub fn name(&self) -> &'static str { match self.me { Some(m) => m().name(self.key), None => self.key } }
     /// A crate may get values of types it cannot know: not its own, not of a crate it uses.
@@ -579,7 +581,7 @@ impl Ext {
         // If it is about to go, there is no place any more.
         if let Some(b) = &vt.book { let m = match self.me.upgrade() { Some(me) => Pairs::of(me), None => Pairs::new(self.within(|| unsafe { b.map(p) })) }; return V::M(Rc::new(MapV { m, set: b.set })); }
         if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: false, part: r.part })); }
-        self.within(|| unsafe { if let Some(s) = &vt.sum { s.open(p) } else if let Some(t) = vt.tup { crate::of::tup_open(p, t) } else { vt.open.unwrap()(p) } })
+        self.within(|| unsafe { if let Some(a) = &vt.app { a.open(p, vt) } else if let Some(s) = &vt.sum { s.open(p) } else if let Some(t) = vt.tup { crate::of::tup_open(p, t) } else { vt.open.unwrap()(p) } })
     }
     /// It is a list, and what is in memory is all there is to know.
     #[inline]
@@ -1201,6 +1203,8 @@ pub fn sstr(s: &str) -> V { V::Str(Str::own(s)) }
 pub fn own_text(v: V) -> V { match &v { V::Str(s) => sstr(s), _ => v } }
 /// A `&str` that we were given, or that is in something.
 pub fn text(s: &str) -> V { V::Str(Str::at(s, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone())).map_or(Keep::Caller, Keep::Lent))) }
+/// The same for a result: if it may borrow from what the call was given, that is kept with it.
+pub fn given(s: &str) -> V { if CTX.with(|c| c.borrow().as_ref().map_or(false, |c| c.owner.is_some())) { text(s) } else { sstr(s) } }
 pub fn arr(v: Vec<V>) -> V { V::A(Rc::new(Arr { v: Items::new(v), copy: false, part: false })) }
 pub fn us(n: usize) -> V { V::Int(n as i64, T::Usize) }
 pub fn map(m: BTreeMap<K, V>, set: bool) -> V { V::M(Rc::new(MapV { m: Pairs::new(m), set })) }

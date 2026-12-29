@@ -54,13 +54,12 @@ impl<X: Conv> IsPlain for X { const F: Option<Plain> = Some(X::PLAIN); }
 
 /// One of the app's own types.
 #[derive(Clone, Copy)]
-struct Mine { me: fn() -> &'static Me, key: &'static str, view: Open, store: Store, build: Make, copy: Make }
+struct Mine { me: fn() -> &'static Me, key: &'static str, app: crate::of::App }
 trait IsMine { const F: Option<Mine>; }
 impl<X> IsMine for X { default const F: Option<Mine> = None; }
-impl<X: App> IsMine for X { const F: Option<Mine> = {
-    unsafe fn build<X: App>(p: *mut (), v: V, _: &'static Vt) -> bool { match X::build(v) { Some(x) => { (p as *mut X).write(x); true } None => false } }
-    unsafe fn copy<X: App>(p: *mut (), v: V, _: &'static Vt) -> bool { match X::copy(v) { Some(x) => { (p as *mut X).write(x); true } None => false } }
-    Some(Mine { me: X::me, key: X::KEY, view: unsafe { opener(X::view) }, store: unsafe { storer(X::store) }, build: build::<X>, copy: copy::<X> })
+impl<X: crate::rt::App> IsMine for X { const F: Option<Mine> = {
+    unsafe fn build<X: crate::rt::App>(p: *mut (), k: u32, f: &mut Parts) -> bool { match X::build(k, f) { Some(x) => { (p as *mut X).write(x); true } None => false } }
+    Some(Mine { me: X::me, key: X::KEY, app: crate::of::App { each: unsafe { std::mem::transmute::<fn(&X, &mut Fields) -> u32, unsafe fn(*const (), &mut Fields) -> u32>(X::each) }, build: build::<X> } })
 }; }
 
 impl<X> Known for X {
@@ -75,10 +74,11 @@ impl<X> Known for X {
             source: match <X as IsError>::F { None => <X as AsError>::F, s => s },
             deref: <X as HasDeref>::F,
             prim: matches!(plain, Some(Plain { text: false, .. })),
-            open: match (plain, mine) { (Some(p), _) if p.text => Some(text_open), (_, Some(m)) => Some(m.view), _ => None },
-            store: match (plain, mine) { (Some(p), _) if p.text => Some(text_store), (_, Some(m)) => Some(m.store), _ => None },
+            open: match (plain, mine) { (Some(p), _) if p.text => Some(text_open), (_, Some(_)) => Some(by_table), _ => None },
+            app: match (plain, mine) { (None, Some(m)) => Some(m.app), _ => None },
+            store: match plain { Some(p) if p.text => Some(text_store), _ => None },
             see: match plain { Some(p) => Some(p.see), None => None }, to: match plain { Some(p) => Some(p.to), None => None },
-            how: match (plain, mine) { (Some(p), _) => How { plain: true, from: Some(p.make), copy: None, ok: Some(p.ok) }, (_, Some(m)) => How { plain: false, from: Some(m.build), copy: Some(m.copy), ok: None }, _ => How::NONE },
+            how: match (plain, mine) { (Some(p), _) => How { plain: true, from: Some(p.make), copy: None, ok: Some(p.ok) }, (_, Some(_)) => How { plain: false, from: Some(crate::of::app_make), copy: Some(crate::of::app_copy), ok: None }, _ => How::NONE },
             assign: Assign::Any, by: <X as crate::any::Shape>::BY,
             ..<X as Known>::BLANK
         }

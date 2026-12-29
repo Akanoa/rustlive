@@ -41,12 +41,10 @@ pub trait App: Sized + 'static {
     const KEY: &'static str;
     /// The crate it is from, and that calls it so.
     fn me() -> &'static Me;
-    /// Fields as they are in memory.
-    fn view(&self) -> V;
-    fn store(&mut self, v: &V) -> Option<bool>;
-    /// From a value the interpreter made. `copy` leaves that value usable.
-    fn build(v: V) -> Option<Self>;
-    fn copy(v: V) -> Option<Self>;
+    /// Which variant it is, and where its fields are.
+    fn each(&self, f: &mut Fields) -> u32;
+    /// A new one of this variant, out of these.
+    fn build(k: u32, f: &mut Parts) -> Option<Self>;
 }
 impl Conv for std::cmp::Ordering {
     fn to_v(self) -> V { ord(self) }
@@ -106,7 +104,7 @@ pub fn str_arg(v: &V) -> Option<Str> { match v { V::Ext(x) => unsafe { x.find::<
 /// What `Deref` of a type gives that only compiled code knows.
 pub fn through(v: &V) -> Option<V> {
     let a = [v.clone()];
-    let find = |g: &Reg| { let s = g.methods.get("deref")?.iter().find(|s| (s.fits)(&a))?; at_home(|| (s.call)(a.to_vec())) };
+    let find = |g: &Reg| { let s = g.methods.get("deref")?.iter().find(|s| s.fit(&a))?; at_home(|| (s.call)(a.to_vec())) };
     // A type of somebody else that derefs says so itself.
     local().and_then(|l| find(&l)).or_else(|| find(&reg())).or_else(|| if let V::Ext(x) = v { x.inner() } else { None })
 }
@@ -305,9 +303,9 @@ impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.
 pub trait Known: Sized {
     const VT: &'static Vt;
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
-    const SHAPED: Vt = Vt { prim: false, open: None, store: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, ..*Self::VT };
+    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, ..*Self::VT };
 }
 /// The same function. Only the pointer that it gets has another name.
 const fn drops<X>() -> Option<unsafe fn(*mut ())> { if std::mem::needs_drop::<X>() { Some(unsafe { std::mem::transmute::<unsafe fn(*mut X), unsafe fn(*mut ())>(std::ptr::drop_in_place::<X>) }) } else { None } }
@@ -365,6 +363,11 @@ macro_rules! lent { ($x:expr, $s:expr) => {{ let x = $x; if false { $crate::rt::
 macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::any::Shape>::from_v($v) } }
 #[macro_export]
 macro_rules! copied { ($t:ty; $v:expr) => { $crate::any::copied::<$t>($v) } }
+/// The result of a call.
+#[macro_export]
+macro_rules! give { ($x:expr) => {{ let x = $x; if false { $crate::rt::still(&x) } $crate::any::Shape::to_v(x) }} }
+/// A text for the time of the call.
+pub fn near<'a>(_: &'a (), s: &'a str) -> &'a str { s }
 #[macro_export]
 macro_rules! arg { ($t:ty; $v:expr) => { $crate::arg!($t; $v, false) }; ($t:ty; $v:expr, $m:expr) => { <$t as $crate::rt::Of>::arg($v, $m) } }
 #[macro_export]
@@ -373,9 +376,12 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::any::Shape>::f
 // ---- registry ----
 
 /// One call the app makes to compiled code, with concrete types.
-pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, pub fits: fn(&[V]) -> bool, pub call: Native }
+pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, /** What its arguments are. */ pub fits: &'static [Fit], pub call: Native }
+impl Shim { fn fit(&self, a: &[V]) -> bool { a.iter().zip(self.fits).all(|(v, f)| match f { Fit::All => true, Fit::Is(t, by_ref) => fits_at(v, *by_ref, t), Fit::Grows(t) => grows(v) && fits_at(v, true, t), Fit::Fun => matches!(v, V::Clo(_) | V::FnP(_) | V::Ctor(..)), Fit::Fmt => formatter_ok(v), Fit::Goes => matches!(v, V::It(_) | V::A(_)), Fit::By(f) => f(v) }) } }
+/// What an argument has to be. `true`: something that points to one will do.
+pub enum Fit { All, Is(&'static Vt, bool), /** A `&mut Vec<u8>`: a `&mut [u8]` is none, though both are a list for us. */ Grows(&'static Vt), /** A function. */ Fun, /** A `Formatter`. */ Fmt, /** Something to go over. */ Goes, By(fn(&V) -> bool) }
 #[derive(Default)]
-pub struct Reg { /** Fields of types that are not ours, by name: where it is, and what. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, usize, &'static Vt)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** Fields of types that are not ours, by name: where it is, and what. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, usize, &'static Vt)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ /** Errors that can be made of a text. */ pub errors: Vec<(TypeId, fn(String) -> V)>, pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -414,7 +420,7 @@ fn pick_of<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>, thi
     // `x.into()` means different things depending on who receives it. Never guess:
     // what we do ourselves then keeps the value as it is, and that fits any of them.
     let (exact, want) = crate::sure::parts(want);
-    let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && exact.as_ref().map_or(true, |x| s.n == ANY || crate::sure::could(x, &crate::sure::flat_args(s.args))) && (s.fits)(a);
+    let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && exact.as_ref().map_or(true, |x| s.n == ANY || crate::sure::could(x, &crate::sure::flat_args(s.args))) && s.fit(a);
     // Rustc said which one, by the types of its arguments.
     if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { return Some(s); } }
     let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
@@ -791,7 +797,7 @@ thread_local!(static ACTIVE: RefCell<Vec<(usize, *mut In)>> = const { RefCell::n
 /// The closure is code of crate `me`, whoever calls it.
 pub fn callback<X>(me: &'static Me, f: &Kept, a: impl FnOnce() -> Vec<V>, back: impl FnOnce(V) -> Option<X>) -> X {
     let (mut a, mut back, mut x) = (Some(a), Some(back), None);
-    call_back(me, f, &mut || a.take().unwrap()(), &mut |v| { x = back.take().unwrap()(v); x.is_some() });
+    call_back(me, f, &mut || { let _b = lend_to(None); a.take().unwrap()() }, &mut |v| { x = back.take().unwrap()(v); x.is_some() });
     match x { Some(x) => x, None => unreachable!() }
 }
 #[inline(never)]
@@ -894,8 +900,8 @@ pub fn inner_static(me: &'static Me, id: &'static str, v: impl FnOnce() -> V) { 
 fn ran() { if let Some(f) = std::env::var_os("LIVE_RAN") { let _ = std::fs::write(f, ""); } }
 /// A compiled function starts here if there is something to interpret: first the
 /// arguments are collected, then `end` runs it. For everybody the same code.
-pub fn begin(me: &'static Me, key: &'static str) -> Entry { let w = within(me.0.load(Acquire)); ran(); missed(); Entry { had: false, lazy: false, a: None, run: None, key, lent: Some(lend_to(None)), local: if LOCALS.with(|l| l.borrow().is_empty()) { None } else { Some(Local::new(None)) }, _in: w } }
-pub struct Entry { had: bool, lazy: bool, /** What it was given, to start over with. */ a: Option<Vec<V>>, run: Option<crate::again::Try>, key: &'static str, lent: Option<Lent>, local: Option<Local>, _in: Within }
+pub fn begin(me: &'static Me, key: &'static str) -> Entry { let w = within(me.0.load(Acquire)); ran(); missed(); Entry { args: vec![], had: false, lazy: false, a: None, run: None, key, lent: Some(lend_to(None)), local: if LOCALS.with(|l| l.borrow().is_empty()) { None } else { Some(Local::new(None)) }, _in: w } }
+pub struct Entry { args: Vec<V>, had: bool, lazy: bool, /** What it was given, to start over with. */ a: Option<Vec<V>>, run: Option<crate::again::Try>, key: &'static str, lent: Option<Lent>, local: Option<Local>, _in: Within }
 thread_local! {
     /// Wrappers of the generic functions that are being interpreted: those for the `T` at hand.
     static LOCALS: RefCell<Vec<Option<Rc<Reg>>>> = const { RefCell::new(vec![]) };
@@ -915,11 +921,14 @@ impl Entry {
         self.local = None; self.local = Some(Local::new(Some(r))); self
     }
     /// The same for a result that is an iterator: it goes on when this call is over.
-    pub fn end_iter<X>(mut self, a: Vec<V>, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, self.run(a), from) { Some(x) => x, None => wrong(self.key) } }
-    pub fn end<X>(self, a: Vec<V>, back: impl Fn(V) -> Option<X>) -> X { let mut x = None; self.end_in(a, &mut |v| { x = back(v); x.is_some() }); match x { Some(x) => x, None => unreachable!() } }
+    pub fn end_iter<X>(mut self, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, { let a = std::mem::take(&mut self.args); self.run(a) }, from) { Some(x) => x, None => wrong(self.key) } }
+    /// One argument more.
+    #[inline(never)] pub fn give(&mut self, v: V) { self.args.push(v) }
+pub fn done<X>(self) -> X { let x: Option<X> = crate::made!(|p| { self.end_in(&mut |v| make_at(p, v, crate::of::table::<X>())); true }); match x { Some(x) => x, None => unreachable!() } }
+    pub fn end<X>(self, back: impl Fn(V) -> Option<X>) -> X { let mut x = None; self.end_in( &mut |v| { x = back(v); x.is_some() }); match x { Some(x) => x, None => unreachable!() } }
     #[inline(never)]
-    fn end_in(mut self, a: Vec<V>, back: &mut dyn FnMut(V) -> bool) {
-        let v = self.run(a); let was = seen_as(&v); if back(v) { return; }
+    fn end_in(mut self, back: &mut dyn FnMut(V) -> bool) {
+        let a = std::mem::take(&mut self.args); let v = self.run(a); let was = seen_as(&v); if back(v) { return; }
         note_was(was()); let why = format!("the value it returned has an unexpected type{}", missed());
         if let Some(v) = self.over(&why) { if back(v) { return; } }
         finish_as(self.key, un(why), self.had); unreachable!()
@@ -932,7 +941,7 @@ impl Entry {
         let Some(n) = compiled(self.key, why) else {
             // Without a new version there is still the one from before the edit, until the app is built again.
             let p = current(); let f = &p.fns[*p.fnames.get(self.key)? as usize];
-            let old = match local().and_then(|l| l.gens.get(self.key)?.iter().find(|s| s.n == a.len() && (s.fits)(&a)).map(|s| s.call)) { Some(c) => c, None if f.built.as_ref().map_or(false, |b| b.0 == f.sig) => reg().fns.iter().find(|x| x.0 == self.key)?.1, None => return None };
+            let old = match local().and_then(|l| l.gens.get(self.key)?.iter().find(|s| s.n == a.len() && s.fit(&a)).map(|s| s.call)) { Some(c) => c, None if f.built.as_ref().map_or(false, |b| b.0 == f.sig) => reg().fns.iter().find(|x| x.0 == self.key)?.1, None => return None };
             f.live.set(false); let same = f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body);
             self.again(why, if same { "compiled" } else { "as it was before the edit" });
             if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
@@ -1102,7 +1111,7 @@ impl Host for Auto {
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
         let find = |g: &Reg| { let l = g.gens.get(key)?;
-            let ok = |s: &&Shim| s.n == a.len() && (s.fits)(a);
+            let ok = |s: &&Shim| s.n == a.len() && s.fit(a);
             let s = match which {
                 Some(w) if l.iter().any(|s| s.ret == w) => l.iter().filter(|s| s.ret == w).find(ok)?,
                 // One that takes a `&T` leaves it where it is. If it should not have, nobody will miss it.
@@ -1129,7 +1138,7 @@ impl Host for Auto {
         if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
     }
-    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && (s.fits)(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; give(s.call, vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
+    fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && s.fit(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; give(s.call, vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
 }
 /// `& 'static mut & str,usize`: what the first one points to, if it may be changed.
 fn changed_by(args: &str) -> Option<&str> { let t = args.strip_prefix('&')?.trim_start(); let t = if t.starts_with('\'') { t.split_once(' ')?.1 } else { t }; t.strip_prefix("mut ") }

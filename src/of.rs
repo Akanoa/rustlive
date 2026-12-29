@@ -6,6 +6,7 @@
 //! generic that does not have to be: a type is a table (`Vt`), and a value of it is an address.
 //! What is at an address and who has it afterwards is said where it matters.
 use crate::list::Tmp;
+use crate::made;
 use crate::rt::*;
 use crate::value::*;
 use std::any::TypeId;
@@ -31,21 +32,26 @@ pub unsafe fn make_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
 /// The thing itself, or made from it.
 #[inline(never)]
 pub unsafe fn take_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
+    if COPYING.with(|c| c.get()) { return copy_as_is(p, v, vt); }
     if let Some(g) = whole_as(&v, vt.how.plain, vt.id) { return g.into(p, vt); }
     if let Some(ok) = fn_at(p, &v, vt) { return ok; }
-    let ok = match vt.how.from { Some(f) => f(p, if vt.how.plain { look(v.clone()) } else { v.clone() }, vt), None => false };
+    let ok = match vt.how.from { Some(f) => f(p, if vt.how.plain { look(v.clone()) } else { v.clone() }, vt), None => error_at(p, &v, vt) };
     if !ok { note_miss(&v, vt.rust()); } ok
 }
 /// The same, and the value stays as it is.
 #[inline(never)]
 pub unsafe fn copy_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
     if vt.shaped() && !matches!(v, V::Ext(_)) { return match v.twin() { Some(v) => make_at(p, v, vt), None if may_take() => make_at(p, v, vt), None => { note_miss(&v, vt.rust()); false } }; }
+    copy_as_is(p, v, vt)
+}
+unsafe fn copy_as_is(p: *mut (), v: V, vt: &'static Vt) -> bool {
     if let Some(g) = copy_as(&v, vt.how.plain, vt.id) {
         if g.into(p, vt) { return true; } if !may_take() { return false; }
         if let V::Ext(x) = &v { if x.whole_or_kept() { return x.take_as(vt.id).into(p, vt); } } return false;
     }
     if vt.how.plain { return vt.how.from.unwrap()(p, look(v), vt); }
-    let ok = match vt.how.copy { Some(f) => f(p, v.clone(), vt), None => false }; if !ok { note_miss(&v, vt.rust()); } ok
+    if let Some(ok) = fn_at(p, &v, vt) { return ok; }
+    let ok = match vt.how.copy { Some(f) => f(p, v.clone(), vt), None => error_at(p, &v, vt) }; if !ok { note_miss(&v, vt.rust()); } ok
 }
 /// All of it at once, if it already is one.
 pub unsafe fn whole_at(p: *mut (), v: &V, vt: &'static Vt) -> bool { let V::Ext(x) = v else { return false }; (if is_lent() { x.clone_as(vt.id) } else { x.take_as(vt.id) }).into(p, vt) }
@@ -86,12 +92,23 @@ pub unsafe fn renew_at(p: *mut (), v: &V, vt: &'static Vt, make: Make) -> Option
 #[inline(never)]
 pub fn fits_at(v: &V, by_ref: bool, vt: &'static Vt) -> bool {
     if let Some(f) = vt.fits { return f(v, by_ref, vt); }
-    // Of a list or a map only the whole of it is one of a kind.
-    if vt.shaped() { return match v { V::Ext(e) => e.vt.id == vt.id, V::A(_) | V::M(_) | V::D(_) => true, _ => false }; }
+    if vt.shaped() {
+        if matches!(v, V::Ext(e) if e.vt.id == vt.id) { return true; }
+        if let Some(r) = &vt.row { let V::A(a) = &look(v.clone()) else { return false }; let n = a.v.len(); return !(vt.rust().starts_with('[') && r.e.size > 0 && n * r.e.size != vt.size) && a.v.first().map_or(true, |x| fits_at(&x, by_ref, r.e.vt)); }
+        if let Some(s) = &vt.sum { return (0..2).any(|k| is_var(v, s.tid, k).map_or(false, |x| s.parts[k as usize].map_or(true, |t| fits_at(&x, by_ref, t)))); }
+        if let Some(l) = vt.tup { return tup_of(v.clone(), l.len()).map_or(false, |f| f.iter().zip(l).all(|(v, x)| fits_at(v, by_ref, x.1))); }
+        return map_ok(v);
+    }
     let name = vt.rust();
-    fits_as(v, vt, by_ref) || is_fn(v, vt) || !by_ref && boxed_dyn(name).map_or(false, |k| boxes(&k)) || lent_dyn(name).map_or(false, |n| dyn_ok(n, v))
+    fits_as(v, vt, by_ref) || is_fn(v, vt) || matches!(v, V::D(d) if d.tid == ERROR) && reg().errors.iter().any(|e| e.0 == vt.id) || !by_ref && boxed_dyn(name).map_or(false, |k| boxes(&k)) || lent_dyn(name).map_or(false, |n| dyn_ok(n, v))
 }
 
+/// An error that the interpreter made is a text.
+unsafe fn error_at(p: *mut (), v: &V, vt: &'static Vt) -> bool {
+    let V::D(d) = v else { return false }; if d.tid != ERROR { return false; }
+    let f = reg().errors.iter().find(|e| e.0 == vt.id).map(|e| e.1); let (Some(f), Some(s)) = (f, d.f.borrow().first().and_then(str_arg)) else { return false };
+    whole_at(p, &f(s.to_string()), vt)
+}
 /// What the interpreter has is the name of a function, and this is a pointer to one.
 fn pointer_to<'a>(v: &V, vt: &Vt) -> Option<V> {
     let V::FnP(i) = v else { return None }; if !vt.copy || !(vt.rust().contains("fn(")) { return None; }
@@ -110,7 +127,7 @@ unsafe fn dyn_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
     false
 }
 /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
-unsafe fn box_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
+pub unsafe fn box_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
     if is_a(&v, vt) { return whole_at(p, &v, vt); }
     let g = reg();
     for d in g.boxes.iter().filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if whole_at(p, &x, vt) { return true; } } }
@@ -118,6 +135,43 @@ unsafe fn box_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
 }
 
 // ---- types whose shape we know ----
+
+/// Where the fields of a value are.
+#[derive(Default)]
+pub struct Fields(Vec<(*const (), &'static Vt)>);
+impl Fields {
+    pub fn at<X>(&mut self, x: &X) where X: Sized { self.push(x as *const X as *const (), table::<X>()) }
+    #[inline(never)] fn push(&mut self, p: *const (), vt: &'static Vt) { self.0.push((p, vt)) }
+}
+/// Values that become the fields of a new one.
+pub struct Parts(std::vec::IntoIter<V>, bool);
+impl Parts {
+    pub fn next<X>(&mut self) -> Option<X> { made!(|p| self.next_at(p, table::<X>())) }
+    #[inline(never)] unsafe fn next_at(&mut self, p: *mut (), vt: &'static Vt) -> bool { let Some(v) = self.0.next() else { return false }; let _c = if self.1 { Some(Copying::new(true)) } else { None }; make_at(p, v, vt) }
+}
+#[cfg(feature = "live")]
+pub fn table<X>() -> &'static Vt { <X as crate::any::Shape>::TABLE }
+#[cfg(not(feature = "live"))]
+pub fn table<X>() -> &'static Vt { <X as Known>::VT }
+/// One of the app's own types: how to get at its fields, and how to make a new one of them.
+#[derive(Clone, Copy)]
+pub struct App { pub each: unsafe fn(*const (), &mut Fields) -> u32, pub build: unsafe fn(*mut (), u32, &mut Parts) -> bool }
+impl App {
+    pub unsafe fn open(&self, p: *const (), vt: &'static Vt) -> V { let mut f = Fields::default(); let k = (self.each)(p, &mut f); data(vt.me.unwrap()().tid(vt.key), k, f.0.into_iter().map(|(p, t)| see_at(p, false, t)).collect()) }
+    pub unsafe fn store(&self, p: *mut (), v: &V, vt: &'static Vt) -> Option<bool> {
+        let Some((k, l)) = fields(vt.me.unwrap()(), vt.key, v) else { return renew_at(p, v, vt, app_make) };
+        let mut f = Fields::default(); if (self.each)(p, &mut f) != k || f.0.len() != l.len() { return renew_at(p, v, vt, app_make); }
+        let mut c = false; for ((p, t), v) in f.0.into_iter().zip(&l) { c |= put_at(p as *mut (), v, t)?; } Some(c)
+    }
+}
+pub unsafe fn app_make(p: *mut (), v: V, vt: &'static Vt) -> bool { app_new(p, v, vt, false) }
+pub unsafe fn app_copy(p: *mut (), v: V, vt: &'static Vt) -> bool { app_new(p, v, vt, true) }
+unsafe fn app_new(p: *mut (), v: V, vt: &'static Vt, copy: bool) -> bool { let Some((k, l)) = parts(vt.me.unwrap()(), vt.key, v) else { return false }; (vt.app.unwrap().build)(p, k, &mut Parts(l, copy)) }
+thread_local!(static COPYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+/// What is made of a value leaves it as it is.
+pub struct Copying(bool);
+impl Copying { pub fn new(on: bool) -> Copying { Copying(COPYING.with(|c| c.replace(on))) } }
+impl Drop for Copying { fn drop(&mut self) { COPYING.with(|c| c.set(self.0)) } }
 
 /// `Option` and `Result`: one of two, with or without something in it.
 #[derive(Clone, Copy)]
@@ -402,6 +456,85 @@ pub fn slice_at(p: *mut (), v: V, t: &'static Rows, from: &dyn Fn(V, *mut ()) ->
     if let Some(l) = row_at(&v, t.x.id, t.x.size) { keep_list(&look(v.clone())); return set(l); }
     new(v)
 }
+
+// ---- a call ----
+
+/// The arguments of a call, one after the other. What compiled code only borrows is in here until
+/// the result is a value of ours, and goes back then.
+pub struct Args { l: std::vec::IntoIter<V>, /** What the result may borrow from. */ own: Option<std::rc::Rc<Vec<V>>>, tied: bool, held: Vec<Held> }
+enum Held { One(#[allow(dead_code)] Raw), Many(#[allow(dead_code)] Slice), Text(#[allow(dead_code)] Str), Touch(#[allow(dead_code)] Touch) }
+impl Drop for Args { #[inline(never)] fn drop(&mut self) { while let Some(x) = self.held.pop() { drop(x); } } }
+/// It is a `&mut`.
+pub const MUT: u32 = 1;
+/// There is more in it than numbers and texts, so something may be moved there and come back.
+pub const MOVES: u32 = 2;
+/// Something of which we know the parts: it can be made of ours.
+pub const MADE: u32 = 4;
+/// The result may borrow from it. And: nobody knows for how long it is needed.
+pub const TIED: u32 = 8; pub const EVER: u32 = 16;
+/// What it is, only its table knows.
+pub const VAGUE: u32 = 32;
+/// Somewhere in the memory of the call.
+pub struct At<X>(*mut X);
+impl<X> At<X> { /** Who looks at it says for how long. */ pub fn long<'a>(&self) -> &'a X { unsafe { &*self.0 } } pub fn long_mut<'a>(&mut self) -> &'a mut X { unsafe { &mut *self.0 } } }
+impl<X> std::ops::Deref for At<X> { type Target = X; fn deref(&self) -> &X { unsafe { &*self.0 } } }
+impl<X> std::ops::DerefMut for At<X> { fn deref_mut(&mut self) -> &mut X { unsafe { &mut *self.0 } } }
+pub struct Row<X>(*mut X, usize);
+impl<X> Row<X> { pub fn long<'a>(&self) -> &'a [X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } pub fn long_mut<'a>(&mut self) -> &'a mut [X] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
+impl<X> std::ops::Deref for Row<X> { type Target = [X]; fn deref(&self) -> &[X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } }
+impl<X> std::ops::DerefMut for Row<X> { fn deref_mut(&mut self) -> &mut [X] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
+impl Args {
+    #[inline(never)] pub fn new(a: Vec<V>) -> Args { Args { l: a.into_iter(), own: None, tied: false, held: vec![] } }
+    /// The result borrows from them.
+    #[inline(never)] pub fn tied(a: Vec<V>) -> Args { let own = owners(&a); Args { l: a.into_iter(), own, tied: true, held: vec![] } }
+    #[inline(never)] pub fn next(&mut self) -> Option<V> { self.l.next() }
+    /// What was given to it first.
+    #[inline(never)] pub fn first(&self) -> V { self.l.as_slice()[0].clone() }
+    #[inline(never)] pub fn lend(&mut self) -> Lent { lend_to(self.own.take()) }
+    /// By value.
+    pub fn get<X>(&mut self) -> Option<X> { made!(|p| self.get_at(p, table::<X>())) }
+    #[inline(never)] unsafe fn get_at(&mut self, p: *mut (), vt: &'static Vt) -> bool { let Some(v) = self.l.next() else { return false }; make_at(p, v, vt) }
+    /// A text, for the time of the call or of its result.
+    #[inline(never)] pub fn text<'a>(&mut self, how: u32) -> Option<&'a str> {
+        let v = self.l.next()?; if how & EVER != 0 { return leak(&v); }
+        let s = str_arg(&v)?; if how & TIED != 0 { self.own = with_text(self.own.take(), &s); }
+        let r = unsafe { s.longer() }; self.held.push(Held::Text(s)); Some(r)
+    }
+    pub fn at<X>(&mut self, how: u32) -> Option<At<X>> { match self.arg_at(table::<X>(), how) { Some(p) => Some(At(p as *mut X)), None => None } }
+    #[inline(never)] fn arg_at(&mut self, vt: &'static Vt, how: u32) -> Option<*mut ()> {
+        let (v, mutable) = (self.l.next()?, how & MUT != 0);
+        let a = if how & VAGUE != 0 { arg_in(v, mutable, vt)? } else if how & MADE == 0 { arg_at(v, mutable, vt)? } else {
+            // Nothing comes back from there, so nothing is moved out of what we have.
+            let all = mutable || how & MOVES != 0;
+            arg_by(v, mutable, vt, &|v, p| { let _c = Copying::new(true); let _l = if all { None } else { Some(Looks::set(true)) }; unsafe { make_at(p, v, vt) } }, if all { own_at } else { nothing })?
+        };
+        self.held(a, how)
+    }
+    /// `&Path` or `&OsStr`.
+    pub fn path<X: Paths>(&mut self, how: u32) -> Option<At<X>> { match X::path_arg(self.l.next()?) { Some(a) => match self.held(a.0, how) { Some(p) => Some(At(p as *mut X)), None => None }, None => None } }
+    #[inline(never)] fn held(&mut self, a: Raw, how: u32) -> Option<*mut ()> {
+        let mutable = how & MUT != 0;
+        if how & EVER != 0 && !mutable { return Some(a.stays()); }
+        if how & (TIED | EVER) == 0 { let p = a.p; self.held.push(Held::One(a)); return Some(p); }
+        let (p, t) = if mutable && self.tied { a.house()? } else { a.hold(mutable)? };
+        if self.tied { self.own = housed(self.own.take(), &t); } if how & EVER != 0 { keeps(&t); } self.held.push(Held::Touch(t)); Some(p)
+    }
+    #[cfg(feature = "live")]
+    pub fn list<X>(&mut self, how: u32) -> Option<Row<X>> { match self.list_at(<X as Of>::ROWS, how) { Some((p, n)) => Some(Row(p as *mut X, n)), None => None } }
+    #[inline(never)] fn list_at(&mut self, t: &'static Rows, how: u32) -> Option<(*const (), usize)> {
+        let (v, mutable) = (self.l.next()?, how & MUT != 0); let all = mutable || how & MOVES != 0;
+        let a = slice_arg(v, mutable, t, &|v, p| { let _c = Copying::new(true); let _l = if all { None } else { Some(Looks::set(true)) }; unsafe { make_at(p, v, t.x) } }, if all { own_at } else { nothing })?;
+        if how & EVER != 0 && !mutable { return a.stay(t); }
+        if how & (TIED | EVER) == 0 { let r = (a.p, a.n); self.held.push(Held::Many(a)); return Some(r); }
+        let (p, n, k) = if mutable && self.tied { a.house(t)? } else { a.hold(mutable, t)? };
+        if self.tied { self.own = housed(self.own.take(), &k); } self.held.push(Held::Touch(k)); Some((p, n))
+    }
+}
+/// It goes, and nobody wants to know what it was.
+unsafe fn nothing(p: *mut (), vt: &'static Vt) -> V { if let Some(d) = vt.drop { d(p); } V::Unit }
+/// Go on with what is in there, or not at all. `?` is a function of its own for every type.
+#[macro_export]
+macro_rules! or_no { ($x:expr) => { match $x { Some(x) => x, None => return None } } }
 
 // ---- and by type ----
 
