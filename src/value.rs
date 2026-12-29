@@ -718,7 +718,7 @@ impl Ext {
     fn owners_first(&self) -> Option<()> {
         for o in self.owner.iter().flat_map(|o| o.iter()) { if let V::Ext(o) = o { if !std::ptr::eq(&**o, self) {
             let now = o.now(); let o = now.as_ref().unwrap_or(o); let top = o.root.upgrade(); let o = top.as_deref().unwrap_or(o); if o.busy.get() || std::ptr::eq(o, self) { continue; }
-            /* In the middle of a `mem::swap` nothing is there. */ if o.knows() && !vacant_at(o.ptr.get() as usize, o.vt.size) { o.flush()?; }
+            /* In the middle of a `mem::swap` nothing is there. */ if o.knows() && !emptied(o.ptr.get() as usize, o.vt.size) { o.flush()?; }
             // What it was made from is read again as well, see `touched`, though this one may be gone.
             if !o.shared { o.owners_first()?; }
         } } }

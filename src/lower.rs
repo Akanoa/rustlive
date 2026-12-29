@@ -777,7 +777,13 @@ impl<'p> Lw<'p> {
                 return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: { let b = self.static_call(&t, &last, (0..n).map(N::Local).collect(), gives.as_ref()); self.same = false; b }, nslots: n as usize, shared: false, ncap: 0 }), vec![]); }
         }
         if let Some(f) = self.func_id(&s) { return if self.p.fns[f as usize].of_trait.is_some() { N::Unsupported(format!("`{}` as a function", s.join("::"))) } else { N::Const(V::FnP(f)) }; }
-        N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None)
+        let to: Rc<str> = Rc::from(self.p.outside(self.module, &s));
+        // The name of a function that is not ours, where a function is wanted.
+        if let Some(x) = self.known.get(&(crate::sure::start(p), (0, 0))).filter(|x| x.kind == 'w' && s.len() == 1) {
+            let n = x.params.len() as u32; let how = crate::sure::exact(&x.params, crate::sure::parse(&x.ret));
+            return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: N::Host(to, (0..n).map(N::Local).collect(), Some(Rc::new(how))), nslots: n as usize, shared: false, ncap: 0 }), vec![]);
+        }
+        N::Host(to, vec![], None)
     }
     fn global(&self, g: u32) -> N { let x = &self.p.globals[g as usize]; if x.fixed { N::Host(Rc::from(format!("static {}", x.key.replace("::", "."))), vec![], None) } else { N::Global(g) } }
     fn func_id(&self, s: &[String]) -> Option<u32> {
@@ -831,7 +837,9 @@ impl<'p> Lw<'p> {
             let tys: Vec<Option<Type>> = if t == OPTION { vec![h.and_then(|h| generic(h, 0)).cloned()] } else if t == RESULT { vec![h.and_then(|h| generic(h, v as usize)).cloned()] } else { self.p.types[t as usize].variants[v as usize].ftypes.iter().cloned().map(Some).collect() };
             return N::Data(t, v, self.args(&c.args, &tys));
         }
-        let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let mut s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        // `<char as TryFrom<u32>>::try_from(n)` is `char::try_from(n)`, unless the trait is ours.
+        if let Some(q) = p.qself.as_ref().filter(|q| q.position > 0 && s.len() > 1 && matches!(&*q.ty, Type::Path(t) if t.qself.is_none()) && self.func_id(&s).is_none()) { s = vec![ty_name(&q.ty), s.pop().unwrap()]; }
         // Rustc said which function it is.
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
@@ -938,9 +946,11 @@ impl<'p> Lw<'p> {
         let inner = if matches!(name.as_str(), "map_err" | "ok") && h.map_or(false, |h| matches!(ty_name(h).as_str(), "Result" | "Option")) { h.and_then(|h| generic(h, 0)) } else { h };
         if name == "unwrap_or_default" || name == "or_default" {
             let s = m.method.span().start();
-            if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) {
+            // One of ours, whatever is in it.
+            let ours = || { let t = match gives.clone()? { Type::Reference(r) => *r.elem, t => t }; matches!(ty_name(&t).as_str(), "Vec" | "VecDeque" | "String" | "Option" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet").then(|| N::Default(Rc::new(self.p.full_names(self.module, &t)))) };
+            if let Some(body) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)).map(|d| N::Host(Rc::from(d), vec![], None)).or_else(ours) {
                 let r = self.raw(&m.receiver);
-                let f = N::Closure(Rc::new(CloCode { params: vec![], body: N::Host(Rc::from(d), vec![], None), nslots: 0, shared: true, ncap: 0 }), vec![]);
+                let f = N::Closure(Rc::new(CloCode { params: vec![], body, nslots: 0, shared: true, ncap: 0 }), vec![]);
                 let (m, n) = if name == "or_default" { (crate::eval::M::or_insert_with, "or_insert_with") } else { (crate::eval::M::unwrap_or_else, "unwrap_or_else") };
                 return N::Method(bx(r), m, Rc::from(n), vec![f], None, Who::any());
             }

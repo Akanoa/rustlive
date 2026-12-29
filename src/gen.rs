@@ -191,7 +191,13 @@ fn clean(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
         // `Fn(&'a State<'b>)`: another one for each call, and no `State<'static>`.
         let Some(a) = s[i..].find('(').map(|a| a + i) else { continue }; let mut b = close(&s, a)?;
         // `-> &'a str`: with only one of them, that is what comes from the argument, without a word.
-        if let ([one], true) = (&names[..], s[b..].starts_with(" -> ")) { let (mut d, mut e, mut prev) = (0i32, s.len(), ' '); for (k, c) in s[b + 4..].char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' => { d -= 1; if d < 0 { e = b + 4 + k; break; } } ',' | '+' | '{' if d == 0 => { e = b + 4 + k; break; } _ => {} } prev = c; } if s[a..b].matches(&format!("{one} ")).count() + s[a..b].matches(&format!("{one}>")).count() == 1 { b = e; } }
+        let uses = |s: &str, n: &str| s.matches(n).count() - s.match_indices(n).filter(|x| s[x.0 + n.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')).count();
+        if s[b..].starts_with(" -> ") { let (mut d, mut e, mut prev) = (0i32, s.len(), ' '); for (k, c) in s[b + 4..].char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' => { d -= 1; if d < 0 { e = b + 4 + k; break; } } ',' | '+' | '{' if d == 0 => { e = b + 4 + k; break; } _ => {} } prev = c; } match &names[..] {
+            [one] if uses(&s[a..b], one) == 1 => b = e,
+            // With more of them it has to say which: `for<'s> Fn(&'s str, &'s str) -> Cow<'s, str>`.
+            l if l.iter().any(|n| uses(&s[b..e], n) > 0) => { let mut all = format!("for <{}>{}", l.join(", "), &s[i..e]); for n in l { let to = format!("'for__{}", &n[1..]); let mut from = 0; while let Some(k) = all[from..].find(n.as_str()).map(|k| k + from) { let end = k + n.len(); if all[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') { from = end; } else { all.replace_range(k..end, &to); from = k + to.len(); } } } s.replace_range(i..e, &all); continue; }
+            _ => {}
+        } }
         let mut given = s[a..b].to_string(); for n in &names { let mut from = 0; while let Some(k) = given[from..].find(n.as_str()).map(|k| k + from) { let end = k + n.len(); if given[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_') { from = end; } else { given.replace_range(k..end, "'call__"); from = k + 7; } } }
         s.replace_range(a..b, &given);
     }
@@ -269,7 +275,7 @@ fn write_path(t: TokenStream, n: &Names<'_>, out: &mut String, callee: bool) {
                     if n.top.contains(&s) { out.push_str(" crate::"); } else if path && !matches!(s.as_str(), "crate" | "self" | "super") { out.push_str(" ::"); }
                 }
                 if out.ends_with(|c: char| c.is_alphanumeric() || c == '_') { out.push(' '); }
-                if out.ends_with('\'') { out.push_str(if callee { "_" } else if s == "call__" { "call__" } else { "static" }); } else { out.push_str(&s); }
+                if out.ends_with('\'') { out.push_str(if s.starts_with("for__") { &s } else if callee { "_" } else if s == "call__" { "call__" } else { "static" }); } else { out.push_str(&s); }
                 colons = 0;
             }
             TokenTree::Punct(p) => { if p.as_char() == ':' { colons += 1 } else { colons = 0 } if out.ends_with('\'') { out.push('_'); } out.push(p.as_char()); }
@@ -308,21 +314,38 @@ fn elided(t: &impl ToTokens) -> String {
 }
 /// `&T` becomes `&'static T`, everywhere in the type.
 fn forever(t: &Type) -> String {
-    fn go(t: TokenStream) -> TokenStream { let mut out = TokenStream::new(); let mut it = t.into_iter().peekable(); while let Some(t) = it.next() { let amp = matches!(&t, TokenTree::Punct(p) if p.as_char() == '&'); match t { TokenTree::Group(g) => out.extend([TokenTree::Group(proc_macro2::Group::new(g.delimiter(), go(g.stream())))]), t => out.extend([t]) } if amp && !matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '\'') { out.extend(quote::quote!('static)); } } out }
-    syn::parse2::<Type>(go(t.to_token_stream())).map_or_else(|_| fixed(t), |t| fixed(&t))
+    struct F;
+    impl syn::visit_mut::VisitMut for F {
+        fn visit_type_reference_mut(&mut self, r: &mut syn::TypeReference) { if r.lifetime.is_none() { r.lifetime = Some(syn::parse_quote!('static)); } syn::visit_mut::visit_type_reference_mut(self, r); }
+        // Not what a function gets, or gives for that: `Fn(&str)` is for any of them.
+        fn visit_parenthesized_generic_arguments_mut(&mut self, _: &mut syn::ParenthesizedGenericArguments) {}
+        fn visit_type_bare_fn_mut(&mut self, _: &mut syn::TypeBareFn) {}
+    }
+    let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut F, &mut t); fixed(&t)
 }
 /// A borrowed value kept past the call has no owner here, so say `'static` and
 /// rely on the wrapper being used only while the original lives.
 fn local_name(key: &str) -> String { format!("with_{:012x}", crate::ws::hash(&key) & 0xffff_ffff_ffff) }
 fn fixed(t: &Type) -> String { fixed_text(t) }
 fn fixed_text(t: &impl ToTokens) -> String {
-    fn go(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter(); while let Some(t) = it.next() { match t { TokenTree::Punct(p) if p.as_char() == '\'' => { if it.next().map_or(false, |n| n.to_string() == "call__") { out.extend(quote::quote!('_)); } else { out.extend(quote::quote!('static)); } } TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), go(g.stream())); n.set_span(g.span()); out.push(TokenTree::Group(n)); } t => out.push(t) } } out.into_iter().collect() }
-    go(each_call(t.to_token_stream())).to_string()
+    // `for<'s> Fn(&'s str) -> Cow<'s, str>` declares `'s` itself, and it stays: as `'for__s`.
+    fn own(t: TokenStream, names: &[String]) -> TokenStream {
+        let (mut names, mut out, mut it) = (names.to_vec(), vec![], t.into_iter().peekable());
+        while let Some(t) = it.next() {
+            let (binder, life) = (matches!(&t, TokenTree::Ident(i) if i == "for") && matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '<'), matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''));
+            out.push(match t { TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), own(g.stream(), &names)); n.set_span(g.span()); TokenTree::Group(n) } t => t });
+            if binder { let mut l = it.clone().skip(1); while let Some(TokenTree::Punct(p)) = l.next() { if p.as_char() == '\'' { if let Some(TokenTree::Ident(i)) = l.next() { names.push(i.to_string()); } } else if p.as_char() != ',' { break; } } }
+            if life { if let Some(TokenTree::Ident(i)) = it.peek() { let n = i.to_string(); if names.contains(&n) { it.next(); out.push(TokenTree::Ident(proc_macro2::Ident::new(&format!("for__{n}"), proc_macro2::Span::call_site()))); } } }
+        }
+        out.into_iter().collect()
+    }
+    fn go(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter(); while let Some(t) = it.next() { match t { TokenTree::Punct(p) if p.as_char() == '\'' => { match it.next() { Some(n) if n.to_string() == "call__" => out.extend(quote::quote!('_)), Some(n) if n.to_string().starts_with("for__") => { out.push(TokenTree::Punct(p)); out.push(n); } _ => out.extend(quote::quote!('static)) } } TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), go(g.stream())); n.set_span(g.span()); out.push(TokenTree::Group(n)); } t => out.push(t) } } out.into_iter().collect() }
+    go(each_call(own(t.to_token_stream(), &[]))).to_string()
 }
 /// What a function gets by reference is borrowed for as long as each call, whoever asks:
 /// `Fn(&'static str)` is not `Fn(&str)`, and `Fn(&State<'static>)` not `Fn(&State)`.
 fn each_call(t: TokenStream) -> TokenStream {
-    fn free(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter().peekable(); while let Some(t) = it.next() { let amp = matches!(&t, TokenTree::Punct(p) if p.as_char() == '&'); let life = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); out.push(t); if life && matches!(it.peek(), Some(TokenTree::Ident(i)) if i != "static") { it.next(); out.extend(quote::quote!(call__)); } if amp && matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '\'') { it.next(); it.next(); } } out.into_iter().collect() }
+    fn free(t: TokenStream) -> TokenStream { let mut out = vec![]; let mut it = t.into_iter().peekable(); while let Some(t) = it.next() { let amp = matches!(&t, TokenTree::Punct(p) if p.as_char() == '&'); let life = matches!(&t, TokenTree::Punct(p) if p.as_char() == '\''); out.push(t); let called = |i: &TokenTree| matches!(i, TokenTree::Ident(i) if i == "_" || i == "call__"); if life && matches!(it.peek(), Some(TokenTree::Ident(i)) if i == "_") { it.next(); out.extend(quote::quote!(call__)); } if amp && matches!(it.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '\'') && it.clone().nth(1).as_ref().map_or(false, called) { it.next(); it.next(); } } out.into_iter().collect() }
     let (mut out, mut call) = (vec![], false);
     for t in t { let was = call; call = matches!(&t, TokenTree::Ident(i) if ["Fn", "FnMut", "FnOnce", "fn"].iter().any(|n| i == n)); out.push(match t { TokenTree::Group(g) => { let s = each_call(g.stream()); let mut n = proc_macro2::Group::new(g.delimiter(), if was && g.delimiter() == proc_macro2::Delimiter::Parenthesis { free(s) } else { s }); n.set_span(g.span()); TokenTree::Group(n) } t => t }); }
     out.into_iter().collect()
@@ -373,13 +396,15 @@ fn boxed_calls(t: &Type, shared: &[&str]) -> Vec<Line> {
     let mut out = vec![]; let id = &fixed(t);
     let Some((tr, inputs, ret, bare)) = dyn_fn(t) else { return out };
     let r = txt(&ret); if r.contains('&') && !matches!(r.as_str(), "& str" | "& 'static str") { return out; }
-    let Some((pre, e, fit)) = args_of(&inputs, For::Call) else { return out };
-    let d = fixed(t);
+    // `for<'s> Fn(&'s str) -> Cow<'s, str>`: what comes out borrows from what went in.
+    let tie = id.contains("'for__") && fixed_text(&t.to_token_stream()).rsplit("->").next().map_or(false, |r| r.contains("'for__"));
+    let Some((pre, e, fit)) = args_of(&inputs, if tie { For::Result } else { For::Call }) else { return out };
+    let d = fixed(t); let run = out_v(&ret, if tie { "r".into() } else { format!("a0({e})") }.as_str()); let run = if tie { format!("{{ let r = a0({e}); let _l = c.lend(); {run} }}") } else { run };
     // `Rc<dyn Fn()>` cannot be called itself, but what is in it can.
     let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if shared.contains(&n) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
     for (i, x) in holds.iter().enumerate() {
         let f = match tr.as_str() { "Fn" => format!("let v0 = ::rustlive::or_no!(c.next()); let p0 = ::rustlive::or_no!(<{x} as rt::Of>::ptr_to(&v0)); let a0 = unsafe {{ &**p0 }}; "), "FnMut" if x.starts_with("::std::rc") || x.starts_with("::std::sync") || x.starts_with("&'static dyn") || x.starts_with("&'static (") => continue, "FnMut" => format!("let v0 = ::rustlive::or_no!(c.next()); let p0 = ::rustlive::or_no!(<{x} as rt::Of>::ptr_to(&v0)); let a0 = unsafe {{ &mut **p0 }}; "), _ if bare => continue, _ => format!("let a0 = ::rustlive::or_no!(<{x} as rt::Of>::take(::rustlive::or_no!(c.next()))); ") };
-        out.push(Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::Is(<{x} as ::rustlive::any::Shape>::TABLE, false){fit}], call: |a| {{ {}{f}{pre}Some({}) }} }});", inputs.len() + 1, begin(false), out_v(&ret, &format!("a0({e})"))), alt: None });
+        out.push(Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::Is(<{x} as ::rustlive::any::Shape>::TABLE, false){fit}], call: |a| {{ {}{f}{pre}Some({}) }} }});", inputs.len() + 1, begin(tie), run), alt: None });
     }
     out
 }
@@ -532,7 +557,7 @@ fn giveable(t: &Type) -> bool {
     let a = args(t);
     match t {
         Type::Paren(p) => return giveable(&p.elem), Type::Group(p) => return giveable(&p.elem),
-        Type::Reference(r) => return if r.mutability.is_none() && (matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") || dynamic(&r.elem)) { true } else { match &*r.elem { Type::Slice(s) => r.mutability.is_none() && giveable(&s.elem), e => matches!(e, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(e) && (!shape(e) || giveable(e)) } },
+        Type::Reference(r) => return if r.mutability.is_none() && (matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") || dynamic(&r.elem)) { true } else { match &*r.elem { Type::Slice(s) => r.mutability.is_none() && giveable(&s.elem), e => matches!(e, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(e) && !matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr" | "CStr") && (!shape(e) || giveable(e)) } },
         Type::Array(s) => return giveable(&s.elem), Type::Tuple(p) => return p.elems.iter().all(giveable), Type::BareFn(_) => return true,
         Type::Never(_) | Type::ImplTrait(_) | Type::TraitObject(_) | Type::Slice(_) => return false,
         _ => {}
@@ -564,7 +589,7 @@ fn fit_of(t: &Type, by_ref: bool) -> (String, bool) {
     match t {
         Type::Paren(p) => fit_of(&p.elem, by_ref), Type::Group(p) => fit_of(&p.elem, by_ref),
         Type::Reference(r) if dynamic(&r.elem) => (table(&syn::parse_str(&forever(t)).unwrap_or(t.clone())), false),
-        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) || matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") => { let e = &r.elem; (table(&syn::parse_quote!(&'static #e)), true) }
+        Type::Reference(r) if matches!(&*r.elem, Type::Slice(_)) || matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") => { let e = &r.elem; (table(&if open(e) { syn::parse_quote!(&#e) } else { syn::parse_quote!(&'static #e) }), true) }
         Type::Reference(r) => fit_of(&r.elem, true),
         t => (table(t), by_ref),
     }
@@ -591,7 +616,12 @@ fn lives(t: &Type) -> bool {
 }
 /// `V` from what a call gave: `e: t`.
 fn out_v(t: &Type, e: &str) -> String {
-    match t { Type::Never(_) => e.into(), Type::Tuple(p) if p.elems.is_empty() => format!("{{ {e}; V::Unit }}"), t if lives(t) => format!("::rustlive::give!({e})"), _ => format!("::rustlive::any::Shape::to_v({e})") }
+    match t { Type::Never(_) => e.into(), Type::Tuple(p) if p.elems.is_empty() => format!("{{ {e}; V::Unit }}"), 
+        // What the reference points to has to live for as long as it likes, but not the reference.
+        Type::Reference(r) if lives(t) && !txt(&r.elem).contains('&') => format!("::rustlive::give!({e}, *)"),
+        // Where `T` has a name, nobody can say so of a reference in a list.
+        t if lives(t) && any_open() && txt(t).contains('&') => to_v(t, e),
+        t if lives(t) => format!("::rustlive::give!({e})"), _ => format!("::rustlive::any::Shape::to_v({e})") }
 }
 /// How long an argument that is a reference has to stay valid.
 #[derive(Clone, Copy, PartialEq)]
@@ -734,6 +764,8 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
     let i = l.char_indices().nth(col - 1)?.0;
     let mut out = String::new();
     let mut rest = &l[i..];
+    // `<char as TryFrom<u32>>::try_from`
+    if rest.starts_with('<') { let e = close(rest, 0)?; let t = syn::parse_str::<Type>(rest[1..e - 1].split_once(" as ")?.0).ok()?; rest = rest[e..].strip_prefix("::")?; if !matches!(&t, Type::Path(p) if p.qself.is_none()) { return None; } out = ty_name(&t) + "::"; }
     loop {
         let n = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').map(|c| c.len_utf8()).sum::<usize>();
         out.push_str(&rest[..n]); rest = &rest[n..];
@@ -901,7 +933,8 @@ impl Gen {
             let any = |t: &str| { let t = t.trim_start_matches("&mut "); ["std::vec::Vec<", "std::string::String", "std::option::Option<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<"].iter().any(|c| t.starts_with(c)) };
             let vague = self.vague(c, &n.generics);
             if default && vague && !any(&c.ret) { note('g', ""); continue; }
-            if (!vague || default) && (default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1)) {
+            // A list of `T` is one of ours, which knows nothing of `T`.
+            if !vague && (default || c.params.is_empty() && !self.is_app(&c.path) && !ours(&two_plain(&c.path)) && statics.get(&two_plain(&c.path)).map_or(false, |r| r.len() > 1)) {
                 let file = self.file(&c.file);
                 let l = self.p.fns.iter().filter(|f| *f.file == file).find_map(|f| crate::lower::site_name(&f.key, &crate::lower::sites(&f.body), (c.line, c.col - 1))).and_then(|name| {
                     let t = syn::parse_str::<Type>(&clean(&c.ret, &n, false)?).ok()?;
@@ -1584,7 +1617,7 @@ impl Gen {
     /// `all`: the result may borrow from any argument, not only from those that Rust's rules suggest.
     fn native_as(&self, f: &FnE, all: bool) -> Option<Line> {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
-            let me = txt(&f.imp.as_ref()?.0);
+            let me = elided(&f.imp.as_ref()?.0);
             return Some(Line { id: format!("fn {}", f.key), code: format!("r.fns.push(({:?}, {}));", f.key, native(&format!("{}let x = ::rustlive::or_no!(c.at::<{me}>(0)); let f = ::rustlive::or_no!(c.next()); Some(rt::tell(::std::fmt::{how}::fmt(&*x, rt::pen(&f)?)))", begin(false)))), alt: None });
         }
         let (mut pre, mut e) = (String::new(), vec![]);
@@ -1917,18 +1950,18 @@ impl Gen {
             fn visit_expr_path(&mut self, p: &'a syn::ExprPath) { self.0.push(p.path.segments.iter().map(|s| s.ident.to_string()).collect()); }
         }
         let mut used = BTreeSet::new();
-        for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { let mut u = U(vec![]); syn::visit::Visit::visit_block(&mut u, &f.body); for s in u.0 { if let Some(i) = self.p.resolve_fn(&f.scope, &s) { used.insert(i); } } }
+        for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { let mut u = U(vec![]); syn::visit::Visit::visit_block(&mut u, &f.body); for s in u.0 { let n = s.len(); let of = || { let of = &s[..n.checked_sub(1).filter(|n| *n > 0)?]; let t = if of == ["Self"] { f.self_ty.clone()? } else { self.p.types[self.p.type_at(&f.scope, of)? as usize].key.clone() }; self.p.method(&t, &s[n - 1]) }; if let Some(i) = self.p.resolve_fn(&f.scope, &s).or_else(of) { used.insert(i); } } }
         for (n, t) in &all {
             let Type::BareFn(b) = t else { continue };
             let ret = if let ReturnType::Type(_, t) = &b.output { (**t).clone() } else { syn::parse_quote!(()) };
             // If what comes out borrows from the arguments, they have to stay.
             let given = b.inputs.iter().map(|a| a.ty.clone()).collect::<Vec<_>>();
-            let line = |how: For, id: String| { let (pre, e, fit) = args_of(&given, how)?; /* Written by hand, it says what borrows from what. */ let x = if txt(t).contains("'static") { fixed(t) } else { txt(t) }; Some(Line { id, code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::Is(<{x} as ::rustlive::any::Shape>::TABLE, false){fit}], call: |a| {{ {}let a0 = ::rustlive::or_no!(c.get::<{x}>()); {pre}Some({}) }} }});", b.inputs.len() + 1, begin(false), out_v(&ret, &format!("a0({e})"))), alt: None }) };
+            let line = |how: For, id: String| { let (pre, e, fit) = args_of(&given, how)?; let x = fixed(t); Some(Line { id, code: format!("r.method(Shim {{ name: \"call!\", args: {n:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::Is(<{x} as ::rustlive::any::Shape>::TABLE, false){fit}], call: |a| {{ {}let a0 = ::rustlive::or_no!(c.get::<{x}>()); {pre}Some({}) }} }});", b.inputs.len() + 1, begin(false), out_v(&ret, &format!("a0({e})"))), alt: None }) };
             if let Some(mut l) = line(For::Call, format!("call {n}")) { l.alt = line(For::Ever, format!("call {n} +ever")).map(Box::new); out.push((String::new(), l)); }
-            for f in used.iter().map(|i| &self.p.fns[*i as usize]).filter(|f| f.imp.is_none() && self.p.mods.contains(&f.module) && only_lifetimes(&f.sig.generics)) {
+            for f in used.iter().map(|i| &self.p.fns[*i as usize]).filter(|f| f.of_trait.is_none() && f.imp.as_ref().map_or(true, |i| i.1.is_none() && only_lifetimes(&i.2)) && self.p.mods.contains(&f.module) && only_lifetimes(&f.sig.generics)) {
                 let Some(ps) = self.params(f) else { continue };
-                let as_ptr: Type = { let i = ps.iter().map(|p| &p.1); let r = self.unalias_in(f, &Self::ret(&f.sig)); if matches!(&f.sig.output, ReturnType::Default) { syn::parse_quote!(fn(#(#i),*)) } else { syn::parse_quote!(fn(#(#i),*) -> #r) } };
-                if fn_norm(&as_ptr) == *n || objects.iter().any(|o| o.0 == f.key && o.1 == *n) { out.push((f.module.clone(), Line { id: format!("pointer {} {n}", f.key), code: format!("r.ptrs.push(({:?}, {n:?}, || ::rustlive::own!(super::{} as {})));", f.key, f.sig.ident, txt(t)), alt: None })); }
+                let as_ptr: Type = { let i = ps.iter().map(|p| &p.1); let r = self.unalias_in(f, &Self::this(f, &Self::ret(&f.sig))); if matches!(&f.sig.output, ReturnType::Default) { syn::parse_quote!(fn(#(#i),*)) } else { syn::parse_quote!(fn(#(#i),*) -> #r) } };
+                if fn_norm(&as_ptr) == *n || objects.iter().any(|o| o.0 == f.key && o.1 == *n) { out.push((f.module.clone(), Line { id: format!("pointer {} {n}", f.key), code: format!("r.ptrs.push(({:?}, {n:?}, || ::rustlive::own!({}::{} as {})));", f.key, f.imp.as_ref().map_or("super".into(), |i| format!("<{}>", fixed(&i.0))), f.sig.ident, fixed(t)), alt: None })); }
             }
         }
         out
@@ -2562,7 +2595,9 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     ws.tree(&app)?;
     // Without a lock file of your own, both copies still have to agree.
     if !ws.root.join("Cargo.lock").exists() { let _ = std::fs::copy(next.join("Cargo.lock"), app.join("Cargo.lock")); }
-    let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
+    // What another rustlive generated and rustc rejected says nothing about ours.
+    let me = std::env::current_exe().and_then(|p| p.metadata()).ok().and_then(|m| Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())));
+    let stamp = format!("{} {:x} {}", env!("CARGO_PKG_VERSION"), crate::ws::hash(&me), rustc_version());
     struct Part { g: Gen, /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, /** Something was rejected since we last wrote it. */ stale: bool }
     let (mut parts, kin) = (vec![], base.join("kin"));
     for (u, stamps) in ws.units.iter().zip(&stamps) {

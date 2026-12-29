@@ -36,6 +36,7 @@ mod shapes;
 mod slices;
 mod small;
 mod state;
+mod tables;
 mod text;
 mod texts;
 mod unseen;

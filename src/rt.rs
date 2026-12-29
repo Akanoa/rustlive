@@ -339,7 +339,7 @@ pub(crate) fn pointing(vt: &'static Vt, next: fn() -> &'static Vt) -> &'static V
 macro_rules! shape { ($t:ty; ) => { <$t as $crate::any::Shape>::TABLE } }
 /// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to
 /// be told that whatever it borrows from stays. Else this does not compile.
-pub fn still<X: 'static>(_: &X) {}
+pub fn still<X: 'static + ?Sized>(_: &X) {}
 /// The same type, only that its lifetime is not the one of some caller any more. What it points to is
 /// kept as long as the value is, like all that came out of a call.
 pub unsafe fn longer<A, B>(a: A) -> B { assert!(std::mem::size_of::<A>() == std::mem::size_of::<B>()); let a = std::mem::ManuallyDrop::new(a); std::mem::transmute_copy::<A, B>(&a) }
@@ -365,7 +365,7 @@ macro_rules! take { ($t:ty; $v:expr) => { <$t as $crate::any::Shape>::from_v($v)
 macro_rules! copied { ($t:ty; $v:expr) => { $crate::any::copied::<$t>($v) } }
 /// The result of a call.
 #[macro_export]
-macro_rules! give { ($x:expr) => {{ let x = $x; if false { $crate::rt::still(&x) } $crate::any::Shape::to_v(x) }} }
+macro_rules! give { ($x:expr, *) => {{ let x = $x; if false { $crate::rt::still(&*x) } $crate::any::Shape::to_v(x) }}; ($x:expr) => {{ let x = $x; if false { $crate::rt::still(&x) } $crate::any::Shape::to_v(x) }} }
 /// A text for the time of the call.
 pub fn near<'a>(_: &'a (), s: &'a str) -> &'a str { s }
 #[macro_export]

@@ -182,6 +182,8 @@ fn cow_fits<X>(v: &V, by_ref: bool, vt: Table) -> bool { is_a(v, vt) || fits_at(
 other!(['a, X: Clone] Cow<'a, X>, make: Some(cow_make::<X>), fits: Some(cow_fits::<X>));
 other!(['a] &'a str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }),
     make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match leak(&v) { Some(s) => { (p as *mut &'static str).write(s); true } None => false } } f }), fits: Some(text_fits));
+// To read: a call that changes it is for compiled code only.
+other!(['a] &'a mut str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }));
 macro_rules! printed { ($($t:ident $d:literal)*) => { $(other!(['a] &'a (dyn std::fmt::$t + 'a), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { (p as *mut &'static dyn std::fmt::$t).write(printed(v)); true } f }), fits: Some({ fn f(v: &V, _: bool, _: Table) -> bool { prints(v, $d) } f }));)* } }
 printed!(Debug true Display false);
 other!(['a] &'a (dyn std::error::Error + 'static), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match <&'static (dyn std::error::Error + 'static) as Of>::dyn_from("Error", v, error_from) { Some(x) => { (p as *mut &'static (dyn std::error::Error + 'static)).write(x); true } None => false } } f }));
@@ -227,7 +229,7 @@ range!(std::ops::RangeInclusive<X>, |x| crate::rt::range(see(x.start()), see(x.e
 range!(std::ops::RangeFrom<X>, |x| crate::rt::range(see(&x.start), V::Unit, false), |v| end(v, false, true).map(|x| x..), false, true, false);
 range!(std::ops::RangeTo<X>, |x| crate::rt::range(V::Unit, see(&x.end), false), |v| end(v, false, false).map(|x| ..x), false, false, true);
 range!(std::ops::RangeToInclusive<X>, |x| crate::rt::range(V::Unit, see(&x.end), true), |v| end(v, true, false).map(|x| ..=x), true, false, true);
-other!([] std::ops::RangeFull, to: Some({ unsafe fn f(_: *mut (), _: Table) -> V { crate::rt::range(V::Unit, V::Unit, false) } f }), see: Some({ unsafe fn f(_: *const (), _: bool, _: Table) -> V { crate::rt::range(V::Unit, V::Unit, false) } f }),
+other!([] std::ops::RangeFull, fits: Some({ fn f(v: &V, _: bool, vt: Table) -> bool { is_a(v, vt) || matches!(v, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit))) } f }), to: Some({ unsafe fn f(_: *mut (), _: Table) -> V { crate::rt::range(V::Unit, V::Unit, false) } f }), see: Some({ unsafe fn f(_: *const (), _: bool, _: Table) -> V { crate::rt::range(V::Unit, V::Unit, false) } f }),
     make: Some({ unsafe fn f(p: *mut (), v: V, vt: Table) -> bool { or_whole(p, v, vt, |v| matches!(v, V::Range(r) if matches!((&r.0, &r.1), (V::Unit, V::Unit))).then_some(..)) } f }));
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.
