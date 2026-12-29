@@ -2597,6 +2597,8 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     let step = |what: &str| { if verbose { eprintln!("[time] {what}: {:.2} s", clock.get().elapsed().as_secs_f64()); } clock.set(std::time::Instant::now()); };
     // What another rustlive generated and rustc rejected says nothing about ours.
     let stamp = who();
+    // Another rustlive may be at work here.
+    let turn = crate::quick::turn(ws)?;
     crate::quick::forget(ws);
     // Taken before the copy: what changes after this moment counts as an edit.
     let made = crate::quick::now(ws, &stamp, base);
@@ -2667,7 +2669,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
                 let s = p.sum.as_ref().unwrap();
                 sum.fns += s.fns; sum.entry += s.entry; sum.types += s.types; sum.calls += s.calls; sum.consts += s.consts; sum.dropped += s.dropped;
             }
-            crate::quick::made(ws, &made);
+            crate::quick::made(ws, &made); drop(turn);
             return Ok(sum);
         }
         // Errors in lines that are not ours, by crate.

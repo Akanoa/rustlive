@@ -55,6 +55,10 @@ jobs:
           for i in $(seq 60); do (echo > /dev/tcp/127.0.0.1/5432) 2>/dev/null && (echo > /dev/tcp/127.0.0.1/6379) 2>/dev/null && break; sleep 1; done; sleep 5
       - name: Measure
         run: python3 projects/run.py --part ${{ matrix.part }} ${{ matrix.name }}
+      # Like somebody at work: edit, test, and the same with plain cargo.
+      - name: Edit
+        if: ${{ startsWith(matrix.part, '1/') && matrix.name != 'exercism' }}
+        run: python3 projects/edits.py ${{ matrix.name }} 15
       - uses: actions/upload-artifact@v4
         if: always()
         with:

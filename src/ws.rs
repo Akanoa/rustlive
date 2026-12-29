@@ -106,6 +106,12 @@ impl Ws {
     /// Is this file or folder in `target` about a crate of the workspace?
     fn is_mine(&self, n: &str) -> bool { self.mine.iter().any(|m| n.strip_prefix(m.as_str()).map_or(false, |r| r.starts_with('-') && r[1..].bytes().take_while(|b| b.is_ascii_hexdigit()).count() == 16 && r.as_bytes().get(17).map_or(true, |c| *c == b'.'))) }
     pub fn main(&self) -> &Unit { self.units.last().unwrap() }
+    /// Has plain cargo built tests of this project before? Then it has what it needs for the next ones.
+    pub fn tested(&self) -> bool {
+        let from = self.target.join("debug"); let dirs = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        let test = |d: &Path| dirs(d.into()).iter().any(|f| f.file_name().map_or(false, |n| n.to_string_lossy().starts_with("test-")));
+        dirs(from.join(".fingerprint")).iter().any(|d| d.file_name().map_or(false, |n| self.is_mine(&n.to_string_lossy())) && test(d)) || self.mine.iter().any(|m| dirs(from.join("build").join(m)).iter().any(|u| test(&u.join("fingerprint"))))
+    }
     /// For messages: nothing if there is only one.
     pub fn title(&self, u: &Unit) -> String { if self.units.len() > 1 { u.name.clone() } else { String::new() } }
     pub fn unit(&self, name: &str) -> Option<&Unit> { self.units.iter().find(|u| u.name == name || self.units.len() == 1) }

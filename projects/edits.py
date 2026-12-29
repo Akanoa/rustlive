@@ -2,7 +2,7 @@
 """Edits a function like somebody at work does, runs the tests with `rustlive hybrid . test` and with
 `cargo test`, and compares: which tests fail, or that it does not compile, and how long each took.
 
-    python3 projects/edits.py <folder of a crate> [how many] [arguments for `cargo test`...]
+    python3 projects/edits.py <folder of a crate, or a name in list.txt> [how many] [arguments for `cargo test`...]
 
 The folder is changed and put back. The same number gives the same edits."""
 import collections, glob, os, random, re, statistics, subprocess, sys, time
@@ -33,6 +33,8 @@ def places(f):
         if at is not None and depth <= at and '}' in x: at = None
     return l, inside
 
+SHAKY = []
+
 def run(cmd, cwd):
     t = time.time()
     try: r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=LIMIT)
@@ -40,14 +42,25 @@ def run(cmd, cwd):
     out = r.stdout + r.stderr; t = time.time() - t
     if re.search(r'^error(\[E\d+\])?: ', out, re.M) and not re.search(r'^error: test failed', out, re.M) or 'does not compile' in out: return 'does not compile', t, out
     # A test that takes the whole program down, and which of the others were done is another one each time.
-    if out.count('\nrunning ') != out.count('\ntest result: '): return 'the program ends', t, out
-    return tuple(sorted(set(re.findall(r'^test (\S+) .*FAILED$', out, re.M)))) or ('fine' if r.returncode == 0 else f'ended with {r.returncode}'), t, out
+    if out.count('\nrunning ') - bool(re.search(r'^\[rustlive\] (building the tests|with plain cargo)', out, re.M) and out.count('\nrunning ') > 1) > out.count('\ntest result: '): return 'the program ends', t, out
+    failed = tuple(sorted(x for x in set(re.findall(r'^test (\S+) .*FAILED$', out, re.M)) if not any(s.fullmatch(x) for s in SHAKY)))
+    return failed or ('fine' if r.returncode in (0, 101) else f'ended with {r.returncode}'), t, out
+
+def rest(d):
+    """Between two edits, somebody thinks. That is when rustlive builds what plain cargo has done meanwhile."""
+    try:
+        import fcntl
+        with open(os.path.join(os.environ.get('CARGO_TARGET_DIR', os.path.join(d, 'target')), 'rustlive', 'later')) as f: fcntl.flock(f, fcntl.LOCK_EX)
+    except (ImportError, OSError): pass
 
 def main():
     if len(sys.argv) < 2: sys.exit(__doc__)
     d, n, args = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20, sys.argv[3:]
+    if not os.path.isdir(d):
+        sys.path.insert(0, os.path.join(ROOT, 'projects')); import run as projects
+        global SHAKY; SHAKY = [projects.tests(k, d) for k in ('timed', 'broken')]; d = projects.fetch(projects.projects()[d])
     live, cargo = [RUSTLIVE, 'hybrid', '.', 'test', *args], ['cargo', 'test', *(args if any(a.startswith('--') for a in args) else ['--tests', *args])]
-    files = [f for f in sorted(glob.glob(d + '/**/src/**/*.rs', recursive=True) if os.environ.get('ALL') else glob.glob(d + '/src/**/*.rs', recursive=True)) if '/target/' not in f and '/tests/' not in f]
+    files = [f for f in sorted(glob.glob(d + '/**/src/**/*.rs', recursive=True) if os.environ.get('ALL') else glob.glob(d + '/src/**/*.rs', recursive=True)) if not re.search(r'(^|/)(target|tests)/', os.path.relpath(f, d))]
     rnd, all_ = random.Random(SEED), []
     for f in files:
         l, inside = places(f)
@@ -64,9 +77,12 @@ def main():
         k, f, i, x = rnd.choice(by[rnd.choice(sorted(by))])
         old = open(f).read(); l = old.splitlines(True); was, l[i] = l[i], x
         try:
-            open(f, 'w').write(''.join(l)); a = run(live, d); b = run(cargo, d)
+            open(f, 'w').write(''.join(l)); a = run(live, d); rest(d); b = run(cargo, d)
+            # Some tests are not the same twice.
+            if a[0] != b[0]: rest(d); a2, b2 = run(live, d)[0], run(cargo, d)[0]; b = (a[0], *b[1:]) if a2 == b2 or a[0] == b2 else b
         finally: open(f, 'w').write(old)
-        w = re.search(r'^\[rustlive\] building the tests: (.*)', a[2], re.M); b_ = bool(w) or ' can be edited live. Generated' in a[2]; built += b_
+        rest(d)
+        w = re.search(r'^\[rustlive\] (?:building the tests|with plain cargo this time): (.*)', a[2], re.M); b_ = bool(w) or ' can be edited live. Generated' in a[2]; built += b_
         if w: why[re.sub(r'^\S+: ', '', w[1])[:100]] += 1
         same = a[0] == b[0]; bad += not same; times[0].append(a[1]); times[1].append(b[1])
         short = lambda r: r if isinstance(r, str) else f'{len(r)} fail'

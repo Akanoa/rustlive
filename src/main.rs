@@ -138,10 +138,8 @@ fn told(a: &[String]) -> Vec<String> {
 }
 /// What this thread starts gets the time that others leave. Everywhere else, that would be the whole program.
 fn behind() { #[cfg(target_os = "linux")] { extern "C" { fn nice(n: i32) -> i32; } unsafe { nice(10); } } }
-/// Tests that are there already, with what was edited since. `None`: that is not enough, build them.
-fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Option<i32> {
-    // Somebody wants to know what the interpreter does.
-    if ["LIVE", "LIVE_TRACE", "LIVE_ERRORS"].iter().any(|v| std::env::var_os(v).is_some()) || a.iter().take_while(|a| *a != "--").any(|a| a == "--no-run" || a == "--doc") { return None; }
+/// Tests that are there already, with what was edited since. An error is why that is not enough.
+fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Result<i32, String> {
     let (base, same) = rustlive::quick::only_functions(ws, &rustlive::gen::who())?;
     let (out, flag) = (&ws.out, ws.out.join("untested"));
     let ran = flag.with_extension("ran");
@@ -151,18 +149,32 @@ fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Option<i32> {
     let mut c = std::process::Command::new("cargo");
     c.current_dir(out.join("app").join(&ws.main().at)).args(told(a)).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", keep).env("LIVE_TEST", &flag).env("LIVE_BASE", &base).stderr(std::process::Stdio::piped());
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("CARGO_TERM_COLOR").is_none() { c.env("CARGO_TERM_COLOR", "always"); }
-    let mut c = c.spawn().ok()?;
+    let mut c = c.spawn().map_err(|e| e.to_string())?;
     // What cargo has to say about tests that ended for a build is of no interest.
-    let (mut said, mut b) = (c.stderr.take()?, [0; 4096]);
-    while let Ok(n) = std::io::Read::read(&mut said, &mut b) { if n == 0 { break; } if !flag.exists() { let _ = std::io::stderr().write_all(&b[..n]); } }
+    if let Some(mut said) = c.stderr.take() { let mut b = [0; 4096]; while let Ok(n) = std::io::Read::read(&mut said, &mut b) { if n == 0 { break; } if !flag.exists() { let _ = std::io::stderr().write_all(&b[..n]); } } }
     let r = c.wait().map_or(1, |s| s.code().unwrap_or(1));
-    let look = look.join().unwrap_or_else(|_| Err("checking the source went wrong".into()));
-    if let Ok(why) = std::fs::read_to_string(&flag) { eprintln!("[rustlive] building the tests: {why}"); return None; }
-    if let Err(e) = look { eprintln!("[rustlive] {e}"); return Some(101); }
+    if let Ok(why) = std::fs::read_to_string(&flag) { return Err(why); }
+    if let Err(e) = look.join().unwrap_or_else(|_| Err("checking the source went wrong".into())) { eprintln!("[rustlive] {e}"); return Ok(101); }
     let ran = std::fs::read_to_string(&ran).unwrap_or_default(); let ran: std::collections::BTreeSet<&str> = ran.lines().collect();
     if !ran.is_empty() { eprintln!("[rustlive] nothing was built, interpreted: {}", ran.into_iter().collect::<Vec<_>>().join(", ")); }
-    Some(r)
+    Ok(r)
 }
+/// What cannot be interpreted is as fast with plain cargo as without rustlive. Our own build, which takes longer, comes
+/// after that and behind everything else, for the edit after this one.
+fn plain(ws: &Arc<Ws>, dir: &Path, a: &[String], why: &str) -> Option<i32> {
+    if !ws.tested() || !ws.out.join(BASE).exists() || std::env::var_os("CI").is_some_and(|v| !v.is_empty()) { return None; }
+    eprintln!("[rustlive] with plain cargo this time: {why}");
+    let r = std::process::Command::new("cargo").current_dir(dir).args(told(a)).status().ok()?;
+    if rustlive::quick::later(ws).is_some() {
+        let mut c = std::process::Command::new(std::env::current_exe().ok()?);
+        c.arg("hybrid").arg(dir).args(a.iter().take_while(|a| *a != "--")).arg("--no-run").env(LATER, "1").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(unix)] std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let _ = c.spawn();
+    }
+    Some(r.code().unwrap_or(1))
+}
+/// This is the build after that.
+const LATER: &str = "RUSTLIVE_LATER";
 
 /// `rustlive hybrid <crate dir> [cargo command...]`: generate, then run cargo on the result.
 fn hybrid(a: &[String]) -> i32 {
@@ -170,7 +182,13 @@ fn hybrid(a: &[String]) -> i32 {
     let dir = PathBuf::from(dir);
     let t = Instant::now();
     let ws = match Ws::find(&dir) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
-    if a.get(1).map_or(false, |c| c == "test") { match ws.keeper(false) { Ok(k) => if let Some(r) = tests(&ws, &a[1..], &k) { return r; }, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } } }
+    let _later = if std::env::var_os(LATER).is_some() { behind(); let Some(l) = rustlive::quick::later(&ws) else { return 0 }; Some(l) } else { None };
+    // Somebody who sets one of these wants to know what the interpreter does.
+    let asks = ["LIVE", "LIVE_TRACE", "LIVE_ERRORS"].iter().any(|v| std::env::var_os(v).is_some());
+    if a.get(1).map_or(false, |c| c == "test") && !asks && !a.iter().take_while(|a| *a != "--").any(|a| a == "--no-run" || a == "--doc") {
+        let r = if rustlive::quick::later(&ws).is_none() { Err("the build after the last edit is not done".into()) } else { ws.keeper(false).and_then(|k| tests(&ws, &a[1..], &k)) };
+        match r { Ok(r) => return r, Err(why) => { if let Some(r) = plain(&ws, &dir, &a[1..], &why) { return r; } if ws.out.join(BASE).exists() { eprintln!("[rustlive] building the tests: {why}"); } } }
+    }
     match rustlive::gen::generate(&ws, BASE, a.get(1).map_or(false, |c| c == "run" || c == "build"), std::env::var_os("LIVE_LOG").is_some()) {
         Ok(s) => eprintln!("[rustlive] {} of {} functions{} can be edited live. Generated {} calls, {} constants, {} types; {} rejected by rustc. {:.1} s", s.entry, s.fns, if ws.units.len() > 1 { format!(" in {} crates", ws.units.len()) } else { String::new() }, s.calls, s.consts, s.types, s.dropped, t.elapsed().as_secs_f64()),
         Err(e) => { eprintln!("[rustlive] {e}"); return 1; }

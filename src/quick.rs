@@ -15,39 +15,45 @@ fn around(ws: &Ws) -> Vec<PathBuf> {
     l.sort(); l.dedup(); l
 }
 fn told(ws: &Ws, who: &str, base: &str) -> String { let mut s = format!("{who}\n{base}\n"); for f in around(ws) { s += &format!("{}\t{}\n", f.display(), stamp(&f).map_or_else(|| "-".into(), stamp_text)); } s }
+/// Only one at a time may write here. Until the file is dropped, or whoever has it ends.
+pub fn turn(ws: &Ws) -> Result<std::fs::File, String> { let f = lock(ws, "turn")?; if f.try_lock().is_err() { eprintln!("[rustlive] waiting for another one that builds here"); f.lock().map_err(|e| e.to_string())?; } Ok(f) }
+fn lock(ws: &Ws, name: &str) -> Result<std::fs::File, String> { std::fs::create_dir_all(&ws.out).and_then(|_| std::fs::File::create(ws.out.join(name))).map_err(|e| format!("{}: {e}", ws.out.display())) }
+/// Held by the one that builds after plain cargo has run the tests. `None`: there is one.
+pub fn later(ws: &Ws) -> Option<std::fs::File> { let f = lock(ws, "later").ok()?; f.try_lock().ok()?; Some(f) }
 /// The copy is about to change.
 pub fn forget(ws: &Ws) { let _ = std::fs::remove_file(note(ws)); }
 /// It is complete, and `base` is the source that it was made from. `before`: from when nobody had looked at anything yet.
 pub fn made(ws: &Ws, before: &str) { let _ = std::fs::write(note(ws), before); }
 pub fn now(ws: &Ws, who: &str, base: &str) -> String { told(ws, who, base) }
 
-/// The folder with the source as it was built, and whether that is still the same. Nothing if more has changed than functions
-/// that no test is in.
-pub fn only_functions(ws: &Ws, who: &str) -> Option<(PathBuf, bool)> {
-    let was = std::fs::read_to_string(note(ws)).ok()?;
-    let base = was.lines().nth(1)?;
-    if was != told(ws, who, base) { return None; }
+/// The folder with the source as it was built, and whether that is still the same. An error if more has changed than functions
+/// that no test is in: what.
+pub fn only_functions(ws: &Ws, who: &str) -> Result<(PathBuf, bool), String> {
+    let was = std::fs::read_to_string(note(ws)).unwrap_or_default();
+    let Some(base) = was.lines().nth(1) else { return Err("there is no build yet".into()) };
+    let now = told(ws, who, base);
+    if was != now { return Err(match was.lines().zip(now.lines()).position(|(a, b)| a != b) { Some(0) => "rustlive or rustc is another one".into(), Some(i) => format!("{} changed", Path::new(now.lines().nth(i).unwrap_or("").split('\t').next().unwrap_or("")).strip_prefix(&ws.root).unwrap_or(Path::new("a file around the source")).display()), None => "there are other files around the source".into() }); }
     let (at, mut same) = (ws.out.join(base), true);
     for u in &ws.units { same &= unit(ws, u, &at)?; }
-    Some((at, same))
+    Ok((at, same))
 }
-fn unit(ws: &Ws, u: &Unit, base: &Path) -> Option<bool> {
+fn unit(ws: &Ws, u: &Unit, base: &Path) -> Result<bool, String> {
     let (src, old) = (ws.src(u), base.join(&u.at).join("src"));
     let names = |d: &Path| { let mut l = vec![]; files(d, &mut l); l.iter().filter_map(|f| f.strip_prefix(d).ok().map(|f| f.to_path_buf())).collect::<BTreeSet<_>>() };
     let (now, was) = (names(&src), names(&old));
     // A new file is not part of the program yet, and one that is gone still is.
-    if now != was { return None; }
-    let known = std::fs::read_to_string(base.join(&u.at).join("stamps.txt")).ok()?;
+    if let Some(f) = now.symmetric_difference(&was).next() { return Err(format!("{} is {}", f.display(), if now.contains(f) { "new" } else { "gone" })); }
+    let known = std::fs::read_to_string(base.join(&u.at).join("stamps.txt")).unwrap_or_default();
     let known: std::collections::HashMap<&str, &str> = known.lines().filter_map(|l| l.split_once('\t')).collect();
     let mut same = true;
     for f in now {
         if known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(&f)).is_some_and(|s| *k == stamp_text(s))) { continue; }
-        let (new, was) = (std::fs::read_to_string(src.join(&f)).ok()?, std::fs::read_to_string(old.join(&f)).ok()?);
+        let (new, was) = (std::fs::read_to_string(src.join(&f)).unwrap_or_default(), std::fs::read_to_string(old.join(&f)).unwrap_or_default());
         if new == was { continue; }
         same = false;
-        if compiled(&new)? != compiled(&was)? { return None; }
+        match (compiled(&new), compiled(&was)) { (Some(a), Some(b)) if a == b => {} (None, _) => return Err(format!("{} has a syntax error", f.display())), _ => return Err(format!("tests or macros in {} changed", f.display())) }
     }
-    Some(same)
+    Ok(same)
 }
 /// What only a build brings into the tests: themselves, what is only there for them, and what macros make outside of functions.
 fn compiled(text: &str) -> Option<String> {
