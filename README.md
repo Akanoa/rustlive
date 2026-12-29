@@ -57,6 +57,10 @@ version of Rust, which takes about 40 s, and is not added to your dependencies.
 Interpreted code works on your values where they are in memory, not on copies. It
 can look into a type that cannot be cloned or rebuilt, and change it through
 `&mut self`. What it changed is written back before compiled code looks again.
+A text, list or map is not read before somebody asks for something in it, and then only
+that is read. So `self.src[self.pos..].chars().next()` takes 2.7 µs, whether `src` has
+a thousand letters or 300,000, and `self.items[i].n += 1`, `push`, `pop`, `insert` and
+`map.get(..)` do not depend on the size either (`demo/size`).
 Locks and other values end when they would in Rust: what you overwrite or remove from a
 list is dropped at that moment, and what a reference points to is not.
 
@@ -276,8 +280,9 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
   rustlive is not sure about is tried there, so one call may fail before the new build.
-- A long text is copied whenever an interpreted function reads it, so a parser gets slow
-  if one of its small functions is interpreted (issue #10).
+- What concerns a list or map as a whole (`sort`, `retain`, a loop) looks at all of it, one
+  value after the other. A text that is changed anywhere but at its end is copied, and so is
+  one that `mem::take` or `mem::replace` takes out.
 - A generic function that gets stuck runs as it was before the edit, until the app is
   built again.
 - Loading code into the running app works on x86-64 Linux only, and with

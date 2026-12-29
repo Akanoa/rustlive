@@ -342,11 +342,6 @@ fn direct_next(c: &Call) -> Option<Call> {
     d.path = format!("<{of} as std::iter::Iterator>::next"); d.params = vec![inner(c.params.first()?)?.to_string()];
     Some(d)
 }
-/// Without any `&str`: those are copied, and then borrow nothing.
-fn no_text(t: &Type) -> Type {
-    struct S; impl syn::visit_mut::VisitMut for S { fn visit_type_mut(&mut self, t: &mut Type) { if matches!(t, Type::Reference(r) if r.lifetime.is_none() && r.mutability.is_none() && txt(&r.elem) == "str") { *t = syn::parse_quote!(u8); } syn::visit_mut::visit_type_mut(self, t); } }
-    let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut S, &mut t); t
-}
 /// `T` in `impl Iterator<Item = T>` or `dyn DoubleEndedIterator<Item = T>`.
 fn iter_item<'a>(l: impl IntoIterator<Item = &'a syn::TypeParamBound>) -> Option<Type> {
     l.into_iter().find_map(|b| { let syn::TypeParamBound::Trait(t) = b else { return None }; let s = t.path.segments.last()?; if !matches!(s.ident.to_string().as_str(), "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator") { return None; } let syn::PathArguments::AngleBracketed(a) = &s.arguments else { return None }; a.args.iter().find_map(|a| if let syn::GenericArgument::AssocType(a) = a { (a.ident == "Item").then(|| a.ty.clone()) } else { None }) })
@@ -1718,7 +1713,7 @@ impl Gen {
         if txt(&ret).contains("impl ") && (txt(&ret).contains("Iterator") || ps.iter().any(|(_, t)| txt(t).contains('&') || self.borrows(f, t))) { return None; }
         let free = |t: &Type| matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(true, |l| l.ident == "_"));
         // Without names, the result's lifetime is that of `self`, or of the only reference there is.
-        let from = if !self.elides(f, &no_text(&ret)) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
+        let from = if !self.elides(f, &ret) { None } else if ps.first().map_or(false, |p| p.0 == "self" && free(&p.1)) { Some(0) } else if ps.iter().filter(|p| free(&p.1)).count() == 1 { ps.iter().position(|p| free(&p.1)) } else { None };
         for (i, (_, t)) in ps.iter().enumerate() {
             // With a lifetime that has a name it may end up in another argument.
             let long = if matches!(t, Type::Reference(r) if r.lifetime.as_ref().map_or(false, |l| l.ident != "_")) { For::Ever } else if tie && (all || from == Some(i)) { For::Result } else { For::Call };

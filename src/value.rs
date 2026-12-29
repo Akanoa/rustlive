@@ -200,8 +200,6 @@ pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X { let _
 pub struct Lent(Option<Ctx>);
 impl Drop for Lent { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
 pub fn lend_to(owner: Option<Rc<Vec<V>>>) -> Lent { Lent(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() })))) }
-/// `LIVE_LISTS=copied`: as it was before, to find out what a difference comes from.
-fn lists() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("LIVE_LISTS").is_none()) }
 thread_local! {
     /// There have been values here for which it matters when they are dropped.
     pub static HELD: Cell<bool> = const { Cell::new(false) };
@@ -331,6 +329,10 @@ pub fn out_key(v: V, home: Option<Home>) -> V {
 pub fn over(v: V, home: Option<Home>) { stays(&v, 1); if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
 /// The same as `out`, for a place that is filled again at once.
 pub fn leave(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home) { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } } v }
+/// It is in memory that somebody else will free, and not before they are done with whatever we give them.
+pub fn lent(v: &V) -> bool { match v { V::Ext(x) => x.mem.as_ref().map_or(true, |m| m.kept.get()) && x.owner.iter().flat_map(|o| o.iter()).all(lent), V::Str(s) => s.is_lent(), V::S(s) => s.is_lent(), _ => true } }
+/// It is no part of a text of ours, which goes when we are done with it.
+pub fn stays_there(v: &V) -> bool { match v { V::Ext(x) => x.owner.iter().flat_map(|o| o.iter()).all(|o| match o { V::Str(s) => s.is_lent(), V::S(s) => s.is_lent(), o => stays_there(o) }), _ => true } }
 /// Those are not only texts, in which nothing changes.
 fn lent_by(o: &[V]) -> bool { o.iter().any(|v| matches!(v, V::Ext(_))) }
 /// A `&mut` that compiled code gave, into something that we have as well. What changes in there is seen at once.
@@ -441,7 +443,7 @@ impl Ext {
     pub fn opens(&self) -> bool { self.vt.open.is_some() }
     /// Nobody frees it before the program ends. For handing out a reference.
     pub fn keep(&self) { if let Some(m) = &self.mem { if m.own.replace(false) { m.kept.set(true); } } self.keep_owners(); }
-    pub fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if s.lasts().is_none() { std::mem::forget(s.clone()) }, V::S(s) => if !s.keeps() { std::mem::forget(s.clone()) }, _ => {} } } }
+    fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if !s.is_lent() { std::mem::forget(s.clone()) }, V::S(s) => if !s.is_lent() { std::mem::forget(s.clone()) }, _ => {} } } }
     /// By value: moves it if all of it is ours or it cannot be cloned.
     #[inline(always)]
     pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
@@ -532,8 +534,8 @@ impl Ext {
     }
     /// What is in there now. A list is not read, only where it is.
     fn fresh(&self, p: *const (), vt: &'static Vt) -> V {
-        if let (Some(b), true) = (&vt.book, lists()) { if let Some(me) = self.me.upgrade() { return V::M(Rc::new(MapV { m: Pairs::of(me), set: b.set })); } }
-        if let (Some(r), true) = (&vt.row, lists()) { if let Some(me) = self.me.upgrade() { return V::A(Rc::new(Arr { v: Items::of(me), copy: false, part: r.part })); } }
+        if let Some(b) = &vt.book { if let Some(me) = self.me.upgrade() { return V::M(Rc::new(MapV { m: Pairs::of(me), set: b.set })); } }
+        if let Some(r) = &vt.row { if let Some(me) = self.me.upgrade() { return V::A(Rc::new(Arr { v: Items::of(me), copy: false, part: r.part })); } }
         self.within(|| unsafe { vt.open.unwrap()(p) })
     }
     /// Where the list is that this is, or that it leads to.

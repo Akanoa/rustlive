@@ -43,11 +43,11 @@ impl Str {
         if !self.is_empty() { let _l = lend_to(Some(Rc::new(vec![V::Str(self.clone())]))); return crate::any::Shape::to_v(unsafe { std::mem::transmute::<&[u8], &'static [u8]>(self.as_bytes()) }); }
         arr(self.bytes().map(|b| V::Int(b as i64, T::U8)).collect())
     }
+    /// Whoever called us has it, or whoever called them. Then it is there as long as compiled code may
+    /// look at it, also if that is after we are done.
+    pub fn is_lent(&self) -> bool { match self.part().map(|p| &p.keep) { Some(Keep::Caller) => true, Some(Keep::Ours(V::Str(s))) => s.is_lent(), Some(Keep::Ours(v)) => lent(v), Some(Keep::Lent(l)) => l.iter().all(lent), None => false } }
     /// The same for as long as the program runs, if nothing has to be copied for that.
-    pub fn lasts(&self) -> Option<&'static str> {
-        match &self.part()?.keep { Keep::Caller => {} Keep::Ours(V::Ext(x)) => x.keep(), Keep::Ours(V::S(s)) if s.keeps() => {} Keep::Ours(_) => return None, Keep::Lent(l) => for v in l.iter() { match v { V::Ext(x) => x.keep(), V::S(_) | V::Str(_) => return None, _ => {} } } }
-        Some(unsafe { std::mem::transmute::<&str, &'static str>(&**self) })
-    }
+    pub fn lasts(&self) -> Option<&'static str> { if self.is_lent() { Some(unsafe { self.longer() }) } else { None } }
 }
 impl std::ops::Deref for Str {
     type Target = str;
@@ -104,8 +104,8 @@ impl Text {
     pub fn wrote(&self) { let x = self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)); if let Some(V::Ext(x)) = x { x.wrote(); } }
     /// For compiled code that wants a `&String`, or a `&mut String`.
     pub fn place(&self) -> *mut String { match &*self.at.borrow() { Some(a) => a.p, None => self.s.as_ptr() } }
-    /// It is in memory, and that stays.
-    pub fn keeps(&self) -> bool { match self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)) { Some(V::Ext(x)) => { x.keep(); true } _ => false } }
+    /// See `Str::is_lent`.
+    pub fn is_lent(&self) -> bool { match self.at.borrow().as_ref().map(|a| a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT)) { Some(v) => lent(&v), _ => false } }
     /// Somebody else sees what is written there.
     pub fn outside(&self) -> bool { self.at.borrow().as_ref().map_or(false, |a| matches!(a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT), V::Ext(x) if x.outside())) }
 }

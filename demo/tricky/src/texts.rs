@@ -14,6 +14,7 @@ pub mod outside {
     pub fn first(p: &super::Pair) -> &str { &p.a }
     pub fn grow(s: &mut String) -> usize { s.insert(0, '!'); s.len() }
     pub fn owned(s: String) -> usize { s.len() }
+    pub fn ends<'a>(s: &'a str, l: &'a [u8]) -> usize { s.len() + l.len() }
 }
 
 pub fn fields(p: &mut Pair) -> String { (p.a, p.b) = (std::mem::take(&mut p.b), std::mem::take(&mut p.a)); std::mem::swap(&mut p.a, &mut p.b); std::mem::swap(&mut p.a, &mut p.b); p.n += 1; format!("{:?}{:?}", head(&p.a), head(&p.b)) }
@@ -50,6 +51,13 @@ impl<'a> Words<'a> {
     pub fn rest_bytes(&self) -> &'a [u8] { &self.src.as_bytes()[self.at..] }
     pub fn bytes(&self) -> (u8, usize, u32) { let b = self.src.as_bytes(); (b[self.at], b.len(), b.iter().filter(|x| **x == b' ').count() as u32) }
 }
+pub fn uncons(s: &str) -> (&str, &str) { s.split_at(s.chars().next().map_or(0, |c| c.len_utf8())) }
+pub fn zipped(l: &[String]) -> String { let mut l: Vec<&str> = l.iter().map(|r| r.as_ref()).collect(); let (mut out, mut i) = (String::new(), 0); while l.iter().any(|r: &&str| !r.is_empty()) { let (head, rest) = uncons(l[i]); l[i] = rest; i = (i + 1) % l.len(); out.push_str(head); } out }
+pub fn locked(t: &(i32, std::sync::Mutex<String>)) -> usize { let mut g = t.1.lock().unwrap(); g.push_str("é"); g.as_str().len() + g.chars().count() }
+pub fn unlocked() -> (i64, std::sync::Mutex<String>) { let a = std::sync::Mutex::new("cc".to_string()); let r = { { let mut g = a.lock().unwrap(); *g = "bé".to_string(); } let g = a.lock().unwrap(); let x = &*g; x.len() as i64 }; (r, a) }
+/// `k` could be kept for as long as that. The lock may not be.
+pub struct Table<'a> { l: Vec<&'a str> } impl<'a> Table<'a> { pub fn add(&mut self, k: &'a str) -> usize { self.l.push(k); self.l.len() } }
+pub fn shown(m: &std::sync::Mutex<String>, n: &std::sync::Mutex<Vec<u8>>) -> usize { let r = { let g = m.lock().unwrap(); let b = n.lock().unwrap(); let mut t = Table { l: vec![] }; let k = t.add(&g[1..]) + t.add(&g); k + outside::ends(&g[1..], &b[1..]) + outside::ends(g.as_str(), g.as_bytes()) }; m.lock().unwrap().push('x'); n.lock().unwrap().push(1); r }
 pub fn digits() -> &'static [u8] { &"0123456789".as_bytes()[2..] }
 pub fn name(p: &Pair) -> &str { &p.a[1..] }
 pub fn whole(p: &Pair) -> &String { &p.b }
@@ -81,6 +89,9 @@ mod tests {
         let s = "ab 12.5".to_string(); let w = Words { src: &s, at: 3 }; let r = w.rest_bytes(); let (d, e) = (digits(), digits()); let p = Pair { a: "name".into(), b: "other".into(), n: 0 }; let (n, o) = (name(&p), whole(&p));
         let _other: Vec<String> = (0..200).map(|i| format!("{i:05}-{i}")).collect(); assert_eq!((r, d, e, n, &**o), (&b"12.5"[..], &b"23456789"[..], &b"23456789"[..], "ame", "other")); assert_eq!((r.as_ptr() as usize - s.as_ptr() as usize, n.as_ptr() as usize - p.a.as_ptr() as usize), (3, 1)); assert!(std::ptr::eq(o, &p.b));
     }
+    #[test] fn t_shown() { let (m, n) = (std::sync::Mutex::new("abc".to_string()), std::sync::Mutex::new(vec![1u8, 2, 3])); assert_eq!(shown(&m, &n), 13); assert_eq!((m.into_inner().unwrap(), n.into_inner().unwrap()), ("abcx".to_string(), vec![1, 2, 3, 1])); }
+    #[test] fn t_zipped() { assert_eq!(uncons("éa"), ("é", "a")); assert_eq!(zipped(&["adg".to_string(), "beh".into(), "cf".into()]), "abcdefgh"); }
+    #[test] fn t_locked() { let t = (3, std::sync::Mutex::new("b".to_string())); assert_eq!(locked(&t), 5); assert_eq!(format!("{t:?}"), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); assert_eq!(format!("{:?}", unlocked()), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
     #[test] fn t_owners() {
         let (r, a, b, t, c) = { let s = long('w'); let o = owners(&s); (o.0, o.1, o.2, o.3, o.4.into_owned()) }; let _other: Vec<String> = ('a'..'z').map(long).collect(); assert_eq!((&*r, &*a, &*b, &*t, &*c), (&*long('w'), &*long('w'), &*long('w'), &*long('w'), &*long('w')));
         { let s = long('v'); keep(&s); keep(&s[..280]); } let _more: Vec<String> = ('a'..'z').map(long).collect(); KEPT.with(|k| assert_eq!(k.borrow().iter().map(|s| head(s)).collect::<Vec<_>>(), [('v', 303), ('v', 280)]));

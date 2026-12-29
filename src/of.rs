@@ -75,7 +75,8 @@ pub trait Of: Sized {
     fn all(l: Vec<V>, f: impl Fn(V) -> Option<Self>) -> Option<Vec<Self>> { let mut out = Vec::with_capacity(l.len()); for v in l { match f(v) { Some(x) => out.push(x), None => return None } } Some(out) }
     /// A reference that compiled code may keep.
     fn slice_from(v: V, from: impl Fn(V) -> Option<Self>) -> Option<&'static [Self]> where Self: 'static {
-        if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep_owners(); } return Some(unsafe { *p }); }
+        if !stays_there(&v) { return Of::vec_from(v, from).map(|x| &*x.leak()); }
+        if let Some(p) = <&'static [Self] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
         if let Some(p) = <Vec<Self> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
         // All of them are in the same piece of memory, which has to stay.
         if let Some(r) = <Self as Of>::row(&v) { keep_list(&look(v.clone())); return Some(r); }
@@ -135,7 +136,7 @@ pub trait Of: Sized {
     fn kept(a: Arg<Self>) -> Arg<Self> {
         let Arg::Ptr(_, V::S(s), _) = &a else { return a }; let v = V::S(s.clone());
         // In memory it has one already.
-        if s.keeps() { return a; }
+        if s.is_lent() { return a; }
         match Self::PLAIN { Some(p) => match (p.from)(v.clone()) { Some(x) => Arg::Own(Some(x), v, Back::By(p.to)), None => a }, None => a }
     }
     fn hold(a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
