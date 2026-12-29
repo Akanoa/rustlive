@@ -1,4 +1,5 @@
 use std::fmt::{self, Write as _};
+use syn::Type;
 /// Not a value but what one looks like, for a type with its own `Debug`.
 const TEXT: u32 = u32::MAX;
 pub struct Dbg<'a>(pub &'a V, pub &'a Prog);
@@ -89,9 +90,60 @@ impl In {
         let V::D(d) = v else { return Ok(None) };
         if d.tid <= ERROR || debug && !self.p.way(d.tid, crate::prog::DEBUG) { return Ok(None); }
         let (n, how) = (&self.p.types[d.tid as usize].key, if debug { "Debug" } else { "Display" }); let k = format!("{n}::fmt@{how}");
-        // One for `Alias<A>` and one for `Alias<B>`: we cannot tell which this is.
-        if self.p.multi.contains_key(&k) { return un(format!("{how} for {n}, which has several")); }
+        if self.p.multi.contains_key(&k) { return match self.meant(n, &k[n.len() + 2..], v) { Some(f) => Ok(Some(f)), None => un(format!("{how} for {n}, which has several")) }; }
         match self.p.fnames.get(&k) { Some(&f) => Ok(Some(f)), None => un(format!("{how} for {n}")) }
+    }
+    /// There is one for `Alias<Path>` and another for `Alias<Recipe>`: what is in this value tells which.
+    fn meant(&self, ty: &str, name: &str, v: &V) -> Option<u32> {
+        let (mut sure, mut open) = (vec![], vec![]);
+        for i in self.p.every(ty, name) {
+            let f = &self.p.fns[i as usize]; let x = f.imp.as_ref()?; let any: Vec<String> = x.2.type_params().map(|p| p.ident.to_string()).collect();
+            match self.looks(&f.module, &x.0, &any, v) { Some(true) => sure.push(i), None => open.push(i), Some(false) => {} }
+        }
+        match (&sure[..], &open[..]) { ([i], []) | ([], [i]) => Some(*i), _ => None }
+    }
+    /// Is it a value of this type, written like that in `m`? `None` if we cannot tell, as with the `T` of an empty list. `any` are the types that can be everything.
+    fn looks(&self, m: &str, t: &Type, any: &[String], v: &V) -> Option<bool> {
+        use crate::prog::{generic, idents, ty_name};
+        let t = self.p.unfold(m, t); let n = ty_name(&t); let v = self.strip(v.clone());
+        let part = |i: usize, v: Option<&V>| -> Option<bool> { self.looks(m, generic(&t, i)?, any, v?) };
+        match &t { Type::Reference(r) => return self.looks(m, &r.elem, any, &v), Type::Paren(p) => return self.looks(m, &p.elem, any, &v), Type::Group(p) => return self.looks(m, &p.elem, any, &v), Type::Path(p) if p.qself.is_none() => {} Type::Slice(_) | Type::Array(_) | Type::Tuple(_) => {} _ => return None }
+        if any.contains(&n) { return None; }
+        if let V::Ext(x) = &v {
+            // The names say it, whatever it is kept in.
+            fn bare(t: &Type) -> &Type { match t { Type::Reference(r) => bare(&r.elem), Type::Paren(p) => bare(&p.elem), Type::Group(p) => bare(&p.elem), t if matches!(ty_name(t).as_str(), "Box" | "Rc" | "Arc") => generic(t, 0).map_or(t, bare), t => t } }
+            let of = crate::sure::parse(x.vt.rust())?; let (a, b) = (bare(&t), bare(&of));
+            let Type::Path(l) = b else { return None }; let of = l.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+            return match (self.p.said(a).or_else(|| self.p.type_of(m, a)), self.p.ty_id(&self.p.ours(&of))) { (Some(a), Some(b)) if a != b => Some(false), (Some(_), Some(_)) | (None, None) if !crate::prog::alike(a, b, any) => Some(false), (Some(_), Some(_)) | (None, None) => (generic(a, 0).is_none() && generic(b, 0).is_none()).then_some(true), _ => Some(false) };
+        }
+        if matches!(n.as_str(), "Box" | "Rc" | "Arc" | "Cow") { return part(0, Some(&v)); }
+        let id = self.p.said(&t).or_else(|| self.p.type_of(m, &t)); let ours = id.map_or(false, |i| i > ERROR); let number = crate::value::T::parse(&n);
+        // A type of others may look like anything in here.
+        let known = ours || number.is_some() || matches!(t, Type::Slice(_) | Type::Array(_) | Type::Tuple(_)) || matches!(n.as_str(), "f64" | "f32" | "bool" | "char" | "str" | "String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Option" | "Result" | "Ordering");
+        if !known { return None; }
+        match &v {
+            V::Int(_, crate::value::T::Lit) => if number.is_some() { None } else { Some(false) }, V::Int(_, k) => Some(number == Some(*k)),
+            V::F(_) => if n == "f32" { None } else { Some(n == "f64") }, V::F32(_) => Some(n == "f32"), V::Bool(_) => Some(n == "bool"), V::Char(_) => Some(n == "char"), V::Str(_) | V::S(_) => Some(n == "str" || n == "String"),
+            V::A(a) => match &t { Type::Slice(s) => self.looks(m, &s.elem, any, a.v.borrow().first()?), Type::Array(s) => self.looks(m, &s.elem, any, a.v.borrow().first()?), _ if n == "Vec" || n == "VecDeque" => part(0, a.v.borrow().first()), _ => Some(false) },
+            V::M(l) if l.set == n.ends_with("Set") && (n.ends_with("Set") || n.ends_with("Map")) => { let l = l.m.borrow(); let (k, v) = l.iter().next()?; match part(0, Some(&k.0)) { Some(true) if n.ends_with("Map") => part(1, Some(v)), r => r } }
+            V::M(_) => Some(false),
+            V::D(d) if d.tid == TUPLE => { let Type::Tuple(l) = &t else { return Some(false) }; let f = d.f.borrow(); if l.elems.len() != f.len() { return Some(false); } let r: Vec<_> = l.elems.iter().zip(f.iter()).map(|(t, v)| self.looks(m, t, any, v)).collect(); if r.contains(&Some(false)) { Some(false) } else { r.iter().all(|r| r.is_some()).then_some(true) } }
+            V::D(d) if d.tid == ERROR => None,
+            V::D(d) if Some(d.tid) != id => Some(false),
+            V::D(d) if d.tid == crate::value::OPTION => part(0, d.f.borrow().first()), V::D(d) if d.tid == RESULT => part(d.var.get() as usize, d.f.borrow().first()).filter(|r| !r), V::D(d) if d.tid < ERROR => Some(true),
+            V::D(d) => {
+                let ty = &self.p.types[d.tid as usize]; let g = match ty.src.as_ref()? { syn::Item::Struct(s) => &s.generics, syn::Item::Enum(s) => &s.generics, _ => return None };
+                // With its defaults, and with names that mean the same in the module of that type.
+                let with: std::collections::HashMap<String, Type> = g.type_params().enumerate().filter_map(|(i, p)| Some((p.ident.to_string(), generic(&t, i).map(|t| self.p.full_names(m, t)).or_else(|| p.default.as_ref().map(|t| self.p.full_names(&ty.module, t)))?))).collect();
+                let put = with.iter().map(|(k, t)| (k.clone(), quote::ToTokens::to_token_stream(t))).collect(); let mut told = std::collections::HashSet::new();
+                for (f, v) in ty.variants.get(d.var.get() as usize)?.ftypes.iter().zip(d.f.borrow().iter()) {
+                    let has: Vec<String> = idents(quote::quote!(#f)).into_iter().filter(|i| with.contains_key(i)).collect(); if has.is_empty() { continue; }
+                    match self.looks(&ty.module, &crate::prog::subst(f, &put), any, v) { Some(true) => told.extend(has), Some(false) => return Some(false), None => {} }
+                }
+                g.params.iter().all(|p| match p { syn::GenericParam::Lifetime(_) => true, syn::GenericParam::Type(p) => told.contains(&p.ident.to_string()), _ => false }).then_some(true)
+            }
+            _ => None,
+        }
     }
     /// In the way that `f` was asked for.
     pub fn print(&mut self, v: &V, f: &mut fmt::Formatter<'_>, debug: bool) -> R<fmt::Result> {

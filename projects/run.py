@@ -34,7 +34,7 @@ WORK = os.path.join(ROOT, 'target', 'projects')
 RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
 CORES = os.cpu_count() or 2
 MIXES = int(os.environ.get('MIXES', '3'))
-LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program
+LIMIT = int(os.environ.get('LIMIT', '30'))  # seconds for the tests of one function in one program, or twice what they take by themselves
 KINDS = ('right', 'again', 'refused', 'slow', 'fails')
 ALL = 'all at once'
 ENV = dict(os.environ, LIVE_QUIET='1')
@@ -169,9 +169,12 @@ class Project:
     def reached(self):
         """Function -> program -> the tests that get there. Tests that fail without rustlive's help do not count."""
         todo = [(x, l[:-6]) for x, (exe, cwd) in self.programs.items() for l in sh([exe, '--list'], cwd).stdout.splitlines() if l.endswith(': test') and not self.broken.fullmatch(l[:-6])]
+        self.takes = {}
         def one(n):
             f = os.path.join(self.tmp, f'{self.name}-trace-{n}')
+            t = time.time()
             r = self.run(todo[n][0], [todo[n][1]], 120, LIVE_TRACE=f)
+            self.takes[todo[n]] = time.time() - t
             l = set(open(f).read().split('\n')) - {''} if os.path.exists(f) else set()
             if os.path.exists(f): os.remove(f)
             return l if r is not None and r.returncode == 0 else None
@@ -191,7 +194,8 @@ class Project:
         for x, tests in reach[key].items():
             if os.path.exists(log): os.remove(log)
             # Sixty of them say enough.
-            r = self.run(x, tests[::max(1, len(tests) // 60)], LIMIT, LIVE='only:' + key, LIVE_ERRORS=log)
+            tests = tests[::max(1, len(tests) // 60)]
+            r = self.run(x, tests, max(LIMIT, 2 * sum(self.takes[x, t] for t in tests)), LIVE='only:' + key, LIVE_ERRORS=log)
             said = open(log).read().splitlines() if os.path.exists(log) else []
             if os.path.exists(log): os.remove(log)
             if any(l.startswith('refused: ') for l in said) or r is not None and r.returncode == 9:

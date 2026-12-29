@@ -124,6 +124,24 @@ struct Pair<T>(T, T); impl<T: fmt::Display> fmt::Display for Pair<T> { fn fmt(&s
 fn show(p: u32) -> String { let l: Vec<Box<dyn fmt::Display>> = vec![Box::new(Pair(p, 2)), Box::new(Pair("a", "b"))]; let d: &dyn fmt::Display = &Pair(1.5, 2.5); format!("{} {} {d}", l[0], l[1]) }
 fn known() -> String { let mut e = Known { a: BTreeMap::new(), b: BTreeMap::new() }; e.a.insert("x".into(), || 1); e.b.insert(e.a["x"](), 2); format!("{e:?}") }
 
+// ---- several ways to print one type, by what is in it ----
+mod ways { use std::{collections::BTreeMap, fmt::{self, Display, Formatter}, sync::Arc};
+#[derive(Debug, Clone, PartialEq)] pub struct Path(pub Vec<String>); #[derive(Debug, Clone, PartialEq)] pub struct Rec { pub name: String }
+impl Display for Path { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.write_str(&self.0.join("::")) } }
+#[derive(Debug, Clone, PartialEq)] pub struct Alias<'s, T = Arc<Rec>> { pub name: &'s str, pub to: T }
+impl<'s> Display for Alias<'s, Path> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "alias {} := {}", self.name, self.to) } }
+impl Display for Alias<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "alias {} -> {}", self.name, self.to.name) } }
+impl<'s> Alias<'s, Path> { pub fn found(self, r: &Arc<Rec>) -> Alias<'s> { Alias { name: self.name, to: r.clone() } } }
+pub enum Item<'s> { A(Alias<'s, Path>), B(Vec<Alias<'s>>) }
+impl Display for Item<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { match self { Item::A(a) => write!(f, "{a}"), Item::B(l) => { for a in l { write!(f, "[{a:>3}]")?; } Ok(()) } } } }
+pub struct In<T>(pub T); #[derive(Default)] pub struct More<T> { pub l: Vec<In<T>>, pub m: BTreeMap<u8, T> }
+impl Display for More<u32> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "{} numbers", self.l.len() + self.m.len()) } }
+impl Display for More<&str> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "{} texts", self.l.len() + self.m.len()) } }
+impl Display for More<Option<Path>> { fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { write!(f, "{} paths", self.l.len() + self.m.len()) } }
+pub fn all(n: &str) -> String { let a = Alias { name: n, to: Path(vec!["x".into(), "y".into()]) }; let r = Arc::new(Rec { name: "y".into() }); let b = a.clone().found(&r); format!("{a}; {b}; {}; {}; {}", b.to_string(), Item::A(a.clone()), Item::B(vec![b.clone(), b.clone()])) }
+pub fn more() -> [String; 3] { let mut m = More::default(); m.m.insert(1, 5u32); let mut p = More::<Option<Path>>::default(); p.l.push(In(None)); p.l.push(In(Some(Path(vec![])))); [m.to_string(), More { l: vec![In("a")], m: BTreeMap::new() }.to_string(), p.to_string()]  }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +161,8 @@ mod tests {
     #[test] fn t_same_place() { use places::one::*; assert_eq!((a(), b(), c(), d()), ((true, false, true), (true, false, 2), (1, 6), (true, "Doc { n: [1, 5, 6], name: \"d!\" }".into()))); }
     #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
     #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
+    #[test] fn t_ways() { assert_eq!(ways::all("n"), "alias n := x::y; alias n -> y; alias n -> y; alias n := x::y; [alias n -> y][alias n -> y]"); }
+    #[test] fn t_ways_deep() { assert_eq!(ways::more(), ["1 numbers", "1 texts", "2 paths"]); }
     #[test] fn t_far() { use places::moved::far; assert_eq!((far(1), far(2), far(3)), ((true, 3), (true, 4), (true, 5))); }
     #[test] fn t_moved() { use places::moved::*; assert_eq!((go(1).0, go(2).0, go(3).0, at(2), at(3)), (true, true, false, (true, 4), (false, 5))); assert_eq!(go(2).1, r#"Doc { nodes: [Data { up: None, last: Some(1), name: "0" }, Data { up: None, last: None, name: "2" }], ns: Ns { v: ["2"] } }"#); }
 }
