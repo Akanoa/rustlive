@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Edits a function like somebody at work does, runs the tests with `rustlive hybrid . test` and with
+`cargo test`, and compares: which tests fail, or that it does not compile, and how long each took.
+
+    python3 projects/edits.py <folder of a crate> [how many] [arguments for `cargo test`...]
+
+The folder is changed and put back. The same number gives the same edits."""
+import collections, glob, os, random, re, statistics, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
+LIMIT = int(os.environ.get('LIMIT', '120'))
+SEED = os.environ.get('SEED', '1')
+
+def swap(a, b): return lambda l: l.replace(a, b, 1) if a in l else None
+def number(l): return re.sub(r'(?<![\w.#])(\d+)(?![\w.#])', lambda m: str(int(m[1]) + 1), l, count=1)
+def text(l): return re.sub(r'"([^"\\{}]+)"', r'"\1x"', l, count=1)
+def twice(l): return l + l if re.fullmatch(r'\s+(?!let|return|break|continue|use|\}|\)|\.|//).*[^,{(]\(.*\);\n', l) else None
+def gone(l): return '\n' if re.fullmatch(r'\s+(?!let|return|use|\}|\)|\.|//|const|static).*\(.*\);\n', l) else None
+def more(l): return l + re.match(r'\s*', l)[0] + '    let _more = 1;\n' if re.match(r'\s*(pub(\(.*\))? )?fn .*\{\n$', l) else None
+def says(l): return l + re.match(r'\s*', l)[0] + '    let more = 2; eprintln!("here {}", more * 2);\n' if re.match(r'\s*(pub(\(.*\))? )?fn .*\{\n$', l) else None
+def early(l): return re.sub(r'if (?!let)(.*) \{\n$', r'if !(\1) {\n', l) if re.match(r'\s*(\} else )?if (?!let)[^{]* \{\n$', l) and ' let ' not in l else None
+KINDS = {'a line more': more, 'prints something': says, 'another number': number, 'another text': text, '== to !=': swap(' == ', ' != '), '!= to ==': swap(' != ', ' == '), '< to <=': swap(' < ', ' <= '), '> to >=': swap(' > ', ' >= '), '&& to ||': swap(' && ', ' || '), '|| to &&': swap(' || ', ' && '), '+ to -': swap(' + ', ' - '), 'true to false': swap('true', 'false'), 'false to true': swap('false', 'true'), 'if to if not': early, 'a call twice': twice, 'a call less': gone, 'Some to None': lambda l: re.sub(r'\bSome\((\w+)\)$', 'None', l.rstrip('\n')) + '\n' if re.search(r'^\s+Some\(\w+\)\n$', l) else None}
+
+def places(f):
+    """Lines inside of functions, as far as one can tell without a parser: indented, and before the tests."""
+    l = open(f).read().split('#[cfg(test)]')[0].splitlines(True)
+    inside, depth, at = [], 0, None
+    for i, x in enumerate(l):
+        if at is None and re.match(r'\s*(pub(\([^)]*\))? )?(const |async |unsafe )*fn ', x) and not re.search(r';\s*$', x): at = depth
+        if at is not None and not re.match(r'\s*(//|#\[)', x): inside.append(i)
+        depth += x.count('{') - x.count('}')
+        if at is not None and depth <= at and '}' in x: at = None
+    return l, inside
+
+def run(cmd, cwd):
+    t = time.time()
+    try: r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=LIMIT)
+    except subprocess.TimeoutExpired: subprocess.run(['pkill', '-f', os.path.join(os.path.realpath(cwd), 'target')]); return 'takes too long', time.time() - t, ''
+    out = r.stdout + r.stderr; t = time.time() - t
+    if re.search(r'^error(\[E\d+\])?: ', out, re.M) and not re.search(r'^error: test failed', out, re.M) or 'does not compile' in out: return 'does not compile', t, out
+    # A test that takes the whole program down, and which of the others were done is another one each time.
+    if out.count('\nrunning ') != out.count('\ntest result: '): return 'the program ends', t, out
+    return tuple(sorted(set(re.findall(r'^test (\S+) .*FAILED$', out, re.M)))) or ('fine' if r.returncode == 0 else f'ended with {r.returncode}'), t, out
+
+def main():
+    if len(sys.argv) < 2: sys.exit(__doc__)
+    d, n, args = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20, sys.argv[3:]
+    live, cargo = [RUSTLIVE, 'hybrid', '.', 'test', *args], ['cargo', 'test', *(args if any(a.startswith('--') for a in args) else ['--tests', *args])]
+    files = [f for f in sorted(glob.glob(d + '/**/src/**/*.rs', recursive=True) if os.environ.get('ALL') else glob.glob(d + '/src/**/*.rs', recursive=True)) if '/target/' not in f and '/tests/' not in f]
+    rnd, all_ = random.Random(SEED), []
+    for f in files:
+        l, inside = places(f)
+        for i in inside:
+            for k, g in KINDS.items():
+                x = g(l[i])
+                if x and x != l[i]: all_.append((k, f, i, x))
+    by = collections.defaultdict(list)
+    for x in all_: by[x[0]].append(x)
+    print(f'{len(all_)} edits to choose from', flush=True)
+    for c in (live, cargo): r = run(c, d); print(f'before: {" ".join(c[:4])}: {r[0]}, {r[1]:.1f} s', flush=True)
+    times, bad, built, why = ([], []), 0, 0, collections.Counter()
+    for _ in range(n):
+        k, f, i, x = rnd.choice(by[rnd.choice(sorted(by))])
+        old = open(f).read(); l = old.splitlines(True); was, l[i] = l[i], x
+        try:
+            open(f, 'w').write(''.join(l)); a = run(live, d); b = run(cargo, d)
+        finally: open(f, 'w').write(old)
+        w = re.search(r'^\[rustlive\] building the tests: (.*)', a[2], re.M); b_ = bool(w) or ' can be edited live. Generated' in a[2]; built += b_
+        if w: why[re.sub(r'^\S+: ', '', w[1])[:100]] += 1
+        same = a[0] == b[0]; bad += not same; times[0].append(a[1]); times[1].append(b[1])
+        short = lambda r: r if isinstance(r, str) else f'{len(r)} fail'
+        print(f'{"same     " if same else "DIFFERENT"} {a[1]:5.1f} s {b[1]:5.1f} s {"built" if b_ else "     "} {short(b[0]):17} {k}: {os.path.relpath(f, d)}:{i + 1} {w[1][:110] if w else ""}', flush=True)
+        if not same: print(f'    rustlive: {short(a[0])}, cargo: {short(b[0])}\n    {was.strip()} -> {x.strip()}\n    {"" if isinstance(a[0], str) or isinstance(b[0], str) else sorted(set(a[0]) ^ set(b[0]))[:6]}', flush=True)
+    m = statistics.median
+    print(f'{n} edits, {bad} different, {built} built. Median: rustlive {m(times[0]):.1f} s, cargo {m(times[1]):.1f} s')
+    for w, c in why.most_common(20): print(f'  {c} {w}')
+    sys.exit(bad > 0)
+
+main()

@@ -443,7 +443,7 @@ fn last_two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)
 
 // ---- the program in memory, one copy per thread ----
 
-pub struct Setup { /** Built as a test. */ pub test: bool, /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], pub register: fn(&mut Reg) }
+pub struct Setup { /** What runs before `main`. */ pub ready: &'static extern "C" fn(), /** Built as a test. */ pub test: bool, /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], pub register: fn(&mut Reg) }
 /// Runs a task without letting it change threads, if this runtime would.
 static STAY: std::sync::OnceLock<fn(Task)> = std::sync::OnceLock::new();
 /// A crate that can be edited, with its own program, types and functions: `lib::Config`
@@ -632,7 +632,8 @@ fn load(f: &Path) -> Result<fn(&mut Reg), String> {
 fn load(_: &Path) -> Result<fn(&mut Reg), String> { Err("only on x86-64 Linux".into()) }
 fn list(root: &Path) -> Vec<PathBuf> { let mut l = vec![]; files(root, &mut l); l }
 /// `LIVE_QUIET` is for programs whose tests look at everything they print.
-fn say(s: String) { if std::env::var_os("LIVE_QUIET").is_none() { eprintln!("[live] {s}"); } }
+/// So are tests: what they print may be compared, and that of a program that they start.
+fn say(s: String) { if std::env::var_os("LIVE_QUIET").is_none() && testing().is_none() { eprintln!("[live] {s}"); } }
 /// Every thread finds out about an edit by itself. The first one says so.
 fn say_once(what: &str, more: &str) {
     static SAID: std::sync::Mutex<(u64, std::collections::BTreeSet<String>)> = std::sync::Mutex::new((0, std::collections::BTreeSet::new()));
@@ -776,6 +777,7 @@ fn sync(l: &mut Live) {
     let old = changed.is_empty() && l.edit != edit;
     if changed.is_empty() { changed = std::mem::take(&mut l.last); } else { l.edit = edit; }
     let say_once = |a: &str, b: &str| if !old { say_once(a, b) };
+    let runs = |k: &str| if let Some(f) = testing() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f.with_extension("ran")) { let _ = f.write_all(format!("{}\n", full(k)).as_bytes()); } };
     // A compiled new version has copies of what was added around it, maybe of this.
     if !changed.is_empty() { for f in p.fns.iter().filter(|f| f.over.get()) { if !changed.contains(&f.key) { changed.push(f.key.clone()); } } }
     l.last = changed.clone();
@@ -801,7 +803,7 @@ fn sync(l: &mut Live) {
         f.over.set(false);
         if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{}: new version compiled", full(&k)), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
-        match r { Ok(()) => { f.live.set(true); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (crate::sure::known(p, f).unsure.first(), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
+        match r { Ok(()) => { f.live.set(true); runs(&k); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (crate::sure::known(p, f).unsure.first(), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
     for s in p.stale.drain(..) { why.push(if s.starts_with("static ") { format!("{s} changed") } else { format!("type {s} changed") }); }

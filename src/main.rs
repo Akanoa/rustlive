@@ -136,15 +136,18 @@ fn told(a: &[String]) -> Vec<String> {
     if args[0] == "test" && !args.iter().take_while(|a| *a != "--").any(|a| ["--lib", "--bin", "--test", "--example", "--doc", "--all-targets"].iter().any(|x| a.starts_with(x))) { args.insert(1, "--tests".into()); }
     args
 }
+/// What this thread starts gets the time that others leave. Everywhere else, that would be the whole program.
+fn behind() { #[cfg(target_os = "linux")] { extern "C" { fn nice(n: i32) -> i32; } unsafe { nice(10); } } }
 /// Tests that are there already, with what was edited since. `None`: that is not enough, build them.
 fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Option<i32> {
     // Somebody wants to know what the interpreter does.
     if ["LIVE", "LIVE_TRACE", "LIVE_ERRORS"].iter().any(|v| std::env::var_os(v).is_some()) || a.iter().take_while(|a| *a != "--").any(|a| a == "--no-run" || a == "--doc") { return None; }
     let (base, same) = rustlive::quick::only_functions(ws, &rustlive::gen::who())?;
     let (out, flag) = (&ws.out, ws.out.join("untested"));
-    let _ = std::fs::remove_file(&flag);
+    let ran = flag.with_extension("ran");
+    for f in [&flag, &ran] { let _ = std::fs::remove_file(f); }
     // The interpreter does not check types. rustc does, at the same time.
-    let look = { let ws = ws.clone(); std::thread::spawn(move || if same { Ok(()) } else { ws.look().map(|_| ()) }) };
+    let look = { let ws = ws.clone(); std::thread::spawn(move || if same { Ok(()) } else { behind(); ws.look().map(|_| ()) }) };
     let mut c = std::process::Command::new("cargo");
     c.current_dir(out.join("app").join(&ws.main().at)).args(told(a)).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", keep).env("LIVE_TEST", &flag).env("LIVE_BASE", &base).stderr(std::process::Stdio::piped());
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("CARGO_TERM_COLOR").is_none() { c.env("CARGO_TERM_COLOR", "always"); }
@@ -156,6 +159,8 @@ fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Option<i32> {
     let look = look.join().unwrap_or_else(|_| Err("checking the source went wrong".into()));
     if let Ok(why) = std::fs::read_to_string(&flag) { eprintln!("[rustlive] building the tests: {why}"); return None; }
     if let Err(e) = look { eprintln!("[rustlive] {e}"); return Some(101); }
+    let ran = std::fs::read_to_string(&ran).unwrap_or_default(); let ran: std::collections::BTreeSet<&str> = ran.lines().collect();
+    if !ran.is_empty() { eprintln!("[rustlive] nothing was built, interpreted: {}", ran.into_iter().collect::<Vec<_>>().join(", ")); }
     Some(r)
 }
 
