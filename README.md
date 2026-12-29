@@ -16,6 +16,13 @@ compiled before, rustlive compiles only that and loads it into the running app,
 in about a second (on x86-64 Linux; elsewhere it builds the app again). Changed types and signatures need a new build of the app. The
 old version keeps running until the new one is ready.
 
+    ./target/release/rustlive hybrid path/to/your/crate test
+
+runs the tests, with the arguments of `cargo test`. After an edit, those that are already
+built start right away and interpret what you changed, while rustc checks it. If that is not
+enough, plain cargo runs them, if it has built tests of this project before, and rustlive
+builds its own in the background for the next edit.
+
 **This is a development toy. Never use it in production.** It holds raw pointers
 into compiled code and trusts that your code would pass the borrow checker.
 
@@ -50,6 +57,10 @@ ready. A call that the app never made gets its wrapper.
 This becomes a small library. What the app already has is replaced by its address
 in the app, so there is one copy of every counter and setting. If that cannot be
 guaranteed, rustlive builds the app again instead.
+
+Tests look for edits before the first one starts, and say so if one needs a build. What a
+thread has read of the source is there for the next one: each test runs in a thread of its
+own, and reading a program takes longer than most tests.
 
 The libraries your project depends on are the ones plain cargo builds: what is in
 `target/debug` already gets a hard link, which takes neither time nor disk space.
@@ -145,6 +156,11 @@ that can be, and three times with a random part of that. Of 8,421 tests, 8,407 a
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
+Then there are edits like those at work: a condition the other way round, another number, a call
+less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
+rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
+times in each project.
+
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
 
@@ -166,6 +182,7 @@ lines, with no code written for it:
 | Edit with `json!`, `select!` or a thread | 0.9 to 1.0 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
 | Changed signature | 9 to 10 s, the old version answers meanwhile | not measured |
+| Edit a check, run the 22 tests about subscriptions (4.5 s of it are the tests) | 5 s | 9.5 to 11 s |
 | First run, in a project that plain cargo built before | 29 s, 0.6 GB more | |
 | First run, from an empty folder | 1.8 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
@@ -198,6 +215,7 @@ uses. 277 of their 326 functions can be edited live, in all 8.
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
 | Edit that needs new compiled code | 1 to 2.5 s, no restart (the first one after a start: 5 s) | |
 | Changed signature, 3 files | 6 to 8 s, the old version runs meanwhile | not measured |
+| Edit a function of another crate, run 8 tests | 0.6 to 1.1 s | 2.9 to 4.3 s |
 | New field in a type of the core crate | 12 to 14 s, the old version runs meanwhile | 5.9 s (build, without the restart) |
 | Start again, nothing changed | 0.5 s | 0.1 s |
 | First run, in a project that plain cargo built before | 47 s, 0.9 GB more | |
@@ -240,6 +258,8 @@ functions can be edited live.
 |---|---|---|
 | Start it, nothing edited | 8 ms | 5 ms |
 | Start it with an edited function | 99 ms | |
+| Edit a function, run its 506 unit tests | 0.7 to 1.2 s | 1.6 to 2 s |
+| The same if the edit cannot be interpreted | 1.8 to 2.3 s | |
 | New field in a type, build | 9 s | 4.8 s |
 | First run, in a project that plain cargo built before | 38 s, 0.4 GB more | |
 | Its 506 unit tests, nothing edited | 506 pass | 506 pass |
@@ -297,6 +317,7 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
 - A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
   a `main` that a macro makes (`#[launch]`) keeps single functions from being compiled.
 - New source files are only seen by the next build.
+- Tests that are interpreted name the lines of the last build when they panic.
 - The app has only the debug information that backtraces need. For a debugger, use
   plain cargo.
 - It uses features of rustc that are not stable (`specialization`, `-Zshare-generics`),
@@ -339,6 +360,7 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
     ./std.sh                                               # all of `std` in daily use, some minutes
     python3 projects/run.py ron                            # a real project, function by function
     python3 projects/mix.py target/../deps/ron-1234 100    # a program with tests, in 100 random mixes
+    python3 projects/edits.py ron 20                       # 20 random edits, the same as with plain cargo?
     ./memory.sh                                            # is anything used after it was freed?
     ./demo/live/run.sh                                     # edit a program while it runs
     ./demo/many/run.sh                                     # the same with a workspace

@@ -58,10 +58,13 @@ def again(a, b, live, cargo):
 
 def rest(d):
     """Between two edits, somebody thinks. That is when rustlive builds what plain cargo has done meanwhile."""
-    try:
-        import fcntl
-        with open(os.path.join(os.environ.get('CARGO_TARGET_DIR', os.path.join(d, 'target')), 'rustlive', 'later')) as f: fcntl.flock(f, fcntl.LOCK_EX)
-    except (ImportError, OSError): pass
+    try: import fcntl
+    except ImportError: return
+    at = os.path.realpath(d)
+    for up in (at, os.path.dirname(at), os.path.dirname(os.path.dirname(at))):
+        f = os.path.join(up, 'target', 'rustlive', 'later')
+        if os.path.exists(f):
+            with open(f) as f: fcntl.flock(f, fcntl.LOCK_EX)
 
 def main():
     if len(sys.argv) < 2: sys.exit(__doc__)
