@@ -58,6 +58,7 @@ pub fn unlocked() -> (i64, std::sync::Mutex<String>) { let a = std::sync::Mutex:
 /// `k` could be kept for as long as that. The lock may not be.
 pub struct Table<'a> { l: Vec<&'a str> } impl<'a> Table<'a> { pub fn add(&mut self, k: &'a str) -> usize { self.l.push(k); self.l.len() } }
 pub fn shown(m: &std::sync::Mutex<String>, n: &std::sync::Mutex<Vec<u8>>) -> usize { let r = { let g = m.lock().unwrap(); let b = n.lock().unwrap(); let mut t = Table { l: vec![] }; let k = t.add(&g[1..]) + t.add(&g); k + outside::ends(&g[1..], &b[1..]) + outside::ends(g.as_str(), g.as_bytes()) }; m.lock().unwrap().push('x'); n.lock().unwrap().push(1); r }
+pub fn unlocked2(_n: i32) -> (i64, std::sync::Mutex<String>) { #[allow(unused_mut)] let mut a: std::sync::Mutex<String> = std::sync::Mutex::new("cc".to_string()); let r = { { { let mut g = a.lock().unwrap(); *g = "bé".to_string(); } let g = a.lock().unwrap(); let x = &*g; x.len() as i64 } }; (r, a) }
 pub fn digits() -> &'static [u8] { &"0123456789".as_bytes()[2..] }
 pub fn name(p: &Pair) -> &str { &p.a[1..] }
 pub fn whole(p: &Pair) -> &String { &p.b }
@@ -90,6 +91,7 @@ mod tests {
         let _other: Vec<String> = (0..200).map(|i| format!("{i:05}-{i}")).collect(); assert_eq!((r, d, e, n, &**o), (&b"12.5"[..], &b"23456789"[..], &b"23456789"[..], "ame", "other")); assert_eq!((r.as_ptr() as usize - s.as_ptr() as usize, n.as_ptr() as usize - p.a.as_ptr() as usize), (3, 1)); assert!(std::ptr::eq(o, &p.b));
     }
     #[test] fn t_shown() { let (m, n) = (std::sync::Mutex::new("abc".to_string()), std::sync::Mutex::new(vec![1u8, 2, 3])); assert_eq!(shown(&m, &n), 13); assert_eq!((m.into_inner().unwrap(), n.into_inner().unwrap()), ("abcx".to_string(), vec![1, 2, 3, 1])); }
+    #[test] fn t_unlocked2() { assert_eq!(format!("{:?}", unlocked2(1)), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
     #[test] fn t_zipped() { assert_eq!(uncons("éa"), ("é", "a")); assert_eq!(zipped(&["adg".to_string(), "beh".into(), "cf".into()]), "abcdefgh"); }
     #[test] fn t_locked() { let t = (3, std::sync::Mutex::new("b".to_string())); assert_eq!(locked(&t), 5); assert_eq!(format!("{t:?}"), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); assert_eq!(format!("{:?}", unlocked()), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
     #[test] fn t_owners() {

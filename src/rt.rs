@@ -143,7 +143,12 @@ pub fn fn_ok(v: &V, ty: &str) -> bool { let V::FnP(i) = v else { return false };
 pub fn keeps(t: &Touch) { if let Some(V::Ext(x)) = &t.0 { x.keep(); } }
 /// And what an argument was put into for that.
 pub fn housed(own: Option<Rc<Vec<V>>>, t: &Touch) -> Option<Rc<Vec<V>>> {
-    let Some(V::Ext(x)) = &t.0 else { return own };
+    let x = match &t.0 {
+        Some(V::Ext(x)) => x,
+        // Only to look at.
+        Some(V::A(a)) => { let mut l = own.map_or(vec![], |o| o.to_vec()); l.extend(a.v.borrow().iter().cloned()); return Some(Rc::new(l)); }
+        _ => return own,
+    };
     if own.iter().flat_map(|o| o.iter()).any(|o| matches!(o, V::Ext(o) if Rc::ptr_eq(o, x))) { return own; }
     // What has the same list in another place gets it at the end, and knows nothing of what changes until then.
     let mut l = own.map_or(vec![], |o| o.iter().filter(|o| !matches!(o, V::Ext(o) if o.sees_same(x))).cloned().collect()); l.push(V::Ext(x.clone())); Some(Rc::new(l))

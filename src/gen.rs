@@ -692,7 +692,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
 /// has no place that a `&mut` could point to, so it gets one, and that is what is kept.
 fn owned(pre: &str) -> String {
     let mut s = pre.to_string();
-    for i in 0..12 { s = s.replace(&format!("= rt::Of::hold(a{i}, true)?;"), &format!("= rt::Of::house(a{i})?; let own = rt::housed(own, &t{i});")).replace(&format!("= rt::Of::hold_list(a{i}, true)?;"), &format!("= rt::Of::house_list(a{i})?; let own = rt::housed(own, &t{i});")); }
+    for i in 0..12 { s = s.replace(&format!("= rt::Of::hold(a{i}, true)?;"), &format!("= rt::Of::house(a{i})?; let own = rt::housed(own, &t{i});")).replace(&format!("= rt::Of::hold_list(a{i}, true)?;"), &format!("= rt::Of::house_list(a{i})?; let own = rt::housed(own, &t{i});")).replace(&format!("= rt::Of::hold(a{i}, false)?;"), &format!("= rt::Of::hold(a{i}, false)?; let own = rt::housed(own, &t{i});")).replace(&format!("= rt::Of::hold_list(a{i}, false)?;"), &format!("= rt::Of::hold_list(a{i}, false)?; let own = rt::housed(own, &t{i});")); }
     format!("let own = rt::owners(a.as_slice()); {s}")
 }
 /// Like `to_v`, for a result that may point into the arguments (`own`).

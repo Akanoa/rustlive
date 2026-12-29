@@ -131,18 +131,23 @@ pub trait Of: Sized {
         // What was moved into it for the call comes back afterwards, also from behind a `&`.
         match Of::vec_from(v.clone(), &from).or_else(|| if mutable && intact(&v) { taking(|| Of::vec_from(v.clone(), &from)) } else { None }) { Some(x) => { let back = if mutable || !intact(&v) { Back::By(to) } else { Back::No }; Some(List::Vec(Arg::Own(Some(x), v, back))) } None if !mutable && intact(&v) => { missed(); Scattered::new(v).map(List::Lent) } None => { note_miss(&v, std::any::type_name::<[Self]>()); None } }
     }
-    /// An argument the result may borrow from: `tied` keeps it alive.
     /// One of ours that is lent for longer than a call gets a place for that.
     fn kept(a: Arg<Self>) -> Arg<Self> {
         if id_of::<Self>() != id_of::<String>() || !matches!(&a, Arg::Ptr(_, V::S(_), _)) { return a; }
         let a = std::mem::ManuallyDrop::new(a); let r = std::mem::ManuallyDrop::new(kept_text(unsafe { std::ptr::read(&*a as *const Arg<Self> as *const Arg<String>) }));
         unsafe { std::ptr::read(&*r as *const Arg<String> as *const Arg<Self>) }
     }
+    /// An argument the result may borrow from. What was built for this call is kept as long as the
+    /// result is, see `housed`.
     fn hold(a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
-        let mut a = Of::kept(a);
-        if let Arg::Ptr(p, v, m) = &mut a { *m = false; return Some((*p, Touch(if mutable { Some(v.clone()) } else { None }))); }
-        // Built for this call, so nobody would keep it, or see what changes in it.
-        if mutable { None } else { Some((Of::left(a), Touch(None))) }
+        let mut a = if mutable { Of::kept(a) } else { a };
+        match &mut a {
+            Arg::Ptr(p, v, m) => { *m = false; Some((*p, Touch(match v { _ if mutable => Some(v.clone()), V::S(_) => Some(arr(vec![v.clone()])), _ => None }))) }
+            // Nobody would see what changes in it.
+            Arg::Own(..) if mutable => None,
+            Arg::Own(x, v, _) if intact(v) => { let e = Ext::own(x.take()?, Self::VT); let V::Ext(o) = &e else { return None }; let p = o.addr() as *mut Self; Some((p, Touch(Some(arr(vec![e]))))) }
+            _ => Some((Of::left(a), Touch(None))),
+        }
     }
     /// The same for a `&mut` that the result may keep. What was built for this call stays where it is,
     /// and the value that it was built from shows what is in there from now on.
@@ -164,11 +169,11 @@ pub trait Of: Sized {
     fn stay(a: Arg<Self>) -> &'static mut Self where Self: 'static { let a = Of::kept(a); if let Arg::Ptr(p, v, _) = &a { if let V::Ext(e) = v { e.keep(); } return unsafe { &mut **p }; } unsafe { &mut *Of::left(a) } }
     /// It stays there for good, and what was moved into it is seen in there from now on.
     #[allow(unused_variables)]
-    fn left(a: Arg<Self>) -> *mut Self {
-        let v = if let Arg::Own(_, v, _) = &a { Some(v.clone()) } else { None };
-        let p = &mut **Box::leak(Box::new(a)) as *mut Self;
+    fn left(mut a: Arg<Self>) -> *mut Self {
+        // Not the value that it was made from: that may be a lock.
+        let (p, v) = match &mut a { Arg::Ptr(p, _, m) => { *m = false; return *p; } Arg::Own(x, v, _) => (Box::into_raw(Box::new(x.take().unwrap())), v.clone()) };
         #[cfg(feature = "live")]
-        if let Some(v) = v.filter(|v| !intact(v)) { let n = crate::any::Shape::see(unsafe { &*p }, false); let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
+        if !intact(&v) { let n = crate::any::Shape::see(unsafe { &*p }, false); let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
         p
     }
     /// `&mut T`: what is written there has to be seen by whoever has it, so a copy would not do.
