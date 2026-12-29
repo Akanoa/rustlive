@@ -1,4 +1,4 @@
-# 154 right, 19 refused, 1 slow
+# 162 right, 11 refused, 1 slow
 # all at once: 312 right
 right char::is_xml_char
 right char::is_xml_name
@@ -12,7 +12,7 @@ right lib::Attribute::value
 right lib::Attributes::new
 right lib::Attributes::next
 right lib::Attributes::size_hint
-refused lib::AxisIter::next
+right lib::AxisIter::next
 right lib::Children::next
 right lib::Descendants::new
 right lib::Descendants::next
@@ -39,7 +39,7 @@ right lib::Namespaces::get
 refused lib::Namespaces::push_ns
 right lib::Namespaces::push_ref
 right lib::Namespaces::shrink_to_fit
-refused lib::Node::ancestors
+right lib::Node::ancestors
 refused lib::Node::attribute
 refused lib::Node::attribute_node
 right lib::Node::attributes
@@ -64,7 +64,7 @@ right lib::Node::lookup_prefix
 right lib::Node::namespaces
 right lib::Node::next_sibling
 right lib::Node::next_sibling_element
-refused lib::Node::next_siblings
+right lib::Node::next_siblings
 right lib::Node::node_type
 right lib::Node::parent
 right lib::Node::parent_element
@@ -72,7 +72,7 @@ right lib::Node::partial_cmp
 right lib::Node::pi
 right lib::Node::prev_sibling
 right lib::Node::prev_sibling_element
-refused lib::Node::prev_siblings
+right lib::Node::prev_siblings
 right lib::Node::range
 right lib::Node::tag_name
 right lib::Node::tail
@@ -91,9 +91,9 @@ right lib::StringStorage::deref
 right lib::StringStorage::new_owned
 right lib::TextPos::fmt@Display
 right lib::TextPos::new
-refused parse::CharToBytes::new
+right parse::CharToBytes::new
 right parse::CharToBytes::next
-refused parse::Context::append_node
+right parse::Context::append_node
 refused parse::Context::append_text
 right parse::Context::merge_text
 right parse::Context::reset_after_text
@@ -104,7 +104,7 @@ right parse::Error::fmt@Display
 right parse::LoopDetector::dec_depth
 right parse::LoopDetector::inc_depth
 right parse::LoopDetector::inc_references
-refused parse::ParsingOptions::default
+right parse::ParsingOptions::default
 right parse::TagNameSpan::new_null
 right parse::TextBuffer::clear
 refused parse::TextBuffer::finish
@@ -117,7 +117,7 @@ right parse::_normalize_attribute
 right parse::gen_qname_string
 right parse::get_ns_idx_by_prefix
 right parse::normalize_attribute
-refused parse::parse
+right parse::parse
 right parse::parse_next_chunk
 right parse::process_attribute
 right parse::process_cdata

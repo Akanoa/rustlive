@@ -1,4 +1,4 @@
-# 85 right, 12 refused
+# 86 right, 11 refused
 # all at once: 85 right
 right String::from@schedule::Schedule
 right error::Error::fmt@Display
@@ -53,7 +53,7 @@ right schedule::days_in_month
 right schedule::is_leap_year
 right specifier::RootSpecifier::from@specifier::Specifier
 right time_unit::OrdinalIter::next
-refused time_unit::OrdinalRangeIter::next
+right time_unit::OrdinalRangeIter::next
 right time_unit::days_of_month::DaysOfMonth::eq
 right time_unit::days_of_month::DaysOfMonth::from_optional_ordinal_set
 right time_unit::days_of_month::DaysOfMonth::inclusive_max

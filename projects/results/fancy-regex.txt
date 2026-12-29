@@ -1,4 +1,4 @@
-# 390 right, 64 refused, 15 slow
+# 393 right, 63 refused, 13 slow
 # all at once: 809 right
 right String::as_bytes
 right String::is_char_boundary
@@ -51,7 +51,7 @@ right byte_set::char_classes_disjoint
 right byte_set::class_ranges_disjoint
 refused byte_set::expr_class_ranges
 right byte_set::fancy_start
-refused byte_set::first_utf8_byte
+right byte_set::first_utf8_byte
 right byte_set::insert_class
 right byte_set::possible_bytes
 right byte_set::possible_match_bytes_from_compile_options
@@ -282,7 +282,7 @@ right lib::prev_codepoint_ix
 right lib::push_quoted
 right lib::push_usize
 refused lib::ra_input
-slow lib::write_quantifier
+right lib::write_quantifier
 right optimize::QuantifierKind::bounds
 right optimize::build_concat_repeat_triplet
 right optimize::build_repeated_concat
@@ -299,7 +299,7 @@ right optimize::is_unbounded_repeat
 slow optimize::merge_adjacent_backref_subroutine_runs
 right optimize::merge_adjacent_seek_repeat_runs
 slow optimize::optimize
-slow optimize::optimize_ambiguous_concat_repeats
+right optimize::optimize_ambiguous_concat_repeats
 right optimize::optimize_keepout
 right optimize::optimize_merge_adjacent_atoms
 right optimize::optimize_nested_repeats
@@ -330,7 +330,7 @@ right parse::Parser::parse_control_char
 right parse::Parser::parse_delimited_backref
 right parse::Parser::parse_delimited_subroutine_call
 right parse::Parser::parse_escape
-right parse::Parser::parse_flags
+slow parse::Parser::parse_flags
 right parse::Parser::parse_group
 right parse::Parser::parse_hex
 right parse::Parser::parse_numbered_backref
@@ -354,7 +354,7 @@ right parse::is_hex_digit
 right parse::is_id_char
 right parse::make_ast_group
 refused parse::make_group
-slow parse::make_literal
+right parse::make_literal
 right parse::make_literal_case_insensitive
 right parse::parse_id
 right parse::parse_unicode_posix_bracket

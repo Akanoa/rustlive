@@ -1,4 +1,4 @@
-# 303 right, 130 refused
+# 308 right, 125 refused
 # all at once: 96 right
 right Result::into_result#2
 right Vec::from_value#2
@@ -357,14 +357,14 @@ refused value::ser::MapKeySerializer::serialize_newtype_struct
 right value::ser::MapKeySerializer::serialize_str
 refused value::ser::MapKeySerializer::serialize_u128
 right value::ser::MapKeySerializer::serialize_u64
-refused value::ser::SerializeMap::end
+right value::ser::SerializeMap::end
 refused value::ser::SerializeMap::serialize_key
 refused value::ser::SerializeMap::serialize_value
 right value::ser::SerializeSeq::end
 right value::ser::SerializeSeq::end#2
 refused value::ser::SerializeSeq::serialize_element
 refused value::ser::SerializeSeq::serialize_element#2
-refused value::ser::SerializeStruct::end
+right value::ser::SerializeStruct::end
 refused value::ser::SerializeStruct::serialize_field
 refused value::ser::SerializeStructVariant::end
 refused value::ser::SerializeStructVariant::serialize_field
@@ -373,15 +373,15 @@ refused value::ser::SerializeTupleVariant::serialize_field
 refused value::ser::ValueBody::serialize
 right value::ser::ValueSerializer::serialize_bool
 right value::ser::ValueSerializer::serialize_i32
-refused value::ser::ValueSerializer::serialize_map
+right value::ser::ValueSerializer::serialize_map
 refused value::ser::ValueSerializer::serialize_newtype_struct
 refused value::ser::ValueSerializer::serialize_newtype_variant
 right value::ser::ValueSerializer::serialize_none
 right value::ser::ValueSerializer::serialize_seq
 refused value::ser::ValueSerializer::serialize_some
 right value::ser::ValueSerializer::serialize_str
-refused value::ser::ValueSerializer::serialize_struct
-refused value::ser::ValueSerializer::serialize_struct_variant
+right value::ser::ValueSerializer::serialize_struct
+right value::ser::ValueSerializer::serialize_struct_variant
 right value::ser::ValueSerializer::serialize_tuple
 right value::ser::ValueSerializer::serialize_tuple_variant
 right value::ser::ValueSerializer::serialize_u64

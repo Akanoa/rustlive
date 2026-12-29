@@ -1,4 +1,4 @@
-# 285 right, 83 refused, 5 slow
+# 288 right, 93 refused, 8 slow
 # all at once: 486 right
 right de::CommaSeparated::has_element
 right de::CommaSeparated::new
@@ -27,12 +27,12 @@ refused de::Deserializer::deserialize_u64
 refused de::Deserializer::deserialize_u8
 right de::Deserializer::deserialize_unit
 right de::Deserializer::deserialize_unit_struct
-right de::Deserializer::end
+slow de::Deserializer::end
 right de::Deserializer::extensions
 right de::Deserializer::from_bytes
 right de::Deserializer::from_bytes_with_options
 right de::Deserializer::from_str
-slow de::Deserializer::from_str_with_options
+right de::Deserializer::from_str_with_options
 refused de::Deserializer::handle_float_range_or_value
 refused de::Deserializer::handle_struct_after_name
 right de::Deserializer::remainder
@@ -126,10 +126,14 @@ right error::Position::from_src_end
 right error::Span::fmt@Display
 right error::SpannedError::fmt@Display
 right extensions::Extensions::from_ident
-slow options::Options::default
+right options::Options::default
 refused options::Options::from_bytes
 refused options::Options::from_reader
 refused options::Options::from_str
+refused options::Options::to_string
+refused options::Options::to_string_pretty
+refused options::Options::to_writer
+refused options::Options::to_writer_pretty
 right options::Options::with_default_extension
 right options::Options::with_default_numeric_type
 right options::Options::with_recursion_limit
@@ -153,16 +157,16 @@ right parse::Parser::byte_string
 right parse::Parser::byte_string_no_base64
 right parse::Parser::char
 right parse::Parser::check_any_number_start
-right parse::Parser::check_char
+slow parse::Parser::check_char
 right parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
 right parse::Parser::check_str
 right parse::Parser::check_string_literal_start
-slow parse::Parser::check_struct_type
-right parse::Parser::comma
+right parse::Parser::check_struct_type
+slow parse::Parser::comma
 right parse::Parser::consume_all
-right parse::Parser::consume_char
-right parse::Parser::consume_ident
+slow parse::Parser::consume_char
+slow parse::Parser::consume_ident
 right parse::Parser::consume_str
 refused parse::Parser::consume_string_continuation
 right parse::Parser::consume_struct_name
@@ -171,7 +175,7 @@ right parse::Parser::decode_ascii_escape
 right parse::Parser::decode_hex
 right parse::Parser::decode_hex_ascii
 right parse::Parser::default_float
-refused parse::Parser::escaped_byte_buf
+right parse::Parser::escaped_byte_buf
 right parse::Parser::escaped_byte_string
 right parse::Parser::escaped_string
 right parse::Parser::expect_char
@@ -182,10 +186,10 @@ right parse::Parser::is_at_start
 right parse::Parser::is_number_start
 right parse::Parser::new
 refused parse::Parser::next_bytes_is_float
-slow parse::Parser::next_char
+right parse::Parser::next_char
 refused parse::Parser::parse_escape
 right parse::Parser::peek_char
-right parse::Parser::peek_char_or_eof
+slow parse::Parser::peek_char_or_eof
 right parse::Parser::pre_ws_src
 refused parse::Parser::raw_byte_buf
 right parse::Parser::raw_byte_string
@@ -200,7 +204,7 @@ right parse::Parser::src
 right parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
-right parse::find_double_dot
+slow parse::find_double_dot
 right parse::is_ident_first_char
 right parse::is_ident_raw_char
 right ser::Compound::end
@@ -249,7 +253,7 @@ right ser::Serializer::serialize_bool
 refused ser::Serializer::serialize_bytes
 right ser::Serializer::serialize_char
 right ser::Serializer::serialize_escaped_byte_str
-refused ser::Serializer::serialize_escaped_str
+right ser::Serializer::serialize_escaped_str
 right ser::Serializer::serialize_f32
 right ser::Serializer::serialize_f64
 right ser::Serializer::serialize_i16
@@ -370,6 +374,18 @@ right value::number::NumberSerializer::serialize_i32
 refused value::number::NumberSerializer::serialize_newtype_struct
 right value::number::NumberSerializer::serialize_str
 right value::raw::Box.deserialize::BoxedVisitor::expecting
+refused value::raw::Box.deserialize::BoxedVisitor::visit_newtype_struct
+refused value::raw::Box.deserialize::BoxedVisitor::visit_str
+refused value::raw::Box.deserialize::BoxedVisitor::visit_string
+right value::raw::Box::from@value::raw::Box
 right value::raw::RawValue.deserialize::ReferenceVisitor::expecting
+refused value::raw::RawValue.deserialize::ReferenceVisitor::visit_borrowed_str
+refused value::raw::RawValue.deserialize::ReferenceVisitor::visit_newtype_struct
 right value::raw::RawValue.trim_range::trim_range_inner
+refused value::raw::RawValue::from_borrowed_str
+right value::raw::RawValue::from_boxed_ron
+right value::raw::RawValue::from_boxed_str
+refused value::raw::RawValue::from_ron
+refused value::raw::RawValue::from_rust
+right value::raw::RawValue::into_boxed_str
 right value::raw::RawValue::trim_range
