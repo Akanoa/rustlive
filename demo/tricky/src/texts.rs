@@ -55,6 +55,10 @@ pub fn uncons(s: &str) -> (&str, &str) { s.split_at(s.chars().next().map_or(0, |
 pub fn zipped(l: &[String]) -> String { let mut l: Vec<&str> = l.iter().map(|r| r.as_ref()).collect(); let (mut out, mut i) = (String::new(), 0); while l.iter().any(|r: &&str| !r.is_empty()) { let (head, rest) = uncons(l[i]); l[i] = rest; i = (i + 1) % l.len(); out.push_str(head); } out }
 pub fn locked(t: &(i32, std::sync::Mutex<String>)) -> usize { let mut g = t.1.lock().unwrap(); g.push_str("é"); g.as_str().len() + g.chars().count() }
 pub fn unlocked() -> (i64, std::sync::Mutex<String>) { let a = std::sync::Mutex::new("cc".to_string()); let r = { { let mut g = a.lock().unwrap(); *g = "bé".to_string(); } let g = a.lock().unwrap(); let x = &*g; x.len() as i64 }; (r, a) }
+/// A number is a value for the interpreter, but here somebody gets to know where it is.
+#[derive(Clone, Copy)] pub enum End { One(u8), Two }
+impl End { pub fn bytes(&self) -> &[u8] { match self { End::One(b) => std::slice::from_ref(b), End::Two => &[13, 10] } } pub fn number(&self) -> Option<&u8> { if let End::One(b) = self { Some(b) } else { None } } }
+pub fn ends(l: &[End]) -> Vec<u8> { let mut o = vec![]; for e in l { o.extend_from_slice(e.bytes()); o.extend(e.number()); } o }
 /// What it was given is in what it gives back, or in what it was called on.
 pub struct Wanted { pub l: Vec<&'static [u8]>, pub s: Vec<&'static str> }
 impl Wanted { pub fn skip(&mut self, l: &'static [u8], s: &'static str) -> Result<(), (&'static [u8], &'static str)> { self.l.push(l); self.s.push(s); if l.len() > 3 { Err((l, s)) } else { Ok(()) } } }
@@ -107,6 +111,7 @@ mod tests {
     #[test] fn t_cuts() { assert_eq!(cuts("aaa b,c\nd e, f\n"), ["Some(5) 6 Some(1) Some(1)", "Some(\"aaa b,c\") Some(\"d e, f\") 2", "5+5+3", "f|e,", "None Some(\"\") None", "a/b//c", "-a-b-c-", "a-b--c", "Some((\"a\", \"b=c\")) Some((\"a=b\", \"c\")) [\"a\", \"b=c\"]", "Some(\"x\") Some(\"z\") [\"y\"] Some(\"y\")"]); }
     #[test] fn t_shorter() { let mut p = pair('a', 'b'); assert_eq!(shorter(&mut p), (Some('.'), 290)); assert_eq!((p.a, p.b), ("a".repeat(290), "bbb!".to_string())); }
     #[test] fn t_wanted() { let mut w = Wanted { l: vec![], s: vec![] }; let e = wanted(&mut w); let _other: Vec<String> = (0..200).map(|i| format!("{i}{i}")).collect(); assert_eq!(e, Err((&b"version"[..], "version"))); assert_eq!((w.l, w.s), (vec![&b"abc"[..], &[1, 2], b"version"], vec!["abc", "12", "version"])); }
+    #[test] fn t_ends() { let (a, b) = (End::One(7), End::Two); let l = (a.bytes(), b.bytes(), a.number()); let _other: Vec<Vec<u8>> = (0..200u8).map(|i| vec![i]).collect(); assert_eq!(l, (&[7u8][..], &[13u8, 10][..], Some(&7))); assert_eq!(ends(&[a, b, a]), [7, 7, 13, 10, 7, 7]); }
     #[test] fn t_zipped() { assert_eq!(uncons("éa"), ("é", "a")); assert_eq!(zipped(&["adg".to_string(), "beh".into(), "cf".into()]), "abcdefgh"); }
     #[test] fn t_locked() { let t = (3, std::sync::Mutex::new("b".to_string())); assert_eq!(locked(&t), 5); assert_eq!(format!("{t:?}"), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); assert_eq!(format!("{:?}", unlocked()), "(3, Mutex { data: \"bé\", poisoned: false, .. })"); }
     #[test] fn t_owners() {

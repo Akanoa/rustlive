@@ -145,7 +145,7 @@ pub trait Of: Sized {
             Arg::Ptr(p, v, m) => { *m = false; Some((*p, Touch(match v { _ if mutable => Some(v.clone()), V::S(_) => Some(arr(vec![v.clone()])), _ => None }))) }
             // Nobody would see what changes in it.
             Arg::Own(..) if mutable => None,
-            Arg::Own(x, v, _) if intact(v) => { let e = Ext::own(x.take()?, Self::VT); let V::Ext(o) = &e else { return None }; let p = o.addr() as *mut Self; Some((p, Touch(Some(arr(vec![e]))))) }
+            Arg::Own(x, v, _) if intact(v) => { let e = Ext::own(x.take()?, Self::VT); let V::Ext(o) = &e else { return None }; o.made.set(true); let p = o.addr() as *mut Self; Some((p, Touch(Some(arr(vec![e]))))) }
             _ => Some((Of::left(a), Touch(None))),
         }
     }
@@ -161,7 +161,7 @@ pub trait Of: Sized {
     }
     /// And if nobody knows for how long.
     fn stay_list(a: List<Self>) -> Option<*mut [Self]> {
-        match a { List::Vec(a) => Some(unsafe { (*<Vec<Self> as Of>::stays(a)).as_mut_slice() as *mut [Self] }), a => Of::hold_list(a, false).map(|x| x.0) }
+        match a { List::Vec(a) => Some(unsafe { (*<Vec<Self> as Of>::stays(a)).as_mut_slice() as *mut [Self] }), a => { if let List::Ref(_, v) = &a { stays_there(v); } Of::hold_list(a, false).map(|x| x.0) } }
     }
     /// The same for a list.
     fn house_list(a: List<Self>) -> Option<(*mut [Self], Touch)> {

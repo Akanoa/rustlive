@@ -182,6 +182,8 @@ pub struct Ext {
     me: Weak<Ext>,
     /// Behind a `&mut` that is there: this is not a part of what we were looking into.
     far: Cell<bool>,
+    /// It was made of one of our values for a call. So nobody else has what is in there.
+    pub made: Cell<bool>,
     /// Behind a `&`: never written to.
     pub shared: bool,
     busy: Cell<bool>,
@@ -335,7 +337,8 @@ pub fn leave(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home)
 /// It is in memory that somebody else will free, and not before they are done with whatever we give them.
 pub fn lent(v: &V) -> bool { match v { V::Ext(x) => x.mem.as_ref().map_or(true, |m| m.kept.get()) && x.owner.iter().flat_map(|o| o.iter()).all(lent), V::Str(s) => s.is_lent(), V::S(s) => s.is_lent(), _ => true } }
 /// It is no part of a text of ours, which goes when we are done with it.
-pub fn stays_there(v: &V) -> bool { match v { V::Ext(x) => x.owner.iter().flat_map(|o| o.iter()).all(|o| match o { V::Str(s) => s.is_lent(), V::S(s) => s.is_lent(), o => stays_there(o) }), _ => true } }
+/// From here on, nothing that was made for a call goes either.
+pub fn stays_there(v: &V) -> bool { match v { V::Ext(x) => x.owner.iter().flat_map(|o| o.iter()).all(|o| match o { V::Str(s) => s.is_lent(), V::S(s) => s.is_lent(), V::Ext(e) => { if e.made.get() { e.keep(); } stays_there(o) } _ => true }), _ => true } }
 /// Those are not only texts, in which nothing changes.
 fn lent_by(o: &[V]) -> bool { o.iter().any(|v| matches!(v, V::Ext(_))) }
 /// A `&mut` that compiled code gave, into something that we have as well. What changes in there is seen at once.
@@ -370,7 +373,7 @@ impl Drop for Stored { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
 impl Ext {
     /// It is a part of something that is still there, maybe for the last time.
     fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
-    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), shared, busy: Cell::new(false), owner })) }
+    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), made: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
     #[inline(always)]
     pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
