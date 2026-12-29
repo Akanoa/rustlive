@@ -517,35 +517,10 @@ fn see(t: &Type, e: &str, sh: &str) -> String {
     if matches!((ty_name(t).as_str(), args(t).as_slice()), ("Range" | "RangeInclusive", [x]) if prim(x)) { return ref_v(t, e); }
     format!("::rustlive::lend!({e}, {sh})")
 }
-fn from_or_none(t: &Type) -> String { from_v(t, "v").map_or("|v| { let _ = v; None }".into(), |f| format!("|v| {f}")) }
 /// Expression of type `Option<bool>` that makes `p: &mut t` agree with `v: &V`.
-fn put_v(t: &Type, p: &str, v: &str) -> String { format!("rt::Of::put({p}, {v}, |x| {}, {})?", see(t, "x", "false"), from_or_none(t)) }
+fn put_v(t: &Type, p: &str, v: &str) -> String { let from = from_v(t, "v").map_or("|v| { let _ = v; None }".into(), |f| format!("|v| {f}")); format!("rt::Of::put({p}, {v}, |x| {}, {from})?", see(t, "x", "false")) }
 /// How to look into one of the types above.
-fn shape_vt(t: &Type) -> String {
-    let a = args(t);
-    // Of a list or a map, each element is looked at by itself.
-    let of = |x: &Type, sh: &str| format!("|x| {}, |x, v| rt::Of::put(x, v, |x| {}, {}), {}", see(x, "x", sh), see(x, "x", "false"), from_or_none(x), from_or_none(x));
-    let row = |x: &Type, sh: &str| format!("::rustlive::shape!({}; row ::rustlive::row!({}; {}))", fixed(t), forever(t), of(x, sh));
-    let book = |k: &Type, x: &str| format!("::rustlive::shape!({}; book ::rustlive::book!({}; |k| {}, {}; {x}))", fixed(t), forever(t), ref_v(k, "k"), from_or_none(k));
-    let (open, store) = match t {
-        Type::Tuple(p) => {
-            let n = p.elems.len();
-            let l = |f: &dyn Fn(usize, &Type) -> String| p.elems.iter().enumerate().map(|(i, t)| f(i, t)).collect::<String>();
-            (format!("|x| tuple(vec![{}])", l(&|i, t| see(t, &format!("(&x.{i})"), "false") + ", ")), format!("|x, v| {{ let f = rt::tup_from::<{n}>(v.clone())?; let mut c = false; {} Some(c) }}", l(&|i, t| format!("c |= {}; ", put_v(t, &format!("&mut x.{i}"), &format!("&f[{i}]"))))))
-        }
-        Type::Array(s) => return row(&s.elem, "false"),
-        Type::Reference(r) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return row(&s.elem, "true") }
-        _ => match (ty_name(t).as_str(), a.as_slice()) {
-            ("Option", [x]) => { let (sx, fx) = (see(x, "x", "false"), from_or_none(x)); (format!("|x| match x {{ Some(x) => some({sx}), None => none() }}"), format!("|x, v| rt::Of::put_opt(x, v, |x| {sx}, {fx})")) }
-            ("Result", [x, y]) => { let (sx, fx, sy) = (see(x, "x", "false"), from_or_none(x), see(y, "x", "false")); (format!("|x| match x {{ Ok(x) => ok({sx}), Err(x) => err({sy}) }}"), format!("|x, v| rt::Of::put_res(x, v, |x| {sx}, {fx}, |x| {sy}, {})", from_or_none(y))) }
-            ("Vec" | "VecDeque", [x]) => return row(x, "false"),
-            ("HashMap" | "BTreeMap", [k, x]) => return book(k, &of(x, "false")),
-            (_, [k]) => return book(k, "|_| V::Unit, |_, _| Some(false), |_| Some(())"),
-            _ => unreachable!(),
-        }
-    };
-    format!("::rustlive::shape!({}; {open}, {store})", fixed(t))
-}
+fn shape_vt(t: &Type) -> String { format!("::rustlive::shape!({}; )", fixed(t)) }
 /// Expression of type `Option<t>` from `v: V`.
 fn from_v(t: &Type, v: &str) -> Option<String> {
     if hashed(t) && !open(t) { return Some(format!("<{} as ::rustlive::any::Shape>::from_v({v})", fixed(t))); }
@@ -556,7 +531,7 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         Type::Paren(p) => return from_v(&p.elem, v), Type::Group(p) => return from_v(&p.elem, v),
         Type::Reference(r) if r.mutability.is_none() && txt(&r.elem) == "str" => return Some(format!("rt::leak(&{v})")),
         // A struct with a borrowed field: whatever it points to is kept for good.
-        Type::Reference(r) if r.mutability.is_none() && matches!(ty_name(&r.elem).as_str(), "Path" | "OsStr") => return Some(format!("<{} as rt::Of>::path_arg({v}).map(|a| &***Box::leak(Box::new(a)))", if ty_name(&r.elem) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" })),
+        Type::Reference(r) if r.mutability.is_none() && matches!(ty_name(&r.elem).as_str(), "Path" | "OsStr") => return Some(format!("<{} as rt::Paths>::path_arg({v}).map(|a| &***Box::leak(Box::new(a)))", if ty_name(&r.elem) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" })),
         Type::Reference(r) if r.mutability.is_none() && matches!(&*r.elem, Type::Slice(_)) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return Some(format!("rt::Of::slice_from({v}, |v| {})", from_v(&s.elem, "v")?)); }
         Type::Reference(r) if matches!(&*r.elem, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(&r.elem) => {
             let m = r.mutability.is_some();
@@ -577,13 +552,13 @@ fn from_v(t: &Type, v: &str) -> Option<String> {
         ("Option", [x]) => format!("rt::Of::opt_from({v}, |v| {})", from_v(x, "v")?),
         ("Result", [x, y]) => format!("rt::Of::res_from({v}, |v| {}, |v| {})", from_v(x, "v")?, from_v(y, "v")?),
         ("Vec", [x]) => format!("rt::Of::vec_from({v}, |v| {})", from_v(x, "v")?),
-        ("PathBuf" | "OsString", []) => format!("<{} as rt::Of>::path_from({v})", fixed(t)),
+        ("PathBuf" | "OsString", []) => format!("<{} as rt::Paths>::path_from({v})", fixed(t)),
         ("IntoIter" | "Iter", [_]) | ("Chars" | "CharIndices", []) | ("Peekable" | "Rev" | "Enumerate" | "Skip" | "Take" | "Cloned" | "Copied", [_]) | ("Zip" | "Chain", [_, _]) => format!("<{} as ::rustlive::any::Shape>::from_v({v})", fixed(t)),
         ("Box", [Type::TraitObject(o)]) if iter_item(&o.bounds).is_some() => { let x = iter_item(&o.bounds)?; if matches!(&x, Type::Reference(r) if r.mutability.is_some()) { return None; }
             format!("rt::Of::or_whole({v}, |v| rt::Lazy::new(\"an iterator\", v, |v| {}).map(|i| ::std::boxed::Box::new(i) as {}))", from_v(&x, "v")?, elided(&shadow_item(t))) }
         ("Box", [o]) if dyn_name(o) == "Error" => format!("{{ let v = {v}; match rt::str_arg(&v) {{ Some(s) if !matches!(&v, V::Ext(_)) => Some(<{} as ::std::convert::From<::std::string::String>>::from(s.to_string())), _ => rt::Of::box_from({:?}, v) }} }}", fixed(t), box_key(t)),
         ("Box" | "Rc" | "Arc", [o]) if dynamic(o) => format!("<{} as rt::Of>::box_from({:?}, {v})", fixed(t), box_key(t)),
-        ("Cow", [x]) if matches!(ty_name(x).as_str(), "Path" | "OsStr") => format!("rt::Of::or_whole({v}, |v| <{} as rt::Of>::path_from(v).map(::std::borrow::Cow::Owned))", if ty_name(x) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" }),
+        ("Cow", [x]) if matches!(ty_name(x).as_str(), "Path" | "OsStr") => format!("rt::Of::or_whole({v}, |v| <{} as rt::Paths>::path_from(v).map(::std::borrow::Cow::Owned))", if ty_name(x) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" }),
         ("Cow", [Type::Slice(s)]) => format!("rt::Of::or_whole({v}, |v| rt::Of::vec_from(v, |v| {}).map(::std::borrow::Cow::Owned))", from_v(&s.elem, "v")?),
         ("Cow", [x]) if !matches!(x, Type::Slice(_) | Type::TraitObject(_)) && !matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr" | "CStr") => format!("rt::Of::cow_from({v}, |v| {})", from_v(x, "v")?),
         ("Cow", [x]) if txt(x) == "str" => format!("rt::Of::or_whole({v}, |v| rt::cow(v))"),
@@ -678,7 +653,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     if formatter(t) { return Some((format!("let a{i} = {v};"), "f".into())); }
     if dynamic(e) && !mu { return Some((format!("let a{i} = {}?;", from_v(t, v)?), format!("a{i}"))); }
     let path = match ty_name(e).as_str() { "Path" => Some("::std::path::PathBuf"), "OsStr" => Some("::std::ffi::OsString"), _ => None }.filter(|_| !mu);
-    let get = if let Some(own) = path { format!("<{own} as rt::Of>::path_arg({v})?") } else if let Type::BareFn(_) = e { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, |_| V::Unit)?", fixed(e), from_v(e, "v")?) } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") || ty_name(e) == "Cow" && args(e).first().map_or(false, |x| matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr")) { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
+    let get = if let Some(own) = path { format!("<{own} as rt::Paths>::path_arg({v})?") } else if let Type::BareFn(_) = e { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, |_| V::Unit)?", fixed(e), from_v(e, "v")?) } else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") || ty_name(e) == "Cow" && args(e).first().map_or(false, |x| matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr")) { format!("<{} as rt::Of>::arg_as({v}, {mu}, |v| {}, {})?", fixed(e), look(e, by_ref(from_v(e, "v")?)), back(e)) } else if let Type::Reference(_) = e { format!("::rustlive::any::arg::<{}>({v}, {mu})?", fixed(e)) } else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None } else { format!("::rustlive::arg!({}; {v}, {mu})?", fixed(e)) };
     let get = format!("let mut a{i} = {get};");
     let deref = if path.is_some() { "**" } else { "*" };
     Some(match long {
@@ -1094,7 +1069,7 @@ impl Gen {
             let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
             let Some(ty) = clean(&t.replace(" :: ", "::"), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { continue };
             let id = crate::sure::field_name(&t, &name); let x = fixed(&ty);
-            let l = Line { id: id.clone(), code: format!("r.field({id:?}, {name:?}, ::rustlive::value::id_of::<{x}>(), {{ fn f__(p: *mut (), sh: bool) -> V {{ ::rustlive::any::Shape::see(unsafe {{ &(*(p as *const {x})).{name} }}, sh) }} f__ }}, {{ fn f__(p: *mut (), v: V) -> bool {{ let Some(x) = ::rustlive::any::Shape::from_v(v) else {{ return false }}; let q = unsafe {{ &mut (*(p as *mut {x})).{name} }}; let gone = ::rustlive::value::vacant(q); rt::Of::set(q, x, gone, false); true }} f__ }}, ::rustlive::any::plain(|x: &{x}| &x.{name}));"), alt: None };
+            let l = Line { id: id.clone(), code: format!("r.field({id:?}, {name:?}, ::rustlive::value::id_of::<{x}>(), ::core::mem::offset_of!({x}, {name}), ::rustlive::any::of_field(|x: &{x}| &x.{name}));"), alt: None };
             if seen.insert(l.id.clone()) { nc += 1; out.push(l); }
         }
         // What it logs. A target that is only known now is nothing for `tracing`.

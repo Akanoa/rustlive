@@ -81,18 +81,26 @@ pub enum V {
 pub type Open = unsafe fn(*const ()) -> V;
 /// Writes an opened value back. `None`: cannot. `Some(true)`: something changed.
 pub type Store = unsafe fn(*mut (), &V) -> Option<bool>;
-/// How to make a `T` from a value: with this `fn(V) -> Option<T>`, if there is one.
+/// What it is while it stays where it is. `true`: it is behind a `&`, so nobody writes there.
+pub type See = unsafe fn(*const (), bool, &'static Vt) -> V;
+/// Takes it out of there.
+pub type Give = unsafe fn(*mut (), &'static Vt) -> V;
+/// A new one there, where there is none.
+pub type Make = unsafe fn(*mut (), V, &'static Vt) -> bool;
+/// Could this become one? `true`: something that points to one is enough.
+pub type Fits = fn(&V, bool, &'static Vt) -> bool;
+/// How to make one of a plain value, or one of the app's own types. `copy` leaves the value as it is.
 #[derive(Clone, Copy)]
-pub struct How { pub plain: bool, pub from: Option<*const ()> }
-unsafe impl Send for How {}
-unsafe impl Sync for How {}
+pub struct How { pub plain: bool, pub from: Option<Make>, pub copy: Option<Make>, pub ok: Option<fn(&V) -> bool> }
+impl How { pub const NONE: How = How { plain: false, from: None, copy: None, ok: None }; }
 /// What `take` and the like found for a `T`: nothing, a box that is ours now, or a place
 /// to read it from, which nobody else will.
 pub enum Got { No, Boxed(*mut ()), Read(*const ()) }
 impl Got {
-    #[inline(always)]
-    pub unsafe fn get<X>(self) -> Option<X> { match self { Got::No => None, Got::Boxed(p) => Some(*Box::from_raw(p as *mut X)), Got::Read(p) => Some(std::ptr::read(p as *const X)) } }
+    /// Moves it there.
+    pub unsafe fn into(self, to: *mut (), vt: &Vt) -> bool { match self { Got::No => false, Got::Boxed(p) => { copy(p, to, vt.size); vt.free(p); true } Got::Read(p) => { copy(p, to, vt.size); true } } }
 }
+pub(crate) unsafe fn copy(from: *const (), to: *mut (), n: usize) { std::ptr::copy(from as *const u8, to as *mut u8, n) }
 /// Tells types apart. Unlike `TypeId::of` it takes any type: how long its references live is
 /// not a part of the answer, and where that matters, generated code is made to say so.
 #[cfg(feature = "live")]
@@ -116,46 +124,74 @@ pub struct Vt {
     pub key: &'static str,
     /// And the crate that calls it so.
     pub me: Option<fn() -> &'static crate::rt::Me>,
-    pub drop: unsafe fn(*mut ()),
-    /// Dropping one does something.
-    pub drops: bool,
-    pub clone: Option<unsafe fn(*const ()) -> *mut ()>,
+    /// Right there, if that does something.
+    pub drop: Option<unsafe fn(*mut ())>,
+    /// Another one, to there. With `copy`, that is only what is in memory.
+    pub clone: Option<unsafe fn(*const (), *mut ())>,
     pub display: Option<Show>,
     pub debug: Option<Show>,
     pub eq: Option<unsafe fn(*const (), *const ()) -> bool>,
     pub cmp: Option<unsafe fn(*const (), *const ()) -> Ordering>,
     pub part: Option<unsafe fn(*const (), *const ()) -> Option<Ordering>>,
-    /// A number, `bool` or `char`: read it.
-    pub prim: Option<Open>,
+    /// A number, `bool` or `char`.
+    pub prim: bool,
     /// Look inside: fields as they are in memory, not copies.
     pub open: Option<Open>,
     /// It is a list.
     pub row: Option<crate::list::Row>,
     /// It is a map or a set.
     pub book: Option<crate::list::Book>,
+    /// It is an `Option` or a `Result`, or a tuple.
+    pub sum: Option<crate::of::Sum>,
+    pub tup: Option<&'static [(usize, &'static Vt)]>,
     pub store: Option<Store>,
-    /// A new one, from a value of ours, where there is none.
-    pub make: Option<unsafe fn(*mut (), V) -> bool>,
-    pub assign: Option<(unsafe fn(*mut (), V, How) -> bool, How)>,
+    /// How to convert it, if that is not simply to say where it is: see `of.rs`.
+    pub see: Option<See>,
+    pub to: Option<Give>,
+    pub make: Option<Make>,
+    pub fits: Option<Fits>,
+    pub arg: Option<fn(V, bool, &'static Vt) -> Option<crate::of::Raw>>,
+    pub how: How,
+    /// This table says nothing of its parts, but that one does.
+    pub by: Option<fn() -> &'static Vt>,
+    /// It can be replaced: by what can become one, or only by another one.
+    pub assign: Assign,
     /// For errors: what caused it.
     pub source: Option<unsafe fn(*const ()) -> V>,
     /// `T: Deref`, with what it points to.
     pub deref: Option<(unsafe fn(*const ()) -> *const (), fn() -> &'static Vt)>,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Assign { No, Whole, Any }
 impl Vt {
     /// What rustc calls it.
     pub fn rust(&self) -> &'static str { (self.ty)() }
+    /// Dropping one does something.
+    #[inline]
+    pub fn drops(&self) -> bool { self.drop.is_some() }
+    /// We know its parts, and it is not one of the app's own types.
+    pub fn shaped(&self) -> bool { self.open.is_some() && self.key.is_empty() && !self.how.plain }
+    pub fn clones(&self) -> bool { self.copy || self.clone.is_some() }
+    /// `clone`, into a box.
+    unsafe fn cloned(&self, p: *const ()) -> *mut () { let q = self.room(); match self.clone { Some(f) if !self.copy => f(p, q), _ => copy(p, q, self.size) } q }
+    fn layout(&self) -> std::alloc::Layout { unsafe { std::alloc::Layout::from_size_align_unchecked(self.size, self.align) } }
+    /// A place for one, as a `Box` has it.
+    pub fn room(&self) -> *mut () { if self.size == 0 { return self.align as *mut (); } let p = unsafe { std::alloc::alloc(self.layout()) }; if p.is_null() { std::alloc::handle_alloc_error(self.layout()) } p as *mut () }
+    /// Without what was in there.
+    pub unsafe fn free(&self, p: *mut ()) { if self.size > 0 { std::alloc::dealloc(p as *mut u8, self.layout()) } }
+    /// Like a `Box` that goes.
+    pub unsafe fn end(&self, p: *mut ()) { struct Free<'a>(&'a Vt, *mut ()); impl Drop for Free<'_> { fn drop(&mut self) { unsafe { self.0.free(self.1) } } } let _f = Free(self, p); if let Some(d) = self.drop { d(p) } }
     /// There is a way to write what the interpreter has of it.
-    fn stores(&self) -> bool { self.store.is_some() || self.row.is_some() || self.book.is_some() }
-    unsafe fn store_in(&self, p: *mut (), v: &V) -> Option<bool> { match (&self.row, &self.book, &self.store) { (Some(r), ..) => r.store(p, v), (_, Some(b), _) => b.store(p, v), (.., Some(s)) => s(p, v), _ => None } }
+    fn stores(&self) -> bool { self.store.is_some() || self.row.is_some() || self.book.is_some() || self.sum.is_some() || self.tup.is_some() }
+    unsafe fn store_in(&'static self, p: *mut (), v: &V) -> Option<bool> { if let Some(s) = self.store { return s(p, v); } if let Some(r) = &self.row { return r.store(p, v); } if let Some(b) = &self.book { return b.store(p, v); } if let Some(s) = &self.sum { return s.store(p, v, self); } crate::of::tup_store(p, v, self.tup?) }
     /// What the program at hand calls it.
     pub fn name(&self) -> &'static str { match self.me { Some(m) => m().name(self.key), None => self.key } }
     /// A crate may get values of types it cannot know: not its own, not of a crate it uses.
     fn known(&self) -> bool { self.me.map_or(true, |m| m().tid(self.key) != u32::MAX) }
 }
 /// Memory that belongs to us, freed when nothing points into it any more.
-struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** It is ours, but never freed: somebody may still have a reference into it. */ kept: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, born: u64, drop: unsafe fn(*mut ()) }
-impl Drop for Mem { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { (self.drop)(self.ptr.get()) } } } }
+struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** It is ours, but never freed: somebody may still have a reference into it. */ kept: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, born: u64, vt: &'static Vt }
+impl Drop for Mem { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { self.vt.end(self.ptr.get()) } } } }
 /// A value in compiled code's memory. Reading a field gives another of these that
 /// points at the field, so nothing is copied and nothing needs to be cloneable.
 /// Numbers, text and the shape of `Vec`s and enums are cached in `seen`, and
@@ -324,14 +360,14 @@ pub(crate) fn stays(v: &V, had: usize) {
     }
 }
 /// It was taken out of where it was: it gets a place of its own.
-pub fn out(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home) { if let V::Ext(x) = &v { if x.vt.drops { if let Some(n) = x.ended() { return n; } } } } v }
+pub fn out(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home) { if let V::Ext(x) = &v { if x.vt.drops() { if let Some(n) = x.ended() { return n; } } } } v }
 /// The same for a key of a set. While it is in there, nobody can change it.
 pub fn out_key(v: V, home: Option<Home>) -> V {
     let v = match (&v, home) { (V::Ext(x), Some(h)) if x.shared && !x.whole() && h.contains(&x.root.as_ptr()) && !x.ptr.get().is_null() => Ext::make(x.vt, x.ptr.get(), x.mem.clone(), x.root.clone(), false, x.owner.clone()), _ => v };
     out(v, home)
 }
 /// Something else takes its place, or nothing: it is dropped now, unless somebody has a part of it.
-pub fn over(v: V, home: Option<Home>) { stays(&v, 1); if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
+pub fn over(v: V, home: Option<Home>) { stays(&v, 1); if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops() { drop(x.ended()); } } } }
 /// The same as `out`, for a place that is filled again at once.
 pub fn leave(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home) { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } } v }
 /// It is in memory that somebody else will free, and not before they are done with whatever we give them.
@@ -360,7 +396,7 @@ impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone
         drop((self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take()));
     }
     // A `Splice` changes the list that it borrows when it goes.
-    if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops && !self.shared && borrows(self.vt), std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { let _ = self.owners_first(); m.own.set(false); unsafe { (m.drop)(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
+    if let (Some(l), Some(m), true, false) = (&self.owner, &self.mem, self.vt.drops() && !self.shared && borrows(self.vt), std::thread::panicking()) { if m.own.get() && Rc::strong_count(m) == 1 && !m.ptr.get().is_null() { let _ = self.owners_first(); m.own.set(false); unsafe { m.vt.end(m.ptr.get()) }; for o in l.iter() { if let V::Ext(o) = o { o.touched(); } } } } } }
 thread_local!(/** The one that is being dropped, and writes back what changed in it for the last time. */ static ENDING: Cell<*const Ext> = const { Cell::new(std::ptr::null()) });
 struct Ending(*const Ext);
 thread_local!(/** What is dropped now was replaced by what is in memory, and has nothing to write there. */ static OLD: Cell<bool> = const { Cell::new(false) });
@@ -374,9 +410,11 @@ impl Ext {
     /// It is a part of something that is still there, maybe for the last time.
     fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
     fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), made: Cell::new(false), shared, busy: Cell::new(false), owner })) }
-    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), drop: vt.drop })), Weak::new(), false, owner) }
-    #[inline(always)]
-    pub fn own<X>(x: X, vt: &'static Vt) -> V { Self::owned(Box::into_raw(Box::new(x)) as *mut (), vt) }
+    fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), vt })), Weak::new(), false, owner) }
+    pub fn own<X>(x: X, vt: &'static Vt) -> V { let x = std::mem::ManuallyDrop::new(x); unsafe { Self::moved(&x as *const _ as *const (), vt) } }
+    /// What is there is ours from now on, at another place.
+    #[inline(never)]
+    pub unsafe fn moved(p: *const (), vt: &'static Vt) -> V { let q = vt.room(); copy(p, q, vt.size); Self::owned(q, vt) }
     pub fn owned(p: *mut (), vt: &'static Vt) -> V { Self::boxed(vt, p, CTX.with(|c| c.borrow().as_ref().and_then(|c| c.owner.clone()))) }
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
@@ -430,10 +468,10 @@ impl Ext {
     }
     /// What `f` makes of it, or of what it derefs to, which has to be of this type.
     /// The same one each time, so that everybody sees what changed in it.
-    pub fn part(&self, id: TypeId, f: fn(*mut (), bool) -> V) -> Option<V> {
-        if let Some(n) = self.now() { return n.part(id, f); }
+    pub fn part(&self, id: TypeId, at: usize, vt: &'static Vt) -> Option<V> {
+        if let Some(n) = self.now() { return n.part(id, at, vt); }
         let p = self.find_as(id)?;
-        let v = self.within(|| f(p, self.shared));
+        let v = self.within(|| unsafe { crate::of::see_at((p as *const u8).add(at) as *const (), self.shared, vt) });
         let V::Ext(x) = &v else { return Some(v) };
         let mut l = self.parts.borrow_mut();
         if let Some(o) = l.iter().find(|o| o.ptr.get() == x.ptr.get() && o.vt.id == x.vt.id) { return Some(V::Ext(o.clone())); }
@@ -451,16 +489,16 @@ impl Ext {
     pub fn keep(&self) { if let Some(m) = &self.mem { if m.own.replace(false) { m.kept.set(true); } } self.keep_owners(); }
     fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if !s.is_lent() { std::mem::forget(s.clone()) }, V::S(s) => if !s.is_lent() { std::mem::forget(s.clone()) }, _ => {} } } }
     /// By value: moves it if all of it is ours or it cannot be cloned.
-    #[inline(always)]
-    pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
     /// Another one like it.
     pub fn clone_as(&self, id: TypeId) -> Got {
         if let Some(n) = self.now() { return n.clone_as(id); }
-        let (true, Some(c)) = (self.is_a(id), self.vt.clone) else { return Got::No };
+        if !self.is_a(id) || !self.vt.clones() { return Got::No; }
         self.sync();
         if borrows(self.vt) { self.keep_owners(); }
-        Got::Boxed(unsafe { c(self.ptr.get()) })
+        Got::Boxed(unsafe { self.vt.cloned(self.ptr.get()) })
     }
+    /// By value: moves it if all of it is ours or it cannot be cloned.
+    pub fn take<X>(&self) -> Option<X> { crate::made!(|p| self.take_as(id_of::<X>()).into(p, <X as crate::rt::Known>::VT)) }
     pub fn take_as(&self, id: TypeId) -> Got {
         if let Some(n) = self.now() { return n.take_as(id); }
         if !self.is_a(id) { return Got::No; }
@@ -470,8 +508,8 @@ impl Ext {
         let p = self.ptr.get();
         // All of it is ours, and Rust would move it: a copy would leave one too many behind.
         // Nothing happens when one of these goes, so what is in it can stay as well. Its `clone` may be the one that we run.
-        if self.vt.copy || !self.vt.drops { return Got::Read(p); }
-        if let (Some(c), true) = (self.vt.clone, !self.whole()) { return Got::Boxed(unsafe { c(p) }); }
+        if self.vt.copy || !self.vt.drops() { return Got::Read(p); }
+        if self.vt.clones() && !self.whole() { return Got::Boxed(unsafe { self.vt.cloned(p) }); }
         if self.shared { return Got::No; }
         self.leave(); self.ptr.set(std::ptr::null_mut()); self.taken.set(FLUSH.with(|f| f.get().0));
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
@@ -493,7 +531,7 @@ impl Ext {
         self.flush()?; self.texts();
         if let Some(m) = &self.mem { m.left.set(true); }
         let p = self.ptr.get();
-        let q = if self.vt.size == 0 { std::ptr::NonNull::<u64>::dangling().as_ptr() as *mut () } else { unsafe { let l = std::alloc::Layout::from_size_align_unchecked(self.vt.size, self.vt.align); let q = std::alloc::alloc(l) as *mut (); std::ptr::copy_nonoverlapping(p as *const u8, q as *mut u8, self.vt.size); q } };
+        let q = self.vt.room(); unsafe { copy(p, q, self.vt.size) };
         MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size));
         Some(Self::boxed(self.vt, q, self.owner.clone()))
     }
@@ -514,8 +552,6 @@ impl Ext {
         Some(p as *mut ())
     }
     /// `*name` where a `Token` is needed and `Name` derefs to one. Only copies come out of a `Deref`.
-    #[inline(always)]
-    pub fn copy_out<X>(&self) -> Option<X> { unsafe { self.copy_as(id_of::<X>()).get() } }
     pub fn copy_as(&self, id: TypeId) -> Got {
         if let Some(n) = self.now() { return n.copy_as(id); }
         if self.ptr.get().is_null() { return Got::No; }
@@ -543,7 +579,7 @@ impl Ext {
         // If it is about to go, there is no place any more.
         if let Some(b) = &vt.book { let m = match self.me.upgrade() { Some(me) => Pairs::of(me), None => Pairs::new(self.within(|| unsafe { b.map(p) })) }; return V::M(Rc::new(MapV { m, set: b.set })); }
         if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: false, part: r.part })); }
-        self.within(|| unsafe { vt.open.unwrap()(p) })
+        self.within(|| unsafe { if let Some(s) = &vt.sum { s.open(p) } else if let Some(t) = vt.tup { crate::of::tup_open(p, t) } else { vt.open.unwrap()(p) } })
     }
     /// It is a list, and what is in memory is all there is to know.
     #[inline]
@@ -568,7 +604,7 @@ impl Ext {
         let (f, next) = self.vt.deref.as_ref()?;
         Some(self.within(|| Self::lend(unsafe { f(p) }, next(), false)))
     }
-    pub fn prim(&self) -> Option<V> { let f = self.vt.prim?; let p = self.addr(); if p.is_null() { None } else { Some(unsafe { f(p) }) } }
+    pub fn prim(&self) -> Option<V> { if !self.vt.prim { return None; } let p = self.addr(); if p.is_null() { None } else { Some(unsafe { crate::of::see_at(p, false, self.vt) }) } }
     /// What was there is gone, and nothing took its place yet.
     pub fn hole(&self) -> bool { emptied(self.ptr.get() as usize, self.vt.size) }
     /// `*self = v`
@@ -578,13 +614,13 @@ impl Ext {
         if self.outside() { crate::again::did(); }
         if !vacant_at(self.ptr.get() as usize, self.vt.size) { self.sync(); }
         self.texts(); let p = self.ptr.get();
-        let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign.is_some();
+        let whole = matches!(&v, V::Ext(x) if x.vt.id == self.vt.id) && self.vt.assign != Assign::No;
         // There is nothing left in there that its parts could be compared with.
-        if let (false, true, Some(make)) = (whole, emptied(p as usize, self.vt.size), self.vt.make) { let ok = self.within(|| unsafe { make(p, v) }); if ok { vacant_in(p as usize, self.vt.size); } self.refresh(); if ok { self.owners_after(); } return ok; }
-        let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.lone_in() { self.move_out().into_iter().collect() } else { vec![] };
+        if let (false, true, Some(make)) = (whole, emptied(p as usize, self.vt.size), if self.vt.assign == Assign::No { None } else { Some(crate::of::make_at) }) { let ok = self.within(|| unsafe { make(p, v, self.vt) }); if ok { vacant_in(p as usize, self.vt.size); } self.refresh(); if ok { self.owners_after(); } return ok; }
+        let old = if !whole { self.shed() } else if self.vt.drops() && !vacant_at(p as usize, self.vt.size) && self.lone_in() { self.move_out().into_iter().collect() } else { vec![] };
         // It points into those: `*pos.x() += 1`. They are written first, and read again after that.
         if self.owner.is_some() && self.owners_first().is_none() { std::mem::forget(old); return false; }
-        let ok = if !whole && self.vt.stores() { self.within(|| unsafe { self.vt.store_in(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
+        let ok = if !whole && self.vt.stores() { self.within(|| unsafe { self.vt.store_in(p, &v) }).is_some() } else { unsafe { crate::of::assign_at(p, v, self.vt) } };
         self.refresh();
         if ok { self.owners_after(); drop(old); } else { std::mem::forget(old); }
         ok
@@ -605,10 +641,10 @@ impl Ext {
     pub fn home(&self) -> Home { [self.me.as_ptr(), self.root.as_ptr()] }
     /// What is in a value that is about to be overwritten, as far as nobody else has it.
     fn shed(&self) -> Vec<V> {
-        if !self.vt.drops || !self.opens() || self.busy.get() || vacant_at(self.ptr.get() as usize, self.vt.size) { return vec![]; }
+        if !self.vt.drops() || !self.opens() || self.busy.get() || vacant_at(self.ptr.get() as usize, self.vt.size) { return vec![]; }
         let Some(o) = self.open() else { return vec![] };
         let (home, mut l) = (Some(self.home()), vec![]);
-        let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(x) = v { if x.vt.drops { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } } };
+        let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(x) = v { if x.vt.drops() { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } } };
         match &o { V::D(d) => d.f.borrow_mut().iter_mut().for_each(one), V::A(a) => if let Some(V::Ext(_)) = a.v.first() { a.v.borrow_mut().iter_mut().for_each(one) }, V::M(m) => if m.m.borrow().values().any(|v| matches!(v, V::Ext(_))) { m.m.borrow_mut().values_mut().for_each(one) }, _ => {} }
         l.into_iter().filter_map(|x| x.ended()).collect()
     }
@@ -671,7 +707,7 @@ impl Ext {
         let mut l = vec![];
         let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(_) = v { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } };
         if let V::D(d) = &o { d.f.borrow_mut().iter_mut().for_each(one) }
-        for x in l { if !x.vt.drops { continue; } if vacant_at(x.ptr.get() as usize, x.vt.size) { x.rest(home); } else { drop(x.ended()); } }
+        for x in l { if !x.vt.drops() { continue; } if vacant_at(x.ptr.get() as usize, x.vt.size) { x.rest(home); } else { drop(x.ended()); } }
     }
     /// The value, out of its place for good.
     fn ended(&self) -> Option<V> { self.flush()?; if self.ptr.get().is_null() || vacant_at(self.ptr.get() as usize, self.vt.size) { return None; } self.move_out() }
@@ -759,10 +795,10 @@ impl Ext {
     pub fn dup(&self) -> Option<V> {
         if let Some(n) = self.now() { return n.dup(); }
         if self.ptr.get().is_null() { return None; }
-        let c = self.vt.clone?;
+        if !self.vt.clones() { return None; }
         self.sync();
         // A copy of an `Arc` that was behind a lock does not need the lock any more.
-        Some(Self::boxed(self.vt, unsafe { c(self.ptr.get()) }, if borrows(self.vt) { self.owner.clone() } else { None }))
+        Some(Self::boxed(self.vt, unsafe { self.vt.cloned(self.ptr.get()) }, if borrows(self.vt) { self.owner.clone() } else { None }))
     }
     pub fn show(&self, debug: bool, out: &mut String) -> bool { self.shown(debug).map(|s| { let _ = std::fmt::Write::write_fmt(out, format_args!("{s}")); }).is_some() }
     pub fn shown(&self, debug: bool) -> Option<Shown> {
@@ -932,7 +968,7 @@ fn graft_in(old: &V, new: V) {
 }
 thread_local!(static LOST: Cell<bool> = const { Cell::new(false) });
 /// Where a plain value is, and not the value.
-pub fn placed(v: &V) -> bool { matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(v, V::Ext(x) if x.vt.prim.is_some() && !x.shared) }
+pub fn placed(v: &V) -> bool { matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(v, V::Ext(x) if x.vt.prim && !x.shared) }
 /// Did compiled code change something that could not be handed back?
 pub fn lost() -> bool {
     let at = GIVEN.with(|g| g.get());
@@ -1016,7 +1052,7 @@ thread_local! {
 pub fn lends(v: &V) -> bool {
     fn deep(v: &V, n: u32) -> bool {
         match v {
-            V::Ext(x) => x.whole() && x.vt.size > 0 && x.vt.prim.is_none() && !["alloc::", "std::path::", "std::ffi::", "std::collections::"].iter().any(|s| x.vt.rust().starts_with(s)),
+            V::Ext(x) => x.whole() && x.vt.size > 0 && !x.vt.prim && !["alloc::", "std::path::", "std::ffi::", "std::collections::"].iter().any(|s| x.vt.rust().starts_with(s)),
             V::D(d) if n > 0 => d.f.borrow().iter().any(|v| deep(v, n - 1)), V::A(a) if n > 0 && !a.v.is_view() => a.v.borrow().iter().take(4).any(|v| deep(v, n - 1)), _ => false,
         }
     }
@@ -1174,7 +1210,7 @@ pub fn it(i: It) -> V { V::It(Rc::new(RefCell::new(i))) }
 impl V {
     /// A number or the like: whoever has it has all of it.
     pub fn is_plain(&self) -> bool { !self.is_obj() && !matches!(self, V::Ext(_)) }
-    pub fn is_ptr(&self) -> bool { matches!(self, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(self, V::Ext(x) if x.vt.prim.is_some() || x.vt.open.is_some()) }
+    pub fn is_ptr(&self) -> bool { matches!(self, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) || matches!(self, V::Ext(x) if x.vt.prim || x.vt.open.is_some()) }
     /// Has its own identity, so `&mut` can just share it.
     pub fn is_obj(&self) -> bool { matches!(self, V::S(_) | V::A(_) | V::D(_) | V::M(_) | V::It(_) | V::Ext(_)) }
     /// The same again, and nothing of it is shared. `None` if something in there has no `clone`.

@@ -242,7 +242,7 @@ impl In {
     /// Follows the interpreter's own pointers, but leaves a value in compiled memory where it is.
     /// For compiled code. A number behind a `&mut` gets a place in memory for the time of the call.
     pub fn lend(&self, v: V, back: &mut Vec<(V, V)>) -> V {
-        if let V::Ext(x) = &v { if x.vt.prim.is_some() && !x.shared { return v; } }
+        if let V::Ext(x) = &v { if x.vt.prim && !x.shared { return v; } }
         if !matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { return self.strip(v); }
         let n = self.strip(v.clone());
         // It is a reference already.
@@ -261,7 +261,7 @@ impl In {
         let v = here(v);
         match &v {
             V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_) => { let n = self.step(&v); self.strip(n) }
-            V::Ext(x) if x.vt.prim.is_some() => x.prim().unwrap_or(v),
+            V::Ext(x) if x.vt.prim => x.prim().unwrap_or(v),
             _ => v,
         }
     }
@@ -280,7 +280,7 @@ impl In {
             V::PField(d, i) => d.f.borrow()[*i as usize].clone(),
             V::PIdx(a, i) => a.v.get(*i as usize).unwrap_or(V::Unit),
             V::PMap(m) => m.0.m.get(&m.1).unwrap_or(V::Unit),
-            V::Ext(x) if x.vt.prim.is_some() => return x.prim().unwrap_or(v),
+            V::Ext(x) if x.vt.prim => return x.prim().unwrap_or(v),
             V::Ext(x) if x.opens() => return x.open().unwrap_or(v),
             _ => return v,
         } }
@@ -420,7 +420,7 @@ impl In {
     /// What `*e` changes. A `Box` is what is in it, so for `**x` that may be where `x` points to.
     fn spot(&mut self, e: &N) -> R {
         fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x, _) | N::Field(x, _) => still(x), _ => false } }
-        if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim.is_some()) { return Ok(v); } }
+        if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim) { return Ok(v); } }
         // For a `Box<f64>` we have the number, so what is changed is the field that it is in.
         let there = |v: &V| v.is_obj() || v.is_ptr();
         match e {
@@ -938,8 +938,8 @@ impl In {
     fn guarded(&self, a: &V, b: &V) -> V {
         let mut a = a.clone();
         // `*cow == *"text"`
-        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && x.vt.prim.is_none() { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(s); } } }
-        while let V::Ext(x) = &a { if x.opens() || x.vt.prim.is_some() || matches!(b, V::Ext(y) if y.vt.id == x.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) || y.vt.id != x.vt.id && !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
+        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && !x.vt.prim { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(s); } } }
+        while let V::Ext(x) = &a { if x.opens() || x.vt.prim || matches!(b, V::Ext(y) if y.vt.id == x.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) || y.vt.id != x.vt.id && !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
         a
     }
     fn comparable(&self, a: &V, b: &V) -> R<()> {
