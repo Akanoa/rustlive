@@ -25,8 +25,10 @@ into compiled code and trusts that your code would pass the borrow checker.
    of every expression and call. This uses an unstable compiler option, switched
    on for your own crates only; the toolchain can be stable.
 2. For each distinct call into another crate it generates one small typed
-   wrapper. It also generates conversions for your own types, and a check at the
-   entry of each function: "edited since the build?"
+   wrapper. It also generates a table for each of your own types, with its size, its
+   fields and how to make one, and a check at the entry of each function: "edited
+   since the build?" All that is done with those tables, for types of any kind, is in
+   the part of rustlive that is compiled once.
 3. rustc compiles the result, and the wrappers it rejects are dropped.
 
 What rustc said about each call is kept. Code that an edit did not change uses that
@@ -163,7 +165,7 @@ lines, with no code written for it:
 | Edit with `json!`, `select!` or a thread | 0.9 to 1.0 s, no restart | not measured |
 | The same, if you look 1.5 s after saving | 2 ms (the first time after a start: up to 1 s more) | |
 | Changed signature | 9 to 10 s, the old version answers meanwhile | not measured |
-| First run, in a project that plain cargo built before | 33 s, 0.6 GB more | |
+| First run, in a project that plain cargo built before | 29 s, 0.6 GB more | |
 | First run, from an empty folder | 1.8 min, 1.7 GB | 1.7 to 2 min, 1.5 GB |
 | Its 25 API tests, nothing edited | 25 pass | 25 pass |
 | Its 25 API tests, everything possible interpreted | 25 pass | |
@@ -194,12 +196,14 @@ uses. 277 of their 326 functions can be edited live, in all 8.
 |---|---|---|
 | Edit a function in any of the crates | 1 to 6 ms | 2.1 s (build, without the restart) |
 | Edit that needs new compiled code | 1 to 2.5 s, no restart (the first one after a start: 5 s) | |
-| Changed signature, 3 files | 7 to 10 s, the old version runs meanwhile | not measured |
-| New field in a type of the core crate | 18 to 21 s, the old version runs meanwhile | 6.5 s |
-| First run, in a project that plain cargo built before | 63 s, 1.2 GB more | |
+| Changed signature, 3 files | 6 to 8 s, the old version runs meanwhile | not measured |
+| New field in a type of the core crate | 12 to 14 s, the old version runs meanwhile | 5.9 s (build, without the restart) |
+| Start again, nothing changed | 0.5 s | 0.1 s |
+| First run, in a project that plain cargo built before | 47 s, 0.9 GB more | |
 | The guide, built with nothing edited | 78 files, all identical | 78 files |
 
-So a changed type in a crate that all others use takes three times as long as with cargo (issue #12).
+So a changed type in a crate that all others use takes twice as long as with cargo: rustc goes
+over each of them once more, to say what is new in there.
 
 Building the guide with each of the 277 interpreted alone:
 
@@ -214,8 +218,8 @@ Building the guide with each of the 277 interpreted alone:
 
 ripgrep (github.com/BurntSushi/ripgrep, commit 496a9db) has 10 crates, many generic
 functions, and a program without a library in `crates/core/main.rs`. 2,131 of its 2,328
-functions can be edited live. The first run takes 2.2 minutes after a plain build of 17 s, and
-1.5 GB more. Nothing edited, its 504 tests pass.
+functions can be edited live. The first run takes 52 s after a plain build of 17 s, and
+0.9 GB more. Nothing edited, its 504 tests pass.
 
 Each of the 2,131 interpreted alone, on 13 command lines, compared with the real `rg`:
 
@@ -235,6 +239,8 @@ functions can be edited live.
 |---|---|---|
 | Start it, nothing edited | 8 ms | 5 ms |
 | Start it with an edited function | 99 ms | |
+| New field in a type, build | 9 s | 4.8 s |
+| First run, in a project that plain cargo built before | 38 s, 0.4 GB more | |
 | Its 506 unit tests, nothing edited | 506 pass | 506 pass |
 | Its 924 integration tests, nothing edited | 922 pass | 922 pass |
 
