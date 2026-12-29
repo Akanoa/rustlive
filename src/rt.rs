@@ -274,7 +274,8 @@ pub fn printed(v: V) -> &'static Dyn { Box::leak(Box::new(Dyn(v, cur()))) }
 pub fn prints(v: &V, debug: bool) -> bool { match v { V::Clo(_) | V::FnP(_) | V::Ctor(..) => false, V::Ext(x) => x.opens() || x.shown(debug).is_some(), _ => true } }
 /// `Box Shape Send` for a `Box<dyn Shape + Send>`, as the generator calls the ways to make one.
 pub fn boxed_dyn(t: &str) -> Option<String> {
-    let (k, r) = [("Box", "alloc::boxed::Box<dyn "), ("Rc", "alloc::rc::Rc<dyn "), ("Arc", "alloc::sync::Arc<dyn ")].iter().find_map(|(k, p)| Some((*k, t.strip_prefix(p)?.strip_suffix('>')?)))?;
+    // Where `std` has them inside is its own business: `alloc::rc::Rc`, or `alloc::rcs::rc::Rc` since Rust 1.98.
+    let (k, r) = t.split_once("<dyn ").filter(|x| x.0.starts_with("alloc::"))?; let (k, r) = (k.rsplit("::").next().filter(|k| matches!(*k, "Box" | "Rc" | "Arc"))?, r.strip_suffix('>')?);
     let (mut s, mut deep, mut at) = (k.to_string(), 0, 0); let r = r.trim_end_matches(", alloc::alloc::Global");
     let mut one = |b: &str| { let b = b.trim(); let b = b.strip_prefix("for<").and_then(|b| b.split_once("> ")).map_or(b, |b| b.1); let b = b.split(['<', '(']).next().unwrap(); if !b.starts_with('\'') { s.push(' '); s += b.rsplit("::").next().unwrap(); } };
     for (i, c) in r.char_indices() { match c { '<' | '(' => deep += 1, '>' if !r[..i].ends_with('-') => deep -= 1, ')' => deep -= 1, '+' if deep == 0 => { one(&r[at..i]); at = i + 1; } _ => {} } }
@@ -536,7 +537,7 @@ fn patch(what: &str, had: usize, whole: &[&str], enough: impl Fn() -> bool) -> b
     static ONE: std::sync::Mutex<(u64, String)> = std::sync::Mutex::new((0, String::new()));
     let Some(dir) = std::env::var_os("LIVE_PATCH").map(PathBuf::from) else { return false };
     // A new version is on its way, and will have it.
-    if dir.join("busy").exists() { return false; }
+    if dir.join("busy").exists() || WANTED.load(Relaxed) == GEN.load(Relaxed) { return false; }
     let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have asked for the same while we waited.
     let n = COUNT.load(Acquire);
@@ -717,7 +718,9 @@ fn sync(l: &mut Live) {
     // we ask for the function itself in its new version, in case that is not enough.
     let (had, g) = (COUNT.load(Acquire), reg());
     let hard: Vec<(&str, String)> = changed.iter().filter_map(|k| Some((k.as_str(), over(p, *p.fnames.get(k)? as usize, &g, &l.text).err()?))).filter(|x| !x.1.is_empty()).collect();
-    if !hard.is_empty() && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>(), || {
+    // Another function takes something else now: the app has to be built again, and who calls that function would not compile before.
+    let sure = !why.is_empty() || changed.iter().filter_map(|k| p.fnames.get(k)).map(|i| &p.fns[*i as usize]).any(|f| f.built.as_ref().map_or(false, |b| b.0 != f.sig || *b.1 != *f.body && !g.entries.contains(&*f.key)));
+    if !hard.is_empty() && !sure && l.broken.is_empty() && p.stale.is_empty() && patch(&hard.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("; "), had, &hard.iter().map(|x| x.0).collect::<Vec<_>>(), || {
         // What was made in the meantime may have been for the edit before this one.
         for f in &p.fns { *f.code.borrow_mut() = None; }
         let g = reg();
@@ -848,7 +851,9 @@ pub fn needs(what: &str) { rebuild(what); }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
 fn rebuild(why: &str) {
     if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say_once("keeping the previous version", ""); }
-    say_once(&format!("needs a rebuild: {why}"), ""); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); } }
+    say_once(&format!("needs a rebuild: {why}"), ""); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); WANTED.store(GEN.load(Relaxed), Relaxed); } }
+/// For which edit there will be a new version.
+static WANTED: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The function as it is now, compiled. From now on this thread uses that one.
 fn compiled(key: &str, why: &str) -> Option<Native> {
     let p = current(); let f = &p.fns[*p.fnames.get(key)? as usize];

@@ -82,6 +82,20 @@ pub fn b() -> (bool, bool, usize) { let d = Doc { n: vec![1, 2], name: "d".into(
 pub fn c() -> (usize, u32) { let l: Vec<Doc> = (0..4).map(|i| Doc { n: vec![i], name: "d".into() }).collect(); let x = Node { id: 0, doc: &l[2] }; ((0..4).filter(|i| x == Node { id: 0, doc: &l[*i] }).count(), l.iter().map(|d| d.n[0]).sum()) }
 pub fn d() -> (bool, String) { let mut d = Doc { n: vec![1], name: "d".into() }; let s = Two(&d, &d).same(); d.n.push(5); d.name.push('!'); let t = Node { id: 0, doc: &d } == Node { id: 0, doc: &d }; d.n.push(6); (s && t, format!("{d:?}")) }
 }
+/** It is in memory for one call, and then for good. */ pub mod moved {
+#[derive(Debug, Default)] pub struct Ns { v: Vec<String> }
+#[derive(Debug)] pub struct Data { up: Option<u32>, last: Option<usize>, name: String }
+#[derive(Debug)] pub struct Doc { nodes: Vec<Data>, ns: Ns }
+#[derive(Clone, Copy)] pub struct Node<'a> { id: usize, doc: &'a Doc, d: &'a Data }
+impl PartialEq for Node<'_> { fn eq(&self, o: &Self) -> bool { (self.id, self.doc as *const _) == (o.id, o.doc as *const _) } }
+impl<'a> Node<'a> { fn last(&self) -> Option<Self> { self.d.last.map(|i| self.doc.node(i).unwrap()) } fn first(&self) -> Option<Self> { self.d.last.map(|_| self.doc.node(self.id + 1).unwrap()) } fn both(&self) -> (Option<Self>, Option<Self>) { (self.first(), self.last()) } }
+impl Doc { fn node(&self, id: usize) -> Option<Node<'_>> { self.nodes.get(id).map(|d| Node { id, doc: self, d }) } fn root(&self) -> Node<'_> { Node { id: 0, d: &self.nodes[0], doc: self } } }
+fn raw(d: &Doc, n: usize) -> usize { let p = d as *const Doc; unsafe { (*p).nodes.len() + n } }
+fn same(d: &Doc) -> bool { let (a, b) = d.root().both(); a == b }
+fn make(n: usize) -> Doc { let mut d = Doc { nodes: vec![], ns: Ns::default() }; for i in 0..n { let k = raw(&d, i); d.nodes.push(Data { up: None, last: if i == 0 && n > 1 { Some(n - 1) } else { None }, name: format!("{k}") }); } d }
+pub fn go(n: usize) -> (bool, String) { let mut d = make(n); let s = same(&d); let t = d.root().last().map_or(String::new(), |l| l.d.name.clone()); d.ns.v.push(t); d.nodes.shrink_to_fit(); (s, format!("{d:?}")) }
+pub fn at(n: usize) -> (bool, usize) { let mut d = make(n); let k = raw(&d, 0); let r = d.root(); let s = r.first() == r.last(); d.nodes.truncate(1); (s, d.nodes.len() + k + d.root().d.name.len()) }
+}
 /** Parts of it cannot be copied. */ pub mod doc { use std::{num::NonZeroU32, ops::Range, sync::Arc};
 #[derive(Debug, Clone)] enum Sto<'i> { B(&'i str), O(Arc<str>) }
 #[derive(Debug, Clone, Copy, PartialEq)] pub struct Id(NonZeroU32); impl Id { fn new(n: u32) -> Id { Id(NonZeroU32::new(n + 1).unwrap()) } fn get(self) -> usize { self.0.get() as usize - 1 } }
@@ -128,4 +142,5 @@ mod tests {
     #[test] fn t_same_place() { use places::one::*; assert_eq!((a(), b(), c(), d()), ((true, false, true), (true, false, 2), (1, 6), (true, "Doc { n: [1, 5, 6], name: \"d!\" }".into()))); }
     #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
     #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
+    #[test] fn t_moved() { use places::moved::*; assert_eq!((go(1).0, go(2).0, go(3).0, at(2), at(3)), (true, true, false, (true, 4), (false, 5))); assert_eq!(go(2).1, r#"Doc { nodes: [Data { up: None, last: Some(1), name: "0" }, Data { up: None, last: None, name: "2" }], ns: Ns { v: ["2"] } }"#); }
 }

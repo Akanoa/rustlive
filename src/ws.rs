@@ -216,8 +216,10 @@ impl Ws {
         let texts = |src: &Path| { let mut l = vec![]; if src.exists() { files(src, &mut l); } l.into_iter().map(|f| (format!("src/{}", f.strip_prefix(src).unwrap().display()).replace('\\', "/"), read(&f))).collect::<HashMap<String, String>>() };
         // Says that `dump` is complete and belongs to what rustc remembers.
         let id = format!("{} {}", env!("CARGO_PKG_VERSION"), rustc_version());
+        let id = |u: &Unit| if self.built(u) { format!("{id} after") } else { id.clone() };
+        for u in self.units.iter().filter(|u| self.built(u)) { io(std::fs::create_dir_all(new.join(&u.name)), &new)?; put(&new.join(&u.name).join(crate::wrap::AFTER), "")?; }
         let mark = |u: &Unit| self.memory(u).join("dump.txt");
-        let whole = self.units.iter().any(|u| read(&mark(u)) != id);
+        let whole = self.units.iter().any(|u| read(&mark(u)) != id(u));
         if whole { for u in &self.units { let _ = std::fs::remove_dir_all(self.memory(u).join("dump")); let _ = std::fs::remove_dir_all(u.code_in(&next)); } let _ = std::fs::remove_dir_all(self.out.join("target/debug/incremental")); }
         let old: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
         for u in &self.units { let _ = std::fs::remove_file(mark(u)); follow(&self.src(u), &u.code_in(&next), |_| true)?; }
@@ -231,7 +233,10 @@ impl Ws {
         for (d, _) in &self.others { let mut l = vec![]; files(d, &mut l); for f in l { same.push(crate::stamp(&f).map(crate::stamp_text).unwrap_or_default()); } }
         let (same, same_mark) = (format!("{:x}", hash(&same)), self.out.join("types.txt"));
         let lines = |f: String| read(&self.out.join("types").join(f)).lines().map(String::from).collect::<Vec<_>>();
-        let quick = !whole && read(&same_mark) == same && changed.iter().all(|i| { let u = &self.units[*i];
+        // A crate that did not change, between two that did: it has to be looked at again before the second one can be.
+        let on = |a: usize, b: usize| self.units[a].kin.contains(&self.units[b].name);
+        let between = (0..self.units.len()).any(|x| !changed.contains(&x) && changed.iter().any(|a| on(x, *a)) && changed.iter().any(|b| on(*b, x)));
+        let quick = !whole && !between && read(&same_mark) == same && changed.iter().all(|i| { let u = &self.units[*i];
             !self.root.join(&u.at).join("build.rs").exists() && Command::new(&wrap).args(lines(format!("{}.args", u.name))).envs(lines(format!("{}.env", u.name)).iter().filter_map(|l| l.split_once('='))).env("RUSTLIVE_DUMP", &new).current_dir(&next).stdin(held()).output().map_or(false, |r| r.status.success()) });
         let mut error = None;
         if !quick {
@@ -248,7 +253,7 @@ impl Ws {
                 if whole { continue; }
                 for (f, t) in &now[i] { match old[i].get(f) { Some(o) if o == t => {} Some(o) => put(&src.join(&f[4..]), o)?, None => { let _ = std::fs::remove_file(src.join(&f[4..])); } } }
                 for (f, t) in &old[i] { if !now[i].contains_key(f) { put(&src.join(&f[4..]), t)?; } }
-                put(&mark(u), &id)?;
+                put(&mark(u), &id(u))?;
                 continue;
             }
             // Functions that are gone, or stand somewhere else now.
@@ -261,16 +266,22 @@ impl Ws {
             io(std::fs::create_dir_all(&dump), &dump)?;
             let at = format!("{}/", u.at.join(&u.code).display()).replace('\\', "/");
             for f in list(&new) {
-                if f.ends_with("ok") { continue; }
+                if !f.file_name().and_then(|f| f.to_str()).map_or(false, crate::wrap::is_dump) { continue; }
                 let to = dump.join(f.file_name().unwrap());
                 // Paths from the crate, not from the workspace.
                 if at == "src/" && !cfg!(windows) { io(std::fs::rename(&f, to), &f)?; } else { io(std::fs::write(&to, plain_paths(&read(&f), &at)), &to)?; }
             }
-            put(&mark(u), &id)?;
+            put(&mark(u), &id(u))?;
         }
         match error { Some(e) => Err(e), None => Ok(next) }
     }
 
+    /// Has it a module or function with a name like `builtin`? See `wrap::AFTER`.
+    fn built(&self, u: &Unit) -> bool {
+        const PASS: &str = "built";
+        let src = self.src(u); let mut l = vec![]; files(&src, &mut l);
+        u.name.contains(PASS) || l.iter().any(|f| f.strip_prefix(&src).map_or(false, |f| f.to_string_lossy().contains(PASS)) || { let t = read(f); t.match_indices(PASS).any(|(i, _)| { let b = t[..i].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'); ["fn ", "mod ", "const ", "static ", "trait "].iter().any(|k| b.ends_with(k)) }) })
+    }
     /// Cargo builds the generated copy through this script. It adds our part, which is
     /// not in any `Cargo.toml`, and remembers how the app was compiled, so that `patch`
     /// can add to it. With `check`, only to see what rustc says. The debug information

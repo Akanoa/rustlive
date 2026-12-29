@@ -97,7 +97,7 @@ fn by_crate(text: String) -> String {
 fn read_dump(dir: &Path) -> Res<Dump> {
     let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new();
     let (mut calls, mut consts, mut futs, mut clos) = (vec![], vec![], vec![], HashMap::new());
-    let mut l: Vec<PathBuf> = io(std::fs::read_dir(dir), dir)?.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".mir")).collect();
+    let mut l: Vec<PathBuf> = io(std::fs::read_dir(dir), dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|f| f.to_str()).map_or(false, crate::wrap::is_dump)).collect();
     l.sort();
     for f in l {
         let text = by_crate(std::fs::read_to_string(&f).unwrap_or_default());

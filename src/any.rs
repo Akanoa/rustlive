@@ -168,7 +168,9 @@ fn at(v: V, mutable: bool, t: Table) -> Option<*mut ()> {
     // Behind a `&` nothing is taken away from us: a `&Box<Expr>` for an `Expr` that we have.
     // And what it points to is not copied with it: there is only one, and the next reference to it is the same.
     let _c = crate::of::Copying::new(false);
-    let _l = Looks::set(true); match arg_in(v.clone(), false, t) { Some(a) => Some(a.placed()), None => { missed(); drop(_l); Some(Raw::made(v.clone(), t, &mut |p| unsafe { make_at(p, v.clone(), t) })?.placed()) } }
+    let m = crate::value::Moving::new(); let l = Looks::set(true); let a = arg_in(v.clone(), false, t); drop(l);
+    let a = match a { Some(a) => Some(a), None => { missed(); Raw::made(v.clone(), t, &mut |p| unsafe { make_at(p, v.clone(), t) }) } };
+    let _over = m.over(); Some(a?.placed())
 }
 
 // A `Cow` that we have is what is in it, so a list or a text may have to become one again.

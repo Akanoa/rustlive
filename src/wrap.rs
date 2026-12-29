@@ -58,6 +58,11 @@ pub fn called() -> Option<i32> {
     let j = Job::read(&std::fs::read_to_string(me.with_extension("txt")).ok()?);
     Some(run(&j, std::env::args_os().skip(1).collect()).unwrap_or_else(|e| { eprintln!("rustlive: {e}"); 1 }))
 }
+/// In the folder for the dump: rustc is asked for what it has before the first pass that runs, not for what it built.
+/// That is the same, but `-Zdump-mir=built` also gives every pass of a function in a `mod builtin`.
+pub const AFTER: &str = "after";
+/// What we read of a dump.
+pub fn is_dump(name: &str) -> bool { name.ends_with(".built.after.mir") || name.ends_with(".SimplifyCfg-initial.before.mir") }
 fn run(j: &Job, a: Vec<OsString>) -> Result<i32, String> {
     let mut a: Vec<String> = a.into_iter().map(|x| x.into_string().map_err(|x| format!("not Unicode: {x:?}"))).collect::<Result<_, _>>()?;
     let after = |k: &str| a.windows(2).filter(|w| w[0] == k).map(|w| w[1].clone()).collect::<Vec<_>>();
@@ -99,7 +104,8 @@ fn run(j: &Job, a: Vec<OsString>) -> Result<i32, String> {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         save(&j.dir, &format!("{name}.args"), &a, &format!("{name}.env"), &env)?;
         env.push(("RUSTC_BOOTSTRAP", "1".into()));
-        a.extend(["-Zdump-mir=built", "-Zmir-include-spans=yes", "-Ztrim-diagnostic-paths=no", "-Zdump-mir-exclude-pass-number=yes"].map(String::from));
+        a.push(format!("-Zdump-mir={}", if d.join(AFTER).exists() { "SimplifyCfg-initial" } else { "built" }));
+        a.extend(["-Zmir-include-spans=yes", "-Ztrim-diagnostic-paths=no", "-Zdump-mir-exclude-pass-number=yes"].map(String::from));
         a.push(format!("-Zdump-mir-dir={}", d.display()));
     }
     let r = command(&a, &env).status().map_err(|e| format!("{}: {e}", a[0]))?;
