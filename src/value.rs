@@ -331,15 +331,17 @@ pub fn out_key(v: V, home: Option<Home>) -> V {
 pub fn over(v: V, home: Option<Home>) { stays(&v, 1); if at_home(&v, home) && lone(&v) { if let V::Ext(x) = v { if x.vt.drops { drop(x.ended()); } } } }
 /// The same as `out`, for a place that is filled again at once.
 pub fn leave(v: V, home: Option<Home>) -> V { stays(&v, 0); if at_home(&v, home) { if let V::Ext(x) = &v { if let Some(n) = x.move_out() { return n; } } } v }
+/// Those are not only texts, in which nothing changes.
+fn lent_by(o: &[V]) -> bool { o.iter().any(|v| matches!(v, V::Ext(_))) }
 /// A `&mut` that compiled code gave, into something that we have as well. What changes in there is seen at once.
-pub fn lasts(v: V) -> V { if let V::Ext(x) = &v { if x.owner.is_some() && !x.shared { v.hold(); } } v }
+pub fn lasts(v: V) -> V { if let V::Ext(x) = &v { if x.owner.as_ref().map_or(false, |o| lent_by(o)) && !x.shared { v.hold(); } } v }
 /// What a `&mut` in a value points to.
 ///
 /// It is no part of who has it, and can be taken out of there: `self.next.take()`. So it brings what
 /// changed in it by itself.
 pub fn far(v: V) -> V {
     let v = match &v { V::Ext(x) if !x.shared && x.has_root() => Ext::make(x.vt, x.ptr.get(), x.mem.clone(), Weak::new(), false, x.owner.clone()), _ => v };
-    if let V::Ext(x) = &v { x.far.set(true); if x.owner.is_some() && !x.shared && x.opens() && x.alone() { v.hold(); } } v
+    if let V::Ext(x) = &v { x.far.set(true); if x.owner.as_ref().map_or(false, |o| lent_by(o)) && !x.shared && x.opens() && x.alone() { v.hold(); } } v
 }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
@@ -371,7 +373,7 @@ impl Ext {
     /// Points at a value somebody else owns: a caller, or the value we are looking into.
     pub fn lend(p: *const (), vt: &'static Vt, shared: bool) -> V {
         let (mem, root, up, owner) = CTX.with(|c| c.borrow().as_ref().map_or((None, Weak::new(), false, None), |c| (c.mem.clone(), c.root.clone(), c.shared, c.owner.clone())));
-        let alias = owner.is_some() && !shared && !up && vt.open.is_some() && root.strong_count() == 0 && ENDING.with(|e| e.get().is_null() || e.get() != root.as_ptr());
+        let alias = owner.as_ref().map_or(false, |o| lent_by(o)) && !shared && !up && vt.open.is_some() && root.strong_count() == 0 && ENDING.with(|e| e.get().is_null() || e.get() != root.as_ptr());
         let v = Self::make(vt, p as *mut (), mem, root, shared || up, owner);
         if alias { v.hold(); }
         v
@@ -439,7 +441,7 @@ impl Ext {
     pub fn opens(&self) -> bool { self.vt.open.is_some() }
     /// Nobody frees it before the program ends. For handing out a reference.
     pub fn keep(&self) { if let Some(m) = &self.mem { if m.own.replace(false) { m.kept.set(true); } } self.keep_owners(); }
-    fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if s.lasts().is_none() { std::mem::forget(s.clone()) }, V::S(s) => if !s.keeps() { std::mem::forget(s.clone()) }, _ => {} } } }
+    pub fn keep_owners(&self) { for o in self.owner.iter().flat_map(|o| o.iter()) { match o { V::Ext(o) => o.keep(), /* A text of ours, as numbers. */ V::Str(s) => if s.lasts().is_none() { std::mem::forget(s.clone()) }, V::S(s) => if !s.keeps() { std::mem::forget(s.clone()) }, _ => {} } } }
     /// By value: moves it if all of it is ours or it cannot be cloned.
     #[inline(always)]
     pub fn take<X>(&self) -> Option<X> { unsafe { self.take_as(id_of::<X>()).get() } }
@@ -581,7 +583,7 @@ impl Ext {
         if self.far.get() { return true; }
         // Only the reference would be ours, and not what it points to.
         if let Some(m) = &self.mem { if m.born <= crate::again::since() { return true; } if !self.vt.rust().starts_with("&mut ") { return false; } }
-        self.owner.as_ref().map_or(true, |o| o.is_empty() || o.iter().any(|v| match v { V::Ext(x) => std::ptr::eq(&**x, self) || x.outside(), _ => false }))
+        self.owner.as_ref().map_or(true, |o| !lent_by(o) || o.iter().any(|v| match v { V::Ext(x) => std::ptr::eq(&**x, self) || x.outside(), _ => false }))
     }
     /// What it is a part of, or itself.
     /// Not a part of anything.

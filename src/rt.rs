@@ -148,6 +148,8 @@ pub fn housed(own: Option<Rc<Vec<V>>>, t: &Touch) -> Option<Rc<Vec<V>>> {
     // What has the same list in another place gets it at the end, and knows nothing of what changes until then.
     let mut l = own.map_or(vec![], |o| o.iter().filter(|o| !matches!(o, V::Ext(o) if o.sees_same(x))).cloned().collect()); l.push(V::Ext(x.clone())); Some(Rc::new(l))
 }
+/// The same for a text that was made for that, or is somewhere in one of ours.
+pub fn with_text(own: Option<Rc<Vec<V>>>, s: &Str) -> Option<Rc<Vec<V>>> { if s.is_callers() { return own; } let mut l = own.map_or(vec![], |o| o.to_vec()); l.push(V::Str(s.clone())); Some(Rc::new(l)) }
 pub fn owners(a: &[V]) -> Option<Rc<Vec<V>>> { let l: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect(); if l.is_empty() { None } else { Some(Rc::new(l)) } }
 pub fn plain<X: Conv>(v: V) -> Option<X> { let x = X::from_v(look(v.clone())); if x.is_none() { note_miss(&v, std::any::type_name::<X>()); } x }
 pub fn plain_ok<X: Conv>(v: &V) -> bool { X::ok(v) || matches!(v, V::Ext(_)) && X::ok(&look(v.clone())) }

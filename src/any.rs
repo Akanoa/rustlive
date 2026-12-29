@@ -260,7 +260,7 @@ impl<'a, X> Shape for &'a [X] {
     fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) }
     fn see(x: &Self, _: bool) -> V { there(x, true) }
     fn from_v(v: V) -> Option<Self> {
-        if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { return Some(unsafe { *p }); }
+        if let Some(p) = <&'a [X] as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep_owners(); } return Some(unsafe { *p }); }
         if let Some(p) = <Vec<X> as Of>::ptr_to(&v) { if let V::Ext(e) = &v { e.keep(); } return Some(unsafe { &*p }); }
         if let Some((p, n)) = <X as Of>::row_at(&v) { crate::of::keep_list(&v); return Some(unsafe { std::slice::from_raw_parts(p, n) }); }
         Of::vec_from(v, from).map(|x| &*x.leak())

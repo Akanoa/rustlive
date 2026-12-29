@@ -670,7 +670,7 @@ fn arg(t: &Type, i: usize, v: &str, long: For) -> Option<(String, String)> {
     // `&&Path`, which is what `a == b` hands over.
     if let (Type::Reference(x), false) = (e, mu) { if x.mutability.is_none() && matches!(ty_name(e).as_str(), "Path" | "OsStr") { let (s, x) = arg(e, i, v, long)?; return Some((s, if long == For::Call { format!("&{x}") } else { format!("&*Box::leak(Box::new({x}))") })); } }
     let m = if mu { "mut " } else { "" };
-    if txt(e) == "str" { return Some(if long != For::Call { (format!("let a{i} = rt::leak(&{v})?;"), format!("a{i}")) } else { (format!("let a{i} = rt::str_arg(&{v})?;"), format!("&*a{i}")) }); }
+    if txt(e) == "str" { return Some(match long { For::Ever => (format!("let a{i} = rt::leak(&{v})?;"), format!("a{i}")), For::Result => (format!("let a{i} = rt::str_arg(&{v})?; let own = rt::with_text(own, &a{i});"), format!("unsafe {{ a{i}.longer() }}")), For::Call => (format!("let a{i} = rt::str_arg(&{v})?;"), format!("&*a{i}")) }); }
     // Also from behind a `&`, if something in there is not copied but moved into the argument.
     let back = |t: &Type| if mu || moves(t) { format!("|x| {}", to_v(t, "x")) } else { "|x| { let _ = x; V::Unit }".into() };
     // Nothing comes back from there, so nothing is moved out of what we have.
@@ -710,8 +710,8 @@ fn owned(pre: &str) -> String {
     format!("let own = rt::owners(a.as_slice()); {s}")
 }
 /// Like `to_v`, for a result that may point into the arguments (`own`).
-fn tied(t: &Type, e: &str, tie: bool) -> String { if tie { format!("{{ let r = {e}; let _l = lend_to(own); {} }}", to_v(t, "r")) } else { to_v(t, e) } }
-fn ret_borrows(t: &Type) -> bool { let x = txt(t); x.contains(['&', '\'']) && !matches!(t, Type::Reference(r) if txt(&r.elem) == "str") }
+fn tied(t: &Type, e: &str, tie: bool) -> String { if tie { format!("{{ let r = {e}; let _l = lend_to(own); {} }}", to_v(t, "r").replace("sstr(", "text(")) } else { to_v(t, e) } }
+fn ret_borrows(t: &Type) -> bool { txt(t).contains(['&', '\'']) }
 /// `Output` of a future type.
 fn output(ret: &str) -> Option<String> { let i = ret.find("Future<Output = ")?; if !(ret.starts_with("impl ") || ret.starts_with("std::pin::Pin<std::boxed::Box<dyn ")) { return None; } let e = close(ret, i + 6)?; Some(ret[i + 16..e - 1].into()) }
 fn items(ret: &str) -> Option<String> { let i = ret.find("Iterator<Item = ")?; if !ret.starts_with("impl ") { return None; } let e = close(ret, i + 8)?; Some(ret[i + 16..e - 1].into()) }

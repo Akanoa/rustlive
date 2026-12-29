@@ -34,6 +34,9 @@ impl Str {
         if s.len() <= short() || to < from || to + s.len() > from + self.len() { return Str::own(s); }
         Str::at(s, match self.part() { Some(p) => p.keep.clone(), None => Keep::Ours(V::Str(self.clone())) })
     }
+    pub fn is_callers(&self) -> bool { matches!(self.part(), Some(Part { keep: Keep::Caller, .. })) }
+    /// For compiled code, which gives something back that borrows from it.
+    pub unsafe fn longer(&self) -> &'static str { std::mem::transmute(&**self) }
     /// As numbers, which are where the text is.
     pub fn bytes_v(&self) -> V {
         #[cfg(feature = "live")]
