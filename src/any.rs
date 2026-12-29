@@ -157,16 +157,18 @@ fn mut_arg(v: V, mutable: bool, vt: Table) -> Option<Raw> { let q = at(v.clone()
 other!(['a, X] &'a mut X, to: Some(mut_to), see: Some(mut_see), make: Some(mut_make), fits: Some(ref_fits), arg: Some(mut_arg));
 /// A place for it that stays.
 fn at(v: V, mutable: bool, t: Table) -> Option<*mut ()> {
+    let v = here(v);
     if let V::Ext(e) = &v { if let Some(p) = e.find_as(t.id) { e.keep(); return Some(p); } }
     // A text of ours is one, too.
     if let (V::S(_), true) = (&v, t.id == id_of::<String>()) { let a = arg_at(v, mutable, t)?; return if mutable { a.stays_there() } else { Some(a.stays()) }; }
     // Made for this. Nobody would see what changes in it. For a `S` that is a `&mut Names` that is only the
     // reference, and what it points to is where it was.
     if mutable && !t.rust().starts_with("&mut ") { return None; }
-    let new = |v: V| { let p = t.room(); if unsafe { make_at(p, v, t) } { Some(p) } else { unsafe { t.free(p) }; None } };
-    if mutable { return new(v); }
+    if mutable { let p = t.room(); return if unsafe { make_at(p, v, t) } { Some(p) } else { unsafe { t.free(p) }; None }; }
     // Behind a `&` nothing is taken away from us: a `&Box<Expr>` for an `Expr` that we have.
-    let _l = Looks::set(true); match arg_in(v.clone(), false, t) { Some(a) => Some(a.stays()), None => { missed(); new(v) } }
+    // And what it points to is not copied with it: there is only one, and the next reference to it is the same.
+    let _c = crate::of::Copying::new(false);
+    let _l = Looks::set(true); match arg_in(v.clone(), false, t) { Some(a) => Some(a.placed()), None => { missed(); drop(_l); Some(Raw::made(v.clone(), t, &mut |p| unsafe { make_at(p, v.clone(), t) })?.placed()) } }
 }
 
 // A `Cow` that we have is what is in it, so a list or a text may have to become one again.

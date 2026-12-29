@@ -71,6 +71,44 @@ fn enc(c: char, o: &mut String) -> u8 { use fmt::Write; let mut b = [0u8; 4]; o.
 fn upper(c: char) -> String { let mut b = [0u8; 4]; let s: &mut str = c.encode_utf8(&mut b); s.make_ascii_uppercase(); format!("{s} {}", s.len()) }
 fn leak(s: String) -> &'static mut str { s.leak() }
 
+// ---- a reference that is compared by where it points to ----
+mod places { pub mod one {
+#[derive(Debug, Clone, PartialEq)] struct Doc { n: Vec<u32>, name: String }
+#[derive(Clone, Copy)] struct Node<'a> { id: usize, doc: &'a Doc }
+impl PartialEq for Node<'_> { fn eq(&self, o: &Self) -> bool { (self.id, self.doc as *const _) == (o.id, o.doc as *const _) } }
+struct Two<'a>(&'a Doc, &'a Doc); impl Two<'_> { fn same(&self) -> bool { std::ptr::eq(self.0, self.1) } }
+pub fn a() -> (bool, bool, bool) { let d = Doc { n: vec![1, 2], name: "d".into() }; let e = d.clone(); let (x, y, z) = (Node { id: 1, doc: &d }, Node { id: 1, doc: &d }, Node { id: 1, doc: &e }); (x == y, x == z, d == e) }
+pub fn b() -> (bool, bool, usize) { let d = Doc { n: vec![1, 2], name: "d".into() }; let e = d.clone(); (Two(&d, &d).same(), Two(&d, &e).same(), d.n.len()) }
+pub fn c() -> (usize, u32) { let l: Vec<Doc> = (0..4).map(|i| Doc { n: vec![i], name: "d".into() }).collect(); let x = Node { id: 0, doc: &l[2] }; ((0..4).filter(|i| x == Node { id: 0, doc: &l[*i] }).count(), l.iter().map(|d| d.n[0]).sum()) }
+pub fn d() -> (bool, String) { let mut d = Doc { n: vec![1], name: "d".into() }; let s = Two(&d, &d).same(); d.n.push(5); d.name.push('!'); let t = Node { id: 0, doc: &d } == Node { id: 0, doc: &d }; d.n.push(6); (s && t, format!("{d:?}")) }
+}
+/** Parts of it cannot be copied. */ pub mod doc { use std::{num::NonZeroU32, ops::Range, sync::Arc};
+#[derive(Debug, Clone)] enum Sto<'i> { B(&'i str), O(Arc<str>) }
+#[derive(Debug, Clone, Copy, PartialEq)] pub struct Id(NonZeroU32); impl Id { fn new(n: u32) -> Id { Id(NonZeroU32::new(n + 1).unwrap()) } fn get(self) -> usize { self.0.get() as usize - 1 } }
+#[derive(Clone, Copy, Debug)] struct Idx(u16); #[derive(Clone, Copy, Debug)] struct Ex<'i> { ns: Option<Idx>, local: &'i str } #[derive(Clone, Copy, Debug)] struct Sh { a: u32, b: u32 }
+#[derive(Debug)] enum Kind<'i> { Root, El { tag: Ex<'i>, at: Sh }, Text(Sto<'i>) }
+#[derive(Debug)] struct Data<'i> { up: Option<Id>, next: Option<Id>, kind: Kind<'i>, range: Range<usize> }
+#[derive(Debug)] struct Att<'i> { name: Ex<'i>, value: Sto<'i>, len: u32 } #[derive(Debug, Clone)] struct Ns<'i> { name: Option<&'i str>, uri: Sto<'i> } #[derive(Debug, Default)] struct Nss<'i> { v: Vec<Ns<'i>>, o: Vec<Idx> }
+#[derive(Debug)] struct Doc<'i> { text: &'i str, nodes: Vec<Data<'i>>, atts: Vec<Att<'i>>, ns: Nss<'i> }
+#[derive(Clone, Copy)] struct Node<'a, 'i: 'a> { id: Id, doc: &'a Doc<'i>, d: &'a Data<'i> }
+impl PartialEq for Node<'_, '_> { fn eq(&self, o: &Self) -> bool { (self.id, self.doc as *const _) == (o.id, o.doc as *const _) } }
+struct Kids<'a, 'i: 'a> { front: Option<Node<'a, 'i>>, back: Option<Node<'a, 'i>> }
+impl<'a, 'i: 'a> Iterator for Kids<'a, 'i> { type Item = Node<'a, 'i>; fn next(&mut self) -> Option<Node<'a, 'i>> { if self.front == self.back { let n = self.front.take(); self.back = None; n } else { let n = self.front.take(); self.front = n.as_ref().and_then(Node::after); n } } }
+impl<'a, 'i: 'a> Node<'a, 'i> { fn after(&self) -> Option<Self> { self.doc.node(self.d.next?) } fn kids(&self) -> Kids<'a, 'i> { Kids { front: self.doc.node(Id::new(1)), back: self.doc.node(Id::new(self.doc.nodes.len() as u32 - 1)) } } }
+impl<'i> Doc<'i> { fn node(&self, id: Id) -> Option<Node<'_, 'i>> { self.nodes.get(id.get()).map(|d| Node { id, doc: self, d }) }
+    fn parse(text: &'i str) -> Result<Doc<'i>, String> { let mut d = Doc { text, nodes: vec![], atts: vec![], ns: Nss::default() }; d.nodes.push(Data { up: None, next: None, kind: Kind::Root, range: 0..text.len() }); d.ns.v.push(Ns { name: Some("xml"), uri: Sto::O(Arc::from("http")) }); d.ns.o.push(Idx(0)); let n = text.split(' ').count(); for (i, w) in text.split(' ').enumerate() { d.atts.push(Att { name: Ex { ns: None, local: w }, value: Sto::B(w), len: 1 }); let kind = if w.len() == 1 { Kind::El { tag: Ex { ns: Some(Idx(0)), local: w }, at: Sh { a: 0, b: 1 } } } else { Kind::Text(Sto::B(w)) }; d.nodes.push(Data { up: Some(Id::new(0)), next: if i + 1 < n { Some(Id::new(i as u32 + 2)) } else { None }, kind, range: i..i + 1 }); } if d.node(Id::new(0)).ok_or("none")?.kids().any(|k| matches!(k.d.kind, Kind::Text(Sto::B("")))) { return Err("empty".into()); } Ok(d) } }
+pub fn kids(s: &str) -> Result<String, String> { let d = Doc::parse(s)?; Ok(format!("{} {:?} {:?} {:?}", d.text, d.node(Id::new(0)).unwrap().kids().map(|k| (k.id.get(), k.d.up.map(|i| i.get()), k.d.range.clone())).collect::<Vec<_>>(), d.atts.iter().map(|a| (a.name.local, a.len)).collect::<Vec<_>>(), d.ns.v[0].name)) }
+} }
+
+// ---- printing one that has type parameters and a `fmt` of its own ----
+struct Keys<'a, K: fmt::Debug, V>(&'a BTreeMap<K, V>);
+impl<K: fmt::Debug, V> fmt::Debug for Keys<'_, K, V> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_list().entries(self.0.iter().map(|x| x.0)).finish() } }
+struct Known { a: BTreeMap<String, fn() -> u32>, b: BTreeMap<u32, u32> }
+impl fmt::Debug for Known { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Known").field("a", &Keys(&self.a)).field("b", &Keys(&self.b)).finish() } }
+struct Pair<T>(T, T); impl<T: fmt::Display> fmt::Display for Pair<T> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}/{}", self.0, self.1) } }
+fn show(p: u32) -> String { let l: Vec<Box<dyn fmt::Display>> = vec![Box::new(Pair(p, 2)), Box::new(Pair("a", "b"))]; let d: &dyn fmt::Display = &Pair(1.5, 2.5); format!("{} {} {d}", l[0], l[1]) }
+fn known() -> String { let mut e = Known { a: BTreeMap::new(), b: BTreeMap::new() }; e.a.insert("x".into(), || 1); e.b.insert(e.a["x"](), 2); format!("{e:?}") }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,4 +125,7 @@ mod tests {
     #[test] fn t_display() { assert_eq!((One(&[]).to_string(), One(&["a"]).to_string(), One(&["a", "b", "c d"]).to_string()), ("none".into(), "one `a`55".into(), "one of `a`55, `b`56 or \"c d\"".into())); }
     #[test] fn t_qualified() { assert_eq!((ch(65), ch(0xD800), num(5), num(500)), (Some('A'), None, 5, 7)); }
     #[test] fn t_text_to_change() { let mut o = String::new(); assert_eq!(enc('é', &mut o), 195); assert_eq!((o.as_str(), upper('q')), ("éé", "Q 1".into())); assert_eq!(leak("abc".into()), "abc"); }
+    #[test] fn t_same_place() { use places::one::*; assert_eq!((a(), b(), c(), d()), ((true, false, true), (true, false, 2), (1, 6), (true, "Doc { n: [1, 5, 6], name: \"d!\" }".into()))); }
+    #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
+    #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
 }

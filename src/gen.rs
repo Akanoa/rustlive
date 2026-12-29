@@ -19,6 +19,10 @@ use syn::{Lifetime, TypePath, TypeReference};
 use syn::{Fields, FnArg, GenericParam, Item, ReturnType, Signature, Type, Visibility};
 
 pub struct Summary { pub fns: usize, pub entry: usize, pub types: usize, pub calls: usize, pub consts: usize, pub dropped: usize }
+impl Summary {
+    fn line(&self) -> String { format!("{} {} {} {} {} {}", self.fns, self.entry, self.types, self.calls, self.consts, self.dropped) }
+    fn read(s: &str) -> Option<Summary> { let l: Vec<usize> = s.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?; let [fns, entry, types, calls, consts, dropped] = l[..] else { return None }; Some(Summary { fns, entry, types, calls, consts, dropped }) }
+}
 pub type Res<X> = Result<X, String>;
 pub fn io<X>(r: std::io::Result<X>, what: &Path) -> Res<X> { r.map_err(|e| format!("{}: {e}", what.display())) }
 
@@ -171,11 +175,16 @@ fn read_dump(dir: &Path) -> Res<Dump> {
 
 // ---- types ----
 
-struct Names<'a> { top: HashSet<String>, generics: HashSet<String>, alias: &'a HashMap<(String, String), String> }
+struct Names<'a> { top: &'a HashSet<String>, generics: HashSet<String>, alias: &'a HashMap<(String, String), String>, /** What came out for a text without any of the `generics`: most of them are there many times. */ known: &'a std::cell::RefCell<HashMap<(String, bool), Option<String>>> }
 
 /// Turns a type as rustc prints it into one we can write down. What has no name
 /// (closures, query rows, type parameters) becomes `Dyn`.
 fn clean(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
+    if !n.generics.is_empty() && s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| n.generics.contains(w)) { return cleaned(s, n, callee); }
+    let k = (s.to_string(), callee); if let Some(r) = n.known.borrow().get(&k) { return r.clone(); }
+    let r = cleaned(s, n, callee); n.known.borrow_mut().insert(k, r.clone()); r
+}
+fn cleaned(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
     let mut s = s.replace("'{erased}", "'static");
     // `config::_::_serde::Serialize`: a derive macro calls the crate that, out of sight.
     while let Some(i) = s.find("::_::_") { let b = s[..i].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').map(|c| c.len_utf8()).sum::<usize>(); s.replace_range(i - b..i + 6, ""); }
@@ -644,7 +653,7 @@ fn arg(t: &Type, i: usize, long: For) -> Option<(String, String)> {
     let moved = |t: &Type| if moves(t) { MOVES } else { 0 };
     if let Type::Slice(s) = e { if !giveable(&s.elem) { return None; } return Some((get(format!("list::<{}>({})", name(&s.elem), how(moved(&s.elem)))), if long == For::Call { format!("&{m}*a{i}") } else { format!("a{i}.long{}()", if mu { "_mut" } else { "" }) })); }
     let (f, deref) = if open(t) && !dynamic(e) || hashed(e) { (format!("at::<{}>({})", name(e), how(VAGUE)), false) }
-        else if dynamic(e) && !mu { return own(t) }
+        else if dynamic(e) && !mu { return if long == For::Call { own(t) } else { giveable(t).then(|| (format!("let a{i} = ::rustlive::or_no!(c.kept::<{}>()); ", name(t)), format!("a{i}"))) } }
         else if !mu && matches!(ty_name(e).as_str(), "Path" | "OsStr") { (format!("path::<{}>({})", if ty_name(e) == "Path" { "::std::path::PathBuf" } else { "::std::ffi::OsString" }, how(0)), true) }
         else if let Type::BareFn(_) = e { (format!("at::<{}>({})", name(e), how(MADE)), false) }
         else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") || ty_name(e) == "Cow" && args(e).first().map_or(false, |x| matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr")) { if !giveable(e) { return None; } (format!("at::<{}>({})", name(e), how(MADE | moved(e))), false) }
@@ -755,7 +764,7 @@ struct Place { file: PathBuf, at: At, id: Option<String> }
 type At = (usize, usize);
 /// Where a function starts and ends. There may be others on the same line.
 fn extent(f: &FnE) -> (At, At) { let (a, b) = (f.sig.fn_token.span.start(), f.body.brace_token.span.close().end()); ((a.line, a.column + 1), (b.line, b.column + 1)) }
-struct Gen { inner: std::cell::OnceCell<HashMap<String, String>>, /** `Rc` or `Arc`, if a `dyn` is kept in one. */ shared: std::cell::OnceCell<Vec<&'static str>>, /** What rustc calls the crate. */ name: String, /** `anyhow!(e)`: the macro, and the type of `e`. */ errs: BTreeSet<(String, String)>, vars: Vec<Var>, /** What rustc turned into a `dyn Trait`. */ coerced: BTreeSet<Turn>, /** For which of those there is a way to do that at run time. */ ways: std::cell::RefCell<HashSet<String>>, /** For each of `calls`: who runs it. */ notes: std::cell::RefCell<Vec<Note>>, /** Wrappers for the calls in a generic function, by its name. */ locals: std::cell::RefCell<HashMap<String, Vec<Line>>>, p: Prog, /** What we know of the other crates that can be edited. */ kin: Prog, /** Every call. */ places: std::cell::RefCell<Vec<Place>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(At, At, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
+struct Gen { /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool), Option<String>>>, /** See `own_key`. */ keys: std::cell::RefCell<HashMap<String, Option<String>>>, /** See `masks`. */ hidden_std: std::cell::OnceCell<HashSet<String>>, /** See `insts`. */ made: std::cell::OnceCell<Vec<(usize, Vec<Type>)>>, inner: std::cell::OnceCell<HashMap<String, String>>, /** `Rc` or `Arc`, if a `dyn` is kept in one. */ shared: std::cell::OnceCell<Vec<&'static str>>, /** What rustc calls the crate. */ name: String, /** `anyhow!(e)`: the macro, and the type of `e`. */ errs: BTreeSet<(String, String)>, vars: Vec<Var>, /** What rustc turned into a `dyn Trait`. */ coerced: BTreeSet<Turn>, /** For which of those there is a way to do that at run time. */ ways: std::cell::RefCell<HashSet<String>>, /** For each of `calls`: who runs it. */ notes: std::cell::RefCell<Vec<Note>>, /** Wrappers for the calls in a generic function, by its name. */ locals: std::cell::RefCell<HashMap<String, Vec<Line>>>, p: Prog, /** What we know of the other crates that can be edited. */ kin: Prog, /** Every call. */ places: std::cell::RefCell<Vec<Place>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(At, At, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
@@ -878,17 +887,17 @@ impl Gen {
         let seen: HashSet<&str> = p.globs.values().flatten().filter_map(|g| g.rsplit("::").next()).collect();
         let clashes = |at: &str, n: &str| at.rsplit("::").next().map_or(false, |m| seen.contains(m)) && (PRELUDE.contains(&n) || crate::value::T::parse(n).is_some() || all_names.get(n).map_or(false, |l| l.len() > 1));
         for (file, items) in &files { let at = module(root, file); let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(items, &at, **file == root.join(&u.top), all, uses, &clashes, &mut l); ways.push(l); } ways.push(vec![]); wide.insert((*file).clone(), ways); }
-        Ok(Gen { inner: Default::default(), shared: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
+        Ok(Gen { known: Default::default(), keys: Default::default(), made: Default::default(), hidden_std: Default::default(), inner: Default::default(), shared: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     /// Where a file of the crate is, which rustc calls `src/a.rs`.
     fn file(&self, f: &str) -> PathBuf { self.root.join(f.strip_prefix("src/").unwrap_or(f)) }
+    fn names(&self, generics: HashSet<String>) -> Names<'_> { Names { top: &self.top, generics, alias: &self.alias, known: &self.known } }
     fn generics(&self, file: &str, at: At) -> HashSet<String> {
         self.scopes.get(&self.file(file)).into_iter().flatten().filter(|s| s.0 <= at && at <= s.1).flat_map(|s| s.2.iter().cloned()).collect()
     }
     /// Wrappers for every distinct call into other crates.
     fn shims(&self, out: &mut Vec<Line>) -> (usize, usize) {
         let mut seen = BTreeSet::new();
-        MASKS.with(|m| *m.borrow_mut() = self.masks());
         self.places.borrow_mut().clear(); self.locals.borrow_mut().clear(); *self.notes.borrow_mut() = vec![Note { kind: '?', id: String::new(), soft: false, local: None }; self.calls.len()];
         let lines: HashMap<String, Vec<&str>> = self.src.iter().filter_map(|(f, t)| Some((format!("src/{}", f.strip_prefix(&self.root).ok()?.to_str()?).replace('\\', "/"), t.lines().collect()))).collect();
         let (mut nc, mut nk) = (0, 0);
@@ -902,7 +911,7 @@ impl Gen {
             // `w.write_u8(b'*').await`: often there is no name for what `write_u8` gives, and no need for one.
             let future = lines.get(c.file.as_str()).filter(|_| output(&c.ret).is_none()).and_then(|l| if awaited(l, c.line, c.col) { self.futs.iter().find(|f| no_lifetimes(&f.ty) == no_lifetimes(&c.ret)) } else { None }).map(|f| Call { ret: format!("impl std::future::Future<Output = {}>", f.out), ..c.clone() });
             let c = future.as_ref().unwrap_or(c);
-            let n = Names { top: self.top.clone(), generics: self.generics(&c.file, (c.line, c.col)), alias: &self.alias };
+            let n = self.names(self.generics(&c.file, (c.line, c.col)));
             let fname = last_seg(&c.path);
             if fname == "write_fmt" {
                 let local = self.local(c, lines.get(c.file.as_str()).map_or(&[][..], |l| l));
@@ -1047,7 +1056,7 @@ impl Gen {
         let mut errs = self.errs.clone();
         for k in ["anyhow", "eyre"] { if self.src.values().any(|t| t.contains(&format!("{k}::")) && ["anyhow!(", "eyre!(", "bail!(", "ensure!("].iter().any(|m| t.contains(m))) { errs.insert((k.into(), "std::string::String".into())); } }
         for (k, e) in &errs {
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             let Some(t) = clean(e, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { continue };
             let (Some(fit), true) = (fit(&t), giveable(&t)) else { continue };
             let l = Line { id: format!("stat {k}! {}", txt(&t)), code: format!("r.stat(Shim {{ name: \"anyhow!\", args: {:?}, ret: \"Error\", full: \"\", n: 1, loose: false, fits: {}, call: {} }});", txt(&t), format!("&[{fit}]"), native(&format!("{}let a0 = ::rustlive::or_no!(c.get::<{}>()); Some(::rustlive::own!(::{k}::{}!(a0)))", begin(false), name(&t), if k == "eyre" { "eyre" } else { "anyhow" }))), alt: None };
@@ -1056,7 +1065,7 @@ impl Gen {
         // `output.status`: rustc knows whose field that is, and where.
         let book = crate::sure::Book::of(self.sites(&out, &HashSet::new()));
         for (t, name) in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)).flat_map(|f| crate::sure::fields(&self.p, f, &book)).collect::<BTreeSet<_>>() {
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             let Some(ty) = clean(&t.replace(" :: ", "::"), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { continue };
             let id = crate::sure::field_name(&t, &name); let x = fixed(&ty);
             let l = Line { id: id.clone(), code: format!("r.field({id:?}, {name:?}, ::rustlive::value::id_of::<{x}>(), ::core::mem::offset_of!({x}, {name}), ::rustlive::any::of_field(|x: &{x}| &x.{name}));"), alt: None };
@@ -1078,7 +1087,7 @@ impl Gen {
             if seen.insert(l.id.clone()) { nk += 1; out.push(l); }
         }
         for f in &self.futs {
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             let t = |s: &str| clean(s, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok());
             let (Some(ty), Some(o)) = (t(&f.ty), t(&f.out)) else { continue };
             let (Some(fit), true) = (fit(&ty), giveable(&ty)) else { continue };
@@ -1094,7 +1103,7 @@ impl Gen {
             // `Self::Red` means something else in every `impl`.
             let id = match id.strip_prefix("Self::") { Some(n) => { let file = self.file(&k.file); let Some(i) = self.p.fns.iter().find(|f| *f.file == file && extent(f).0 <= (k.line, k.col) && (k.line, k.col) <= extent(f).1).and_then(|f| f.imp.as_ref()) else { continue }; format!("{}::{n}", ty_name(&i.0)) } _ => id };
             if id.rsplit("::").next() != Some(last_seg(&k.path)) || ours { continue; }
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             let (Some(t), Some(p)) = (clean(&k.ty, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()), clean(&k.path, &n, true)) else { continue };
             let name = self.outside(&k.file, (k.line, k.col), &id);
             let l = Line { id: format!("const {}", name.replace('\n', " ")), code: format!("r.value({name:?}, {});", value_of(&out_v(&t, &p))), alt: None };
@@ -1109,6 +1118,10 @@ impl Gen {
     }
     /// Our name of the function that rustc calls `<value::Value as std::fmt::Display>::fmt`.
     fn own_key(&self, path: &str) -> Option<String> {
+        if let Some(k) = self.keys.borrow().get(path) { return k.clone(); }
+        let k = self.key_of(path); self.keys.borrow_mut().insert(path.into(), k.clone()); k
+    }
+    fn key_of(&self, path: &str) -> Option<String> {
         let mut p = path.to_string();
         while let Some(i) = generics_at(&p) { let e = close(&p, i + 2)?; p.replace_range(i..e, ""); }
         // `Exact::<Real>::add`, which is not the `add` of an `Exact<Complex>`.
@@ -1206,7 +1219,7 @@ impl Gen {
         let f = self.p.fns.iter().filter(|f| *f.file == file && extent(f).0 <= (c.line, c.col) && (c.line, c.col) <= extent(f).1).last()?;
         if f.sig.asyncness.is_some() || f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
         let fname = last_seg(&c.path);
-        if fname == "write_fmt" { let _open = Open::new(generics.iter().map(|g| ours(g)).collect()); let n = Names { top: self.top.clone(), generics, alias: &self.alias }; return Some((f.key.clone(), self.written(c, &n)?)); }
+        if fname == "write_fmt" { let _open = Open::new(generics.iter().map(|g| ours(g)).collect()); let n = self.names(generics); return Some((f.key.clone(), self.written(c, &n)?)); }
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let (id, method) = if looped { (fname.to_string(), true) } else { ident_at(src, c.line, c.col)? };
         if id.rsplit("::").next() != Some(fname) { return None; }
@@ -1215,7 +1228,7 @@ impl Gen {
             else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
             else { if builtin(c, fname, method, &self.types) { return None; } id };
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
-        let n = Names { top: self.top.clone(), generics, alias: &self.alias };
+        let n = self.names(generics);
         Some((f.key.clone(), self.shim(c, &n, &id, method)?))
     }
     /// What code at this place means by `id`: see `Prog::outside`.
@@ -1380,7 +1393,8 @@ impl Gen {
     }
     /// The app's generic types with the parameters they are really used with:
     /// `Table<'src, Alias<'src>>`. Found in the types rustc inferred and in fields.
-    fn insts(&self) -> Vec<(usize, Vec<Type>)> {
+    fn insts(&self) -> &Vec<(usize, Vec<Type>)> { self.made.get_or_init(|| self.all_insts()) }
+    fn all_insts(&self) -> Vec<(usize, Vec<Type>)> {
         struct Find<'a>(&'a Gen, Vec<(usize, Vec<Type>)>, HashSet<String>);
         impl Find<'_> {
             fn add(&mut self, module: &str, t: &Type, depth: usize) {
@@ -1412,10 +1426,16 @@ impl Gen {
             }
         }
         let mut f = Find(self, vec![], HashSet::new());
-        for c in &self.calls {
-            let n = Names { top: self.top.clone(), generics: self.generics(&c.file, (c.line, c.col)), alias: &self.alias };
-            for t in c.params.iter().chain([&c.ret]) { if t.contains('<') && !t.contains('{') { if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { f.add("", &t, 0); } } }
-        }
+        // Only those have any. And most types are there many times.
+        let with: HashSet<&str> = self.p.types.iter().filter(|t| match &t.src { Some(Item::Struct(s)) => !only_lifetimes(&s.generics), Some(Item::Enum(s)) => !only_lifetimes(&s.generics), _ => false }).map(|t| t.name.rsplit("::").next().unwrap()).collect();
+        let mut seen = HashSet::new();
+        if !with.is_empty() { for c in &self.calls {
+            let mut n = None;
+            for t in c.params.iter().chain([&c.ret]) { if t.contains('<') && !t.contains('{') && t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| with.contains(w)) {
+                let n = n.get_or_insert_with(|| self.names(self.generics(&c.file, (c.line, c.col))));
+                if let Some(t) = clean(t, n, false).filter(|t| seen.insert(t.clone())).and_then(|t| syn::parse_str::<Type>(&t).ok()) { f.add("", &t, 0); }
+            } }
+        } }
         for t in &self.p.types { if self.types.contains(&strip(&t.key)) { for v in &t.variants { for x in &v.ftypes { f.add(&t.module, x, 0); } } } }
         f.1
     }
@@ -1783,7 +1803,7 @@ impl Gen {
         let c = Call { file: vars.first()?.file.clone(), line: from.0, col: from.1, end: (0, 0), params, ret, path, wild: false };
         let generics = self.generics(&c.file, (c.line, c.col));
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
-        let n = Names { top: self.top.clone(), generics, alias: &self.alias };
+        let n = self.names(generics);
         self.shim(&c, &n, &format!("fn {}", f.key), false)
     }
     /// The wrappers of `local` for one function: a function with the same type parameters.
@@ -1921,7 +1941,7 @@ impl Gen {
     fn boxed_at(&self, f: &FnE, from: &str) -> Option<Type> {
         let generics: HashSet<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
         if f.sig.asyncness.is_some() || f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
-        let n = Names { top: self.top.clone(), generics, alias: &self.alias };
+        let n = self.names(generics);
         clean(from, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|t| dyn_fn(t).is_some())
     }
     /// Function pointers: calling the ones that compiled code has, and making them
@@ -1934,7 +1954,7 @@ impl Gen {
         for t in self.p.types.iter().filter(|t| t.src.is_some() && self.p.mods.contains(&t.module) && !self.p.is_test(&t.module)) { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
         for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.module, &a.ty); } } add(&f.module, &Self::ret(&f.sig)); }
         // And whatever rustc saw being called that way.
-        let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+        let n = self.names(HashSet::new());
         // `&(dyn Fn(&str) + Send)` as a `&dyn Fn(&str)`: we still have the first one, when somebody calls it.
         for c in self.coerced.iter().filter(|c| c.0.contains("dyn ") && c.1.contains("dyn ")) { if let Some(t) = clean(&c.0, &n, false).and_then(|t| syn::parse_str::<Type>(&t).or_else(|_| syn::parse_str(t.trim_start_matches(['&', ' ']).trim_start_matches("'static").trim_start())).ok()).filter(|t| dyn_fn(t).is_some()) { boxes.entry(fixed(&t)).or_insert(t); } }
         for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { if dyn_fn(&t).is_some() { boxes.entry(fixed(&t)).or_insert(t); } else { add("", &t); } } }
@@ -2033,7 +2053,7 @@ impl Gen {
         if to == "128" { return Some("calculations with 128 bits".into()); }
         let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().collect()));
         if to == "()" {
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| match dyn_fn(&t) { Some(_) => self.ways.borrow().contains(&format!("call {}", fixed(&t))), None => !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))) });
             if from.contains("impl ") { return Some(format!("a call of whatever `{from}` is")); }
             let named = || { let _open = Open::new(crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).map(|g| ours(&g)).collect()); from.contains("dyn ") && self.has_locals(f, bad) && self.boxed_at(f, from).map_or(false, |t| { let id = format!("call {}", fixed(&t)); self.locals.borrow()[&f.key].iter().any(|l| l.id == id) && !bad.contains(&format!("local {} {id}", f.key)) }) };
@@ -2052,7 +2072,7 @@ impl Gen {
         if from.contains("{closure") || from.contains("fn(") && from.contains(" {") && matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce") { return if to.contains("std::marker::Send") && matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce") { no } else { None }; }
         if to.starts_with("&mut ") || to.contains(" mut (dyn") || matches!(tr.as_str(), "Fn" | "FnMut" | "FnOnce" | "Future" | "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator") || !(kind(to) || to.starts_with('&')) { return None; }
         if to.starts_with('&') && matches!(tr.as_str(), "Debug" | "Display") { return None; }
-        let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+        let n = self.names(HashSet::new());
         let t = |s: &str| clean(s, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok());
         let (Some(a), Some(b)) = (t(from), t(to)) else { return no };
         let of: HashSet<String> = crate::prog::type_params(f).into_iter().collect();
@@ -2111,6 +2131,11 @@ impl Gen {
             if !file.starts_with("src/") { continue; }
             let path = self.file(file); let Some(f) = self.p.fns.iter().filter(|f| *f.file == *path && extent(f).0 <= *line && *line <= extent(f).1).max_by_key(|f| extent(f).0) else { continue };
             if let Some(w) = self.no_way(f, from, to, bad) { put(file, *line, format!("d\t{}", one(&w))); }
+            // `&Keys(&self.map)` as a `&dyn Debug`: whoever prints that runs its `fmt`, and for a type with parameters that is ours.
+            if let (Some(tr), Some(t)) = (["Debug", "Display"].iter().find(|t| to.starts_with('&') && to.contains(&format!("dyn std::fmt::{t}"))), syn::parse_str::<Type>(&no_lifetimes(behind(from)).replace("'{erased}", "'static")).ok().and_then(|t| self.p.said(&t))) {
+                let k = format!("{}::fmt@{tr}", self.p.types[t as usize].key);
+                if self.p.fnames.get(&k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]) || !crate::prog::impl_params(&self.p.fns[*i as usize]).is_empty()) { put(file, *line, format!("c\t{}\t{}\t{}\t{}\tF\t{}\t\t()", line.0, line.1, line.0, line.1, one(&k))); }
+            }
         }
         for v in &self.vars { put(&v.file, (v.line, v.col), format!("v\t{}\t{}\t{}\t{}", v.line, v.col, v.name, one(&v.ty))); }
         let mut s = String::new();
@@ -2121,6 +2146,8 @@ impl Gen {
         two + &s
     }
     fn write(&mut self, ws: &Ws, u: &Unit, app: &Path, bad: &HashSet<String>) -> Res<Summary> {
+        // They are those of this crate, whatever was written before.
+        let masks = self.hidden_std.get_or_init(|| self.masks()).clone(); MASKS.with(|m| *m.borrow_mut() = masks);
         let app = &u.code_in(app);
         // What is left over from an earlier time would count as part of the app.
         let mut wrote: HashSet<PathBuf> = HashSet::new();
@@ -2145,7 +2172,7 @@ impl Gen {
         // `&T` to `&dyn Trait`, for the traits of the app that are used that way.
         let used: BTreeSet<String> = { struct D(BTreeSet<String>); impl<'a> syn::visit::Visit<'a> for D { fn visit_type_trait_object(&mut self, t: &'a syn::TypeTraitObject) { self.0.insert(dyn_name(&Type::TraitObject(t.clone()))); } } let mut d = D(BTreeSet::new()); for t in &self.p.types { for v in &t.variants { for t in &v.ftypes { syn::visit::Visit::visit_type(&mut d, t); } } } for f in &self.p.fns { syn::visit::Visit::visit_signature(&mut d, &f.sig); } d.0 };
         let mut whole: Vec<(usize, String)> = self.p.types.iter().enumerate().filter(|t| self.types.contains(&strip(&t.1.key))).map(|(i, t)| { let g = match &t.src { Some(Item::Struct(s)) => s.generics.params.len(), Some(Item::Enum(s)) => s.generics.params.len(), _ => 0 }; (i, if g == 0 { t.name.clone() } else { format!("{}<{}>", t.name, vec!["'static"; g].join(", ")) }) }).collect();
-        for (i, a) in &self.insts() { let t = &self.p.types[*i]; let g = match &t.src { Some(Item::Struct(s)) => &s.generics, Some(Item::Enum(s)) => &s.generics, _ => continue }; whole.push((*i, format!("{}<{}>", t.name, g.lifetimes().map(|_| "'static".to_string()).chain(a.iter().map(fixed)).collect::<Vec<_>>().join(", ")))); }
+        for (i, a) in self.insts() { let t = &self.p.types[*i]; let g = match &t.src { Some(Item::Struct(s)) => &s.generics, Some(Item::Enum(s)) => &s.generics, _ => continue }; whole.push((*i, format!("{}<{}>", t.name, g.lifetimes().map(|_| "'static".to_string()).chain(a.iter().map(fixed)).collect::<Vec<_>>().join(", ")))); }
         for (i, w) in whole { let t = &self.p.types[i]; for tr in t.traits.iter().filter(|x| used.contains(*x)) {
             let l = Line { id: format!("dyn {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if ::rustlive::fits!({w}; &v, true) {{ ::rustlive::arg!({w}; v, false).map(|a| ::rustlive::own!(&*rt::Of::stay(a) as &'static dyn {tr})) }} else {{ None }}));"), alt: None };
             if ok(&l) { self.ways.borrow_mut().insert(format!("dyn {tr} {}", t.key)); tail.entry(t.module.clone()).or_default().1.push_str(&mark(&l)); }
@@ -2164,7 +2191,7 @@ impl Gen {
             for t in &self.p.types { for v in &t.variants { for x in &v.ftypes { add(&t.module, x); } } }
             for f in self.p.fns.iter().filter(|f| !self.p.is_test(&f.module)) { for a in &f.sig.inputs { if let FnArg::Typed(a) = a { add(&f.scope, &a.ty); } } add(&f.scope, &Self::ret(&f.sig)); }
             // What other crates want: `hbs.register_helper("toc", Box::new(Toc))`.
-            let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+            let n = self.names(HashSet::new());
             for p in self.calls.iter().flat_map(|c| &c.params).filter(|p| p.starts_with("std::boxed::Box<dyn ")) { if let Some(t) = clean(p, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { add("", &t); } }
             out
         };
@@ -2182,14 +2209,20 @@ impl Gen {
             if ok(&l) { self.ways.borrow_mut().insert(format!("box {key} {}", t.key)); tail.entry(at.clone()).or_default().1.push_str(&mark(&l)); }
         } }
         // And those that rustc saw, whichever way they come to the trait.
-        let n = Names { top: self.top.clone(), generics: HashSet::new(), alias: &self.alias };
+        let n = self.names(HashSet::new());
         // A closure of ours, or a function, in a box: `Box<dyn Fn(i32) -> i32>`. Whoever has it calls us back.
         for to in self.coerced.iter().filter(|c| (c.0.contains("{closure") || c.0.contains("fn(") && c.0.contains(" {")) && c.1.contains("Fn") && !c.1.contains("std::marker::Send")).map(|c| &c.1).collect::<BTreeSet<_>>() {
-            let Some(b) = clean(to, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|b| matches!(ty_name(b).as_str(), "Box" | "Rc" | "Arc")) else { continue };
-            let Some((_, ps, r, _)) = args(&b).first().and_then(dyn_fn) else { continue };
+            let Some(b) = clean(to, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|b| matches!(ty_name(b).as_str(), "Box" | "Rc" | "Arc") || matches!(b, Type::Reference(r) if r.mutability.is_none() && dynamic(&r.elem))) else { continue };
+            let Some((tr, ps, r, _)) = (if let Type::Reference(r) = &b { dyn_fn(&r.elem) } else { args(&b).first().and_then(dyn_fn) }) else { continue };
             let Some(back) = from_v(&r, "v") else { continue };
             let list = ps.iter().enumerate().map(|(k, p)| format!("x{k}: {}", txt(p).replace("'static", "'_"))).collect::<Vec<_>>().join(", ");
-            let vals = ps.iter().enumerate().map(|(k, p)| to_v(p, &format!("x{k}"))).collect::<Vec<_>>().join(", ");
+            // `&Token<'_>`: it is only lent, for as long as the closure runs.
+            let vals = ps.iter().enumerate().map(|(k, p)| if txt(p).contains('\'') { let t = forever(p); to_v(&syn::parse_str(&t).unwrap_or(p.clone()), &format!("(unsafe {{ rt::Of::recast::<{t}>(x{k}) }})")) } else { to_v(p, &format!("x{k}")) }).collect::<Vec<_>>().join(", ");
+            // `&|t| t == x`, for as long as the call takes.
+            if let Type::Reference(_) = &b {
+                let l = Line { id: format!("closure {}", fixed(&b)), code: format!("r.dyns.push(({tr:?}, |v| if matches!(&v, V::Clo(_) | V::FnP(_) | V::Ctor(..)) {{ let f = rt::Kept::new(v); Some(::rustlive::own!(rt::lent_fn(move |{list}| rt::callback(&crate::__live::ME, &f, || vec![{vals}], |v| {back})) as {})) }} else {{ None }}));", forever(&b)), alt: None };
+                if ok(&l) { reg += &mark(&l); } continue;
+            }
             let (key, p, b) = (box_key(&b), match ty_name(&b).as_str() { "Rc" => "::std::rc::Rc", "Arc" => "::std::sync::Arc", _ => "::std::boxed::Box" }, fixed(&b));
             let l = Line { id: format!("closure {b}"), code: format!("r.boxes.push(({key:?}, |v| if matches!(&v, V::Clo(_) | V::FnP(_) | V::Ctor(..)) {{ let f = rt::Kept::new(v); Some(::rustlive::own!({p}::new(move |{list}| rt::callback(&crate::__live::ME, &f, || vec![{vals}], |v| {back})) as {b})) }} else {{ None }}));"), alt: None };
             if ok(&l) { reg += &mark(&l); }
@@ -2228,7 +2261,7 @@ impl Gen {
         }
         // Those that rustc did not let us open.
         for t in self.p.types.iter().filter(|t| matches!(t.src, Some(Item::Struct(_) | Item::Enum(_))) && !self.p.is_test(&t.module)) { if !whole_any.contains(&*t.key) && !(only_lifetimes(match &t.src { Some(Item::Struct(s)) => &s.generics, Some(Item::Enum(s)) => &s.generics, _ => unreachable!() }) && self.p.mods.contains(&t.module) && self.conv(t, None, false).filter(ok).is_some()) { let _ = write!(reg, "r.closed.insert({:?});", t.key); } }
-        for (t, a) in &self.insts() { let t = &self.p.types[*t]; if whole_any.contains(&*t.key) { continue; } if let Some(l) = self.conv(t, Some(a), false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); } }
+        for (t, a) in self.insts() { let t = &self.p.types[*t]; if whole_any.contains(&*t.key) { continue; } if let Some(l) = self.conv(t, Some(a), false).filter(ok) { sum.types += 1; tail.entry(t.module.clone()).or_default().0.push_str(&mark(&l)); } }
         for f in &self.p.fns {
             if self.p.is_test(&f.module) || f.body.brace_token.span.open().byte_range().end == 0 { continue; }
             sum.fns += 1;
@@ -2598,30 +2631,47 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     // What another rustlive generated and rustc rejected says nothing about ours.
     let me = std::env::current_exe().and_then(|p| p.metadata()).ok().and_then(|m| Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())));
     let stamp = format!("{} {:x} {}", env!("CARGO_PKG_VERSION"), crate::ws::hash(&me), rustc_version());
-    struct Part { g: Gen, /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, /** Something was rejected since we last wrote it. */ stale: bool }
-    let (mut parts, kin) = (vec![], base.join("kin"));
+    /// What is known of a crate here. All else is with the thread that writes it, for good: its syntax tree cannot be shared.
+    struct Part { /** What rustc does not take. What it rejected last time it will reject again: start from there. */ bad: HashSet<String>, sum: Option<Summary>, report: BTreeMap<String, String>, /** Something was rejected since we last wrote it. */ stale: bool }
+    let (mut parts, mut cfgs, kin) = (vec![], vec![], base.join("kin"));
     for (u, stamps) in ws.units.iter().zip(&stamps) {
-        let (from, base) = (u.code_in(&next), base.join(&u.at));
-        crate::ws::follow(&from, &base.join("src"), |_| true)?;
+        let base = base.join(&u.at);
+        crate::ws::follow(&u.code_in(&next), &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
-        let cfgs = ws.cfgs(u); put(&base.join("cfg.txt"), &cfgs)?;
-        if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&cfgs, Some(false))))?; }
-        let mut g = Gen::new(&base.join("src"), ws.src(u), u, &cfgs, read_dump(&ws.memory(u).join("dump"))?)?;
-        g.alias = aliases(ws, u, &next);
-        g.kin = g.p.abroad(&outlines(u, &kin));
-        g.verbose = verbose;
-        // Files that get something added are written later.
-        let ours: HashSet<PathBuf> = g.src.keys().map(|f| from.join(f.strip_prefix(&g.root).unwrap())).collect();
-        crate::ws::follow(&from, &u.code_in(&app), |f| !ours.contains(f))?;
+        let c = ws.cfgs(u); put(&base.join("cfg.txt"), &c)?;
+        if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
+        cfgs.push(c);
         let old = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default();
         let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
-        parts.push(Part { g, bad, sum: None, stale: true });
+        parts.push(Part { bad, sum: None, report: BTreeMap::new(), stale: true });
     }
     step("parsing and names");
+    let alias = ws.units.first().map_or_else(HashMap::new, |u| aliases(ws, u, &next));
+    let writer = Writer { ws, base: &base, app: &app, next: &next, kin: &kin, cfgs: &cfgs, alias: &alias, stamp: &stamp, verbose };
+    let mut most: Vec<(u64, usize)> = ws.units.iter().enumerate().map(|(k, u)| (std::fs::read_dir(ws.memory(u).join("dump")).map_or(0, |l| l.flatten().map(|f| f.metadata().map_or(0, |m| m.len())).sum()), k)).collect();
+    most.sort(); let first = std::sync::Mutex::new(most);
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ws.units.len()).max(1);
+    std::thread::scope(|scope| {
+    let (say, said) = std::sync::mpsc::channel::<(usize, usize, Res<(Summary, BTreeMap<String, String>)>)>();
+    let mut to = vec![];
+    for me in 0..n {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, HashSet<String>)>(); to.push(tx);
+        let (say, first, writer) = (say.clone(), &first, &writer); let bads: Vec<HashSet<String>> = parts.iter().map(|p: &Part| p.bad.clone()).collect();
+        let write = move |k: usize, mine: &mut HashMap<usize, Gen>, bad: &HashSet<String>| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| writer.write(k, mine, bad))).unwrap_or_else(|_| Err(format!("writing wrappers for {} went wrong", ws.units[k].name)));
+        std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(scope, move || {
+            let mut mine: HashMap<usize, Gen> = HashMap::new();
+            // The largest first, and each thread keeps those that it took.
+            loop { let Some((_, k)) = first.lock().unwrap().pop() else { break }; if say.send((me, k, write(k, &mut mine, &bads[k]))).is_err() { return; } }
+            for (k, bad) in rx { if say.send((me, k, write(k, &mut mine, &bad))).is_err() { return; } }
+        }).map_err(|e| e.to_string())?;
+    }
+    drop(say); let mut whose = vec![0; ws.units.len()];
     // 2 and 3. Write, check, drop what rustc rejects, repeat.
     for round in 0..60 {
         let t = std::time::Instant::now();
-        for (u, p) in ws.units.iter().zip(&mut parts) { if p.stale { p.g.report.borrow_mut().clear(); p.sum = Some(p.g.write(ws, u, &app, &p.bad)?); p.stale = false; } }
+        let mut wait = 0;
+        for (k, p) in parts.iter_mut().enumerate() { if p.stale { p.stale = false; wait += 1; if round > 0 { let _ = to[whose[k]].send((k, p.bad.clone())); } } }
+        for _ in 0..wait { let (who, k, r) = said.recv().map_err(|_| "a thread that writes wrappers is gone")?; whose[k] = who; let (sum, report) = r?; parts[k].sum = Some(sum); parts[k].report = report; }
         let wrote = t.elapsed();
         step("writing wrappers");
         let mut c = Command::new("cargo");
@@ -2634,7 +2684,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         if r.status.success() {
             let mut sum = Summary { fns: 0, entry: 0, types: 0, calls: 0, consts: 0, dropped: 0 };
             for (u, p) in ws.units.iter().zip(&parts) {
-                for (k, w) in p.g.report.borrow().iter() { eprintln!("not live: {}{k}: {w}", match ws.title(u) { t if t.is_empty() => t, t => t + "::" }); }
+                for (k, w) in &p.report { eprintln!("not live: {}{k}: {w}", match ws.title(u) { t if t.is_empty() => t, t => t + "::" }); }
                 let mut l: Vec<&str> = p.bad.iter().map(|s| s.as_str()).collect(); l.sort();
                 put(&ws.memory(u).join("rejected.txt"), &format!("{stamp}\n{}\n", l.join("\n")))?;
                 let s = p.sum.as_ref().unwrap();
@@ -2673,6 +2723,48 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         if !news { return Err(format!("generated code does not compile:\n{}", first.into_values().next().unwrap_or_else(|| String::from_utf8_lossy(&r.stderr).into_owned()))); }
     }
     Err("gave up after 60 rounds".into())
+    })
+}
+/// Reads what rustc said of a crate, and writes the copy with the wrappers.
+struct Writer<'a> { ws: &'a Ws, base: &'a Path, app: &'a Path, next: &'a Path, kin: &'a Path, cfgs: &'a [String], alias: &'a HashMap<(String, String), String>, stamp: &'a str, verbose: bool }
+impl Writer<'_> {
+    fn write(&self, k: usize, mine: &mut HashMap<usize, Gen>, bad: &HashSet<String>) -> Res<(Summary, BTreeMap<String, String>)> {
+        let u = &self.ws.units[k]; let (from, to, base) = (u.code_in(self.next), u.code_in(self.app), self.base.join(&u.at));
+        // With the same to start from, the same comes out. It says so in two places: next to what the
+        // interpreter reads, and in the copy, which may have been written for another base since.
+        let (here, there) = (base.join("wrote.txt"), self.ws.out.join("wrote").join(&u.name)); let id = self.id(k, bad);
+        if !mine.contains_key(&k) { if let (Ok(a), Ok(b)) = (std::fs::read_to_string(&here), std::fs::read_to_string(&there)) { if a == b { let mut l = a.lines(); if l.next() == Some(&id) { if let Some(sum) = l.next().and_then(Summary::read) {
+            let ours: HashSet<PathBuf> = l.map(|f| from.join(f)).collect();
+            crate::ws::follow(&from, &to, |f| !ours.contains(f))?;
+            return Ok((sum, BTreeMap::new()));
+        } } } } }
+        let _ = (std::fs::remove_file(&here), std::fs::remove_file(&there));
+        let g = match mine.entry(k) { std::collections::hash_map::Entry::Occupied(g) => g.into_mut(), std::collections::hash_map::Entry::Vacant(e) => {
+            let mut g = Gen::new(&base.join("src"), self.ws.src(u), u, &self.cfgs[k], read_dump(&self.ws.memory(u).join("dump"))?)?;
+            g.alias = self.alias.clone();
+            g.kin = g.p.abroad(&outlines(u, self.kin));
+            g.verbose = self.verbose;
+            // Files that get something added are written later.
+            let ours: HashSet<PathBuf> = g.src.keys().map(|f| from.join(f.strip_prefix(&g.root).unwrap())).collect();
+            crate::ws::follow(&from, &to, |f| !ours.contains(f))?;
+            e.insert(g)
+        } };
+        g.report.borrow_mut().clear();
+        let sum = g.write(self.ws, u, self.app, bad)?;
+        let text = format!("{id}\n{}\n{}", sum.line(), g.src.keys().map(|f| format!("{}\n", f.strip_prefix(&g.root).unwrap().display())).collect::<String>());
+        put(&here, &text)?; put(&there, &text)?;
+        let report = g.report.borrow().clone(); Ok((sum, report))
+    }
+    /// All that it depends on.
+    fn id(&self, k: usize, bad: &HashSet<String>) -> String {
+        let u = &self.ws.units[k]; let base = self.base.join(&u.at);
+        let mut src = vec![]; files(&base.join("src"), &mut src); src.sort();
+        let src: Vec<(PathBuf, Vec<u8>)> = src.into_iter().map(|f| { let t = std::fs::read(&f).unwrap_or_default(); (f, t) }).collect();
+        let mut dump: Vec<(std::ffi::OsString, u64, u128)> = std::fs::read_dir(self.ws.memory(u).join("dump")).into_iter().flatten().flatten().filter_map(|f| { let m = f.metadata().ok()?; Some((f.file_name(), m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())) }).collect(); dump.sort();
+        let mut alias: Vec<_> = self.alias.iter().collect(); alias.sort(); let mut bad: Vec<&String> = bad.iter().collect(); bad.sort();
+        let own = std::fs::read(self.ws.root.join(&u.at).join("Cargo.toml")).unwrap_or_default();
+        format!("{:x} {}", crate::ws::hash(&(src, dump, alias, bad, outlines(u, self.kin), &self.cfgs[k], self.ws.toml(u), own)), crate::ws::hash(&(self.stamp, self.app, self.ws.src(u), self.verbose, (&u.name, &u.at, &u.code, &u.top, u.lib, &u.alone, &u.kin))))
+    }
 }
 /// What the crates that `u` uses have, as far as `u` can know.
 fn outlines(u: &Unit, kin: &Path) -> Vec<(String, String)> { u.kin.iter().map(|n| (n.clone(), std::fs::read_to_string(kin.join(format!("{n}.rs"))).unwrap_or_default())).collect() }

@@ -287,7 +287,7 @@ pub fn boxes(name: &str) -> bool {
     let has = |g: &Reg| g.boxes.iter().any(|b| b.0 == name); local().map_or(false, |l| has(&l)) || has(&reg()) }
 pub fn dyn_ok(name: &str, v: &V) -> bool {
     // Rustc saw one of these become that.
-    let seen = || reg().dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some());
+    let seen = || { let n = lent_fns(); let r = reg().dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some()); drop(lent_since(n)); r };
     let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name) || seen(), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)) || seen(), _ => return seen() };
     let p = current();
     p.ty_id(key).map_or(false, |i| p.implements(i, name)) || seen()
@@ -810,6 +810,10 @@ fn call_back(me: &'static Me, f: &Kept, a: &mut dyn FnMut() -> Vec<V>, back: &mu
     let mut run = || { let mut i = In::new(f.1.clone(), Rc::new(Auto::default())); i.live = true; callback_in(&mut i, f, a, back) };
     if room() { run() } else { roomy(run).unwrap_or_else(|| panic!("stack overflow")) }
 }
+thread_local!(/** Closures of ours that are lent as a `&dyn Fn()`. Who made one takes it from here, or it stays. */ static LENT_FNS: RefCell<Vec<Box<dyn std::any::Any>>> = const { RefCell::new(vec![]) });
+pub fn lent_fns() -> usize { LENT_FNS.with(|l| l.borrow().len()) }
+pub fn lent_since(n: usize) -> Vec<Box<dyn std::any::Any>> { LENT_FNS.with(|l| { let mut l = l.borrow_mut(); if l.len() > n { l.split_off(n) } else { vec![] } }) }
+pub fn lent_fn<F: 'static>(f: F) -> &'static F { let b = Box::new(f); let p: *const F = &*b; LENT_FNS.with(|l| l.borrow_mut().push(b)); unsafe { &*p } }
 /// A closure that compiled code has, with the program that it belongs to.
 pub struct Kept(V, Rc<Prog>);
 impl Kept { pub fn new(v: V) -> Kept { Kept(v, current()) } }

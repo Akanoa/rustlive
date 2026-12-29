@@ -313,6 +313,14 @@ impl Raw {
         if !intact(&v) { let n = unsafe { see_at(p, false, vt) }; let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
         p
     }
+    /// The same, and it is found in there from now on: `a.doc as *const _ == b.doc as *const _`.
+    #[inline(never)]
+    pub fn placed(self) -> *mut () {
+        let v = look(self.v.clone()); if self.is_there() || !matches!(v, V::D(_)) || self.vt.open.is_none() { return self.stays(); }
+        let vt = self.vt; let p = self.out(); let e = Ext::owned(p, vt);
+        if let V::Ext(n) = &e { n.keep(); if let Some(seen) = n.open() { if let V::D(_) = seen { graft(&v, seen); n.shows(v.clone()); has_place(&v, &e); } } }
+        std::mem::forget(e); p
+    }
     /// And if nobody knows for how long.
     #[inline(never)]
     pub fn stays_there(self) -> Option<*mut ()> { let a = self.kept(); if a.is_there() { Some(a.stays()) } else { None } }
@@ -462,7 +470,7 @@ pub fn slice_at(p: *mut (), v: V, t: &'static Rows, from: &dyn Fn(V, *mut ()) ->
 /// The arguments of a call, one after the other. What compiled code only borrows is in here until
 /// the result is a value of ours, and goes back then.
 pub struct Args { l: std::vec::IntoIter<V>, /** What the result may borrow from. */ own: Option<std::rc::Rc<Vec<V>>>, tied: bool, held: Vec<Held> }
-enum Held { One(#[allow(dead_code)] Raw), Many(#[allow(dead_code)] Slice), Text(#[allow(dead_code)] Str), Touch(#[allow(dead_code)] Touch) }
+enum Held { Fns(#[allow(dead_code)] Vec<Box<dyn std::any::Any>>), One(#[allow(dead_code)] Raw), Many(#[allow(dead_code)] Slice), Text(#[allow(dead_code)] Str), Touch(#[allow(dead_code)] Touch) }
 impl Drop for Args { #[inline(never)] fn drop(&mut self) { while let Some(x) = self.held.pop() { drop(x); } } }
 /// It is a `&mut`.
 pub const MUT: u32 = 1;
@@ -493,7 +501,14 @@ impl Args {
     #[inline(never)] pub fn lend(&mut self) -> Lent { lend_to(self.own.take()) }
     /// By value.
     pub fn get<X>(&mut self) -> Option<X> { made!(|p| self.get_at(p, table::<X>())) }
-    #[inline(never)] unsafe fn get_at(&mut self, p: *mut (), vt: &'static Vt) -> bool { let Some(v) = self.l.next() else { return false }; make_at(p, v, vt) }
+    #[inline(never)] unsafe fn get_at(&mut self, p: *mut (), vt: &'static Vt) -> bool {
+        let Some(v) = self.l.next() else { return false }; let n = lent_fns(); let ok = make_at(p, v, vt);
+        // For the time of the call. If something may still have it after that, it stays.
+        let l = lent_since(n); if !l.is_empty() { if self.tied || !vt.rust().starts_with("&dyn ") { std::mem::forget(l); } else { self.held.push(Held::Fns(l)); } }
+        ok
+    }
+    /// The same if nobody knows for how long.
+    pub fn kept<X>(&mut self) -> Option<X> { let was = std::mem::replace(&mut self.tied, true); let r = self.get(); self.tied = was; r }
     /// A text, for the time of the call or of its result.
     #[inline(never)] pub fn text<'a>(&mut self, how: u32) -> Option<&'a str> {
         let v = self.l.next()?; if how & EVER != 0 { return leak(&v); }

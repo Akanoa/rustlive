@@ -888,6 +888,8 @@ fn note_went(old: &V, new: &V, copy: bool) -> bool {
     if held > 1 { WENT.with(|w| { let mut w = w.borrow_mut(); if w.len() > 32 && w.len().is_power_of_two() { w.retain(|_, x| x.0.up().is_some()); } w.insert(p, (o, n, copy)); }); WENT_ANY.with(|w| w.set(true)); }
     true
 }
+/// `v` has a place in memory now, for good.
+pub(crate) fn has_place(v: &V, at: &V) { let _v = v.clone(); note_went(v, at, false); }
 /// It was not only taken out of here some time ago: this `flush` has put it there.
 fn put_now(v: &V) -> bool {
     let id = FLUSH.with(|f| f.get().1);
