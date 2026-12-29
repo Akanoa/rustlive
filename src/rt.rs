@@ -448,7 +448,7 @@ pub struct Setup { /** Built as a test. */ pub test: bool, /** The crate, if the
 static STAY: std::sync::OnceLock<fn(Task)> = std::sync::OnceLock::new();
 /// A crate that can be edited, with its own program, types and functions: `lib::Config`
 /// is something else in every crate.
-struct Unit { setup: Setup, /** The edited functions as of some generation, so that threads which never reach one of them do not have to load the program. */ hot: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> }
+struct Unit { setup: Setup, /** Nothing in it was edited, and nothing will be. */ same: std::sync::atomic::AtomicBool, /** The edited functions as of some generation, so that threads which never reach one of them do not have to load the program. */ hot: std::sync::RwLock<(u64, std::collections::BTreeSet<String>)> }
 static APPS: std::sync::RwLock<Vec<&'static Unit>> = std::sync::RwLock::new(vec![]);
 /// Every crate has one of these, and its generated code hands it to us.
 pub struct Me(std::sync::atomic::AtomicUsize, /** What others call the crate. */ &'static str);
@@ -641,9 +641,18 @@ fn say_once(what: &str, more: &str) {
     if s.1.insert(what.into()) { say(format!("{what}{more}")); }
 }
 
+/// Tests that were built before the last edit: the file that gets the reason if they cannot do without a build.
+fn testing() -> Option<&'static Path> { static T: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new(); T.get_or_init(|| std::env::var_os("LIVE_TEST").map(|f| f.into())).as_deref() }
+/// Before `main`: is everything that was edited in this crate something for us?
+pub fn ready(on: fn(&'static str) -> bool) {
+    if std::env::var_os("LIVE_TEST").is_none() { return; }
+    let _ = std::panic::catch_unwind(|| { on(""); });
+    // The first test can go on from here.
+    let _ = std::panic::catch_unwind(leave);
+}
 /// Every crate does this when one of its functions is called for the first time.
 pub fn init(me: &'static Me, s: Setup) {
-    let a: &'static Unit = Box::leak(Box::new(Unit { setup: s, hot: Default::default() }));
+    let a: &'static Unit = Box::leak(Box::new(Unit { setup: s, same: Default::default(), hot: Default::default() }));
     let i = { let mut l = APPS.write().unwrap(); l.push(a); l.len() - 1 };
     me.set(i);
     let _in = within(i);
@@ -656,9 +665,12 @@ pub fn init(me: &'static Me, s: Setup) {
     let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
     let seen: Vec<(PathBuf, Option<Stamp>)> = l.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect();
     let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); s.map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || std::fs::read(f).ok() == std::fs::read(base.join(r)).ok() };
-    if !seen.iter().all(same) { GEN.fetch_add(1, Relaxed); }
+    let edited = !seen.iter().all(same);
+    if edited { GEN.fetch_add(1, Relaxed); }
+    // Nothing changes any more while tests run, so there is nothing to do for this crate.
+    if testing().is_some() && !edited { a.same.store(true, Release); }
     FILES.lock().unwrap().extend(seen.into_iter().map(|x| { let old = same(&x); Source { base: base.join(x.0.strip_prefix(&src).unwrap()), at: x.0, stamp: x.1, edited: !old } }));
-    if i > 0 { return; }
+    if i > 0 || testing().is_some() { return; }
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_millis(1));
         let mut new = false;
@@ -818,7 +830,7 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
     if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { return Err("uses a call that needs a new type".into()); }
     check(p, i, g)?;
     // It could be tried. But with a compiler at hand, what is not certain can wait for it.
-    if std::env::var_os("LIVE_PATCH").is_some() { if let Some(w) = crate::sure::known(p, f).unsure.first() { return Err(format!("does something new: {w}")); } }
+    if std::env::var_os("LIVE_PATCH").is_some() || testing().is_some() { if let Some(w) = crate::sure::known(p, f).unsure.first() { return Err(format!("does something new: {w}")); } }
     Ok(None)
 }
 /// The source as it was built.
@@ -841,6 +853,7 @@ fn is_live(me: &'static Me, key: &'static str) -> bool {
     // What is dropped now had been there before us. It goes the way that it was compiled.
     if OVER.with(|o| o.get()) { return false; }
     let app = app();
+    if app.same.load(Acquire) { return false; }
     { let h = app.hot.read().unwrap(); if h.0 == GEN.load(Relaxed) && !h.1.contains(key) { return false; } }
     let p = current();
     LIVE.with(|l| if let Some(l) = mine(&mut l.borrow_mut()) { let mut h = app.hot.write().unwrap(); if h.0 < l.gen { *h = (l.gen, p.fns.iter().filter(|f| f.live.get()).map(|f| f.key.clone()).collect()); } });
@@ -905,6 +918,7 @@ struct Auto { y: Cell<Option<*const Yielder<Option<V>, Fut>>>, last: RefCell<Str
 pub fn needs(what: &str) { rebuild(what); }
 /// Asks for a rebuild. `rustlive hybrid <dir> run` is waiting for this.
 fn rebuild(why: &str) {
+    if let Some(f) = testing() { let _ = std::fs::write(f, why); std::process::exit(9); }
     if BROKEN.load(Relaxed) == GEN.load(Relaxed) { return say_once("keeping the previous version", ""); }
     say_once(&format!("needs a rebuild: {why}"), ""); if let Some(f) = std::env::var_os("LIVE_ERRORS") { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(f) { let _ = writeln!(f, "{}", why.replace('\n', " ")); } } if let Some(f) = std::env::var_os("LIVE_REBUILD") { let _ = std::fs::write(f, why); WANTED.store(GEN.load(Relaxed), Relaxed); } }
 /// For which edit there will be a new version.

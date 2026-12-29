@@ -129,12 +129,43 @@ fn supervise(mut ws: Arc<Ws>, dir: &Path, args: &[String]) -> i32 {
 /// The folder with the source as it was built.
 const BASE: &str = "base";
 
+/// What cargo gets for `rustlive hybrid <dir> test ...`.
+fn told(a: &[String]) -> Vec<String> {
+    let mut args = a.to_vec();
+    // Examples in comments are compiled by rustdoc, which does not know about us.
+    if args[0] == "test" && !args.iter().take_while(|a| *a != "--").any(|a| ["--lib", "--bin", "--test", "--example", "--doc", "--all-targets"].iter().any(|x| a.starts_with(x))) { args.insert(1, "--tests".into()); }
+    args
+}
+/// Tests that are there already, with what was edited since. `None`: that is not enough, build them.
+fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Option<i32> {
+    // Somebody wants to know what the interpreter does.
+    if ["LIVE", "LIVE_TRACE", "LIVE_ERRORS"].iter().any(|v| std::env::var_os(v).is_some()) || a.iter().take_while(|a| *a != "--").any(|a| a == "--no-run" || a == "--doc") { return None; }
+    let (base, same) = rustlive::quick::only_functions(ws, &rustlive::gen::who())?;
+    let (out, flag) = (&ws.out, ws.out.join("untested"));
+    let _ = std::fs::remove_file(&flag);
+    // The interpreter does not check types. rustc does, at the same time.
+    let look = { let ws = ws.clone(); std::thread::spawn(move || if same { Ok(()) } else { ws.look().map(|_| ()) }) };
+    let mut c = std::process::Command::new("cargo");
+    c.current_dir(out.join("app").join(&ws.main().at)).args(told(a)).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", keep).env("LIVE_TEST", &flag).env("LIVE_BASE", &base).stderr(std::process::Stdio::piped());
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("CARGO_TERM_COLOR").is_none() { c.env("CARGO_TERM_COLOR", "always"); }
+    let mut c = c.spawn().ok()?;
+    // What cargo has to say about tests that ended for a build is of no interest.
+    let (mut said, mut b) = (c.stderr.take()?, [0; 4096]);
+    while let Ok(n) = std::io::Read::read(&mut said, &mut b) { if n == 0 { break; } if !flag.exists() { let _ = std::io::stderr().write_all(&b[..n]); } }
+    let r = c.wait().map_or(1, |s| s.code().unwrap_or(1));
+    let look = look.join().unwrap_or_else(|_| Err("checking the source went wrong".into()));
+    if let Ok(why) = std::fs::read_to_string(&flag) { eprintln!("[rustlive] building the tests: {why}"); return None; }
+    if let Err(e) = look { eprintln!("[rustlive] {e}"); return Some(101); }
+    Some(r)
+}
+
 /// `rustlive hybrid <crate dir> [cargo command...]`: generate, then run cargo on the result.
 fn hybrid(a: &[String]) -> i32 {
     let Some(dir) = a.first() else { eprintln!("usage: rustlive hybrid <crate dir> [run|build|test ...]"); return 2; };
     let dir = PathBuf::from(dir);
     let t = Instant::now();
     let ws = match Ws::find(&dir) { Ok(w) => Arc::new(w), Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
+    if a.get(1).map_or(false, |c| c == "test") { match ws.keeper(false) { Ok(k) => if let Some(r) = tests(&ws, &a[1..], &k) { return r; }, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } } }
     match rustlive::gen::generate(&ws, BASE, a.get(1).map_or(false, |c| c == "run" || c == "build"), std::env::var_os("LIVE_LOG").is_some()) {
         Ok(s) => eprintln!("[rustlive] {} of {} functions{} can be edited live. Generated {} calls, {} constants, {} types; {} rejected by rustc. {:.1} s", s.entry, s.fns, if ws.units.len() > 1 { format!(" in {} crates", ws.units.len()) } else { String::new() }, s.calls, s.consts, s.types, s.dropped, t.elapsed().as_secs_f64()),
         Err(e) => { eprintln!("[rustlive] {e}"); return 1; }
@@ -144,10 +175,7 @@ fn hybrid(a: &[String]) -> i32 {
     if a[1] == "run" { return supervise(ws, &dir, &a[2..]); }
     let keep = match ws.keeper(false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
     let out = &ws.out;
-    let mut args = a[1..].to_vec();
-    // Examples in comments are compiled by rustdoc, which does not know about us.
-    if args[0] == "test" && !args.iter().take_while(|a| *a != "--").any(|a| ["--lib", "--bin", "--test", "--example", "--doc", "--all-targets"].iter().any(|x| a.starts_with(x))) { args.insert(1, "--tests".into()); }
-    std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(&args).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
+    std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(told(&a[1..])).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
 }
 
 fn real() -> i32 {
