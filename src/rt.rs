@@ -648,8 +648,37 @@ fn testing() -> Option<&'static Path> { static T: std::sync::OnceLock<Option<Pat
 pub fn ready(on: fn(&'static str) -> bool) {
     if std::env::var_os("LIVE_TEST").is_none() { return; }
     let _ = std::panic::catch_unwind(|| { on(""); });
+    // Compiled code only knows the lines that it was built from, and tests are often below what was edited.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let was = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |i| {
+            was(i);
+            if let Some((f, n)) = i.location().and_then(|l| Some((l.file(), now_at(l.file(), l.line() as usize)?))) { eprintln!("That is {f}:{n} since the last edit."); }
+        }));
+    });
     // The first test can go on from here.
     let _ = std::panic::catch_unwind(leave);
+}
+/// Where this line of a file is now, if it is somewhere else than it was.
+fn now_at(file: &str, line: usize) -> Option<usize> {
+    let (was, now) = { let l = FILES.try_lock().ok()?; let f = l.iter().find(|f| f.edited && f.at.ends_with(file))?; (std::fs::read_to_string(&f.base).ok()?, std::fs::read_to_string(&f.at).ok()?) };
+    moved(&was, &now, line).filter(|n| *n != line)
+}
+fn moved(was: &str, now: &str, line: usize) -> Option<usize> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (was.lines().collect(), now.lines().collect());
+    let same = a.iter().zip(&b).take_while(|x| x.0 == x.1).count();
+    if line <= same { return Some(line); }
+    let end = a[same..].iter().rev().zip(b[same..].iter().rev()).take_while(|x| x.0 == x.1).count();
+    if line > a.len() - end { return Some(line + b.len() - a.len()); }
+    // Between two edits: the only one that reads like this.
+    let text = a.get(line - 1)?; let mut l = b.iter().enumerate().filter(|x| x.1 == text); match (l.next(), l.next()) { (Some(x), None) => Some(x.0 + 1), _ => None }
+}
+#[test] fn lines_after_an_edit() {
+    let was = "a\nb\nc\nd\ne\n";
+    assert_eq!((1..=5).map(|n| moved(was, "a\nb\nx\ny\nc\nd\ne\n", n)).collect::<Vec<_>>(), [Some(1), Some(2), Some(5), Some(6), Some(7)]);
+    assert_eq!((1..=5).map(|n| moved(was, "a\nx\nc\nc2\nd\ny\n", n)).collect::<Vec<_>>(), [Some(1), None, Some(3), Some(5), None]);
+    assert_eq!((1..=5).map(|n| moved(was, "a\nd\ne\n", n)).collect::<Vec<_>>(), [Some(1), None, None, Some(2), Some(3)]);
 }
 /// Every crate does this when one of its functions is called for the first time.
 pub fn init(me: &'static Me, s: Setup) {
