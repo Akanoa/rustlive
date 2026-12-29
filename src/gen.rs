@@ -523,37 +523,28 @@ fn put_v(t: &Type, p: &str, v: &str) -> String { format!("rt::Of::put({p}, {v}, 
 /// How to look into one of the types above.
 fn shape_vt(t: &Type) -> String {
     let a = args(t);
-    let list = |t: &Type| format!("|x| {}", list_v("x.iter()", &see(t, "x", "false")));
+    // Of a list or a map, each element is looked at by itself.
+    let of = |x: &Type, sh: &str| format!("|x| {}, |x, v| rt::Of::put(x, v, |x| {}, {}), {}", see(x, "x", sh), see(x, "x", "false"), from_or_none(x), from_or_none(x));
+    let row = |x: &Type, sh: &str| format!("::rustlive::shape!({}; row ::rustlive::row!({}; {}))", fixed(t), forever(t), of(x, sh));
+    let book = |k: &Type, x: &str| format!("::rustlive::shape!({}; book ::rustlive::book!({}; |k| {}, {}; {x}))", fixed(t), forever(t), ref_v(k, "k"), from_or_none(k));
     let (open, store) = match t {
         Type::Tuple(p) => {
             let n = p.elems.len();
             let l = |f: &dyn Fn(usize, &Type) -> String| p.elems.iter().enumerate().map(|(i, t)| f(i, t)).collect::<String>();
             (format!("|x| tuple(vec![{}])", l(&|i, t| see(t, &format!("(&x.{i})"), "false") + ", ")), format!("|x, v| {{ let f = rt::tup_from::<{n}>(v.clone())?; let mut c = false; {} Some(c) }}", l(&|i, t| format!("c |= {}; ", put_v(t, &format!("&mut x.{i}"), &format!("&f[{i}]"))))))
         }
-        Type::Array(s) => (list(&s.elem), format!("|x, v| {{ let V::A(a) = v else {{ return None }}; let _ = a; rt::Of::put_row(x, v, |x| {}, {}) }}", see(&s.elem, "x", "false"), from_or_none(&s.elem))),
-        Type::Reference(r) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; (list(&s.elem), "|_, _| Some(false)".into()) }
-        _ => {
-            let x = &a[0];
-            let (sx, fx) = (see(x, "x", "false"), from_or_none(x));
-            match ty_name(t).as_str() {
-                "Option" => (format!("|x| match x {{ Some(x) => some({sx}), None => none() }}"), format!("|x, v| rt::Of::put_opt(x, v, |x| {sx}, {fx})")),
-                "Result" => (format!("|x| match x {{ Ok(x) => ok({sx}), Err(x) => err({}) }}", see(&a[1], "x", "false")), format!("|x, v| rt::Of::put_res(x, v, |x| {sx}, {fx}, |x| {}, {})", see(&a[1], "x", "false"), from_or_none(&a[1]))),
-                "Vec" => (list(x), format!("|x, v| rt::Of::put_vec(x, v, |x| {sx}, {fx})")),
-                "VecDeque" => (list(x), format!("|x, v| rt::Of::put_deque(x, v, |x| {sx}, {fx})")),
-                "HashMap" | "BTreeMap" => (format!("|x| {}", map_v(t, "(k, x)", "x.iter()", &ref_v(x, "k"), &see(&a[1], "x", "false"), false)), format!("|x, v| rt::Of::put_map(x, v, false, |m| m.len(), |m, k| m.get_mut(k).map(|x| x as *mut _), |m, k, v| {{ m.insert(k, v); }}, {fx}, |x| {}, {})", see(&a[1], "x", "false"), from_or_none(&a[1]))),
-                _ => (format!("|x| {}", map_v(t, "k", "x.iter()", &ref_v(x, "k"), "V::Unit", true)), format!("|x, v| rt::Of::put_map(x, v, true, |m| m.len(), |m, k| if m.contains(k) {{ Some(::std::ptr::NonNull::<()>::dangling().as_ptr()) }} else {{ None }}, |m, k, _| {{ m.insert(k); }}, {fx}, |_| V::Unit, |_| Some(()))")),
-            }
+        Type::Array(s) => return row(&s.elem, "false"),
+        Type::Reference(r) => { let Type::Slice(s) = &*r.elem else { unreachable!() }; return row(&s.elem, "true") }
+        _ => match (ty_name(t).as_str(), a.as_slice()) {
+            ("Option", [x]) => { let (sx, fx) = (see(x, "x", "false"), from_or_none(x)); (format!("|x| match x {{ Some(x) => some({sx}), None => none() }}"), format!("|x, v| rt::Of::put_opt(x, v, |x| {sx}, {fx})")) }
+            ("Result", [x, y]) => { let (sx, fx, sy) = (see(x, "x", "false"), from_or_none(x), see(y, "x", "false")); (format!("|x| match x {{ Ok(x) => ok({sx}), Err(x) => err({sy}) }}"), format!("|x, v| rt::Of::put_res(x, v, |x| {sx}, {fx}, |x| {sy}, {})", from_or_none(y))) }
+            ("Vec" | "VecDeque", [x]) => return row(x, "false"),
+            ("HashMap" | "BTreeMap", [k, x]) => return book(k, &of(x, "false")),
+            (_, [k]) => return book(k, "|_| V::Unit, |_, _| Some(false), |_| Some(())"),
+            _ => unreachable!(),
         }
     };
-    // Of a list, each element is looked at by itself.
-    let one = match t { Type::Array(s) => Some((&*s.elem, "false")), Type::Reference(r) => if let Type::Slice(s) = &*r.elem { Some((&*s.elem, "true")) } else { None }, _ if matches!(ty_name(t).as_str(), "Vec" | "VecDeque") => a.first().map(|x| (x, "false")), _ => None };
-    let row = one.map_or(String::new(), |(x, sh)| format!("; row ::rustlive::row!({}; |x| {}, |x, v| rt::Of::put(x, v, |x| {}, {}), {})", forever(t), see(x, "x", sh), see(x, "x", "false"), from_or_none(x), from_or_none(x)));
-    let book = match (ty_name(t).as_str(), a.as_slice()) {
-        ("HashMap" | "BTreeMap", [k, x]) => format!("; book ::rustlive::book!({}; |k| {}, {}; |x| {}, |x, v| rt::Of::put(x, v, |x| {}, {}), {})", forever(t), ref_v(k, "k"), from_or_none(k), see(x, "x", "false"), see(x, "x", "false"), from_or_none(x), from_or_none(x)),
-        ("HashSet" | "BTreeSet", [k]) => format!("; book ::rustlive::book!({}; |k| {}, {}; |_| V::Unit, |_, _| Some(false), |_| Some(()))", forever(t), ref_v(k, "k"), from_or_none(k)),
-        _ => String::new(),
-    };
-    format!("::rustlive::shape!({}; {open}, {store}{row}{book})", fixed(t))
+    format!("::rustlive::shape!({}; {open}, {store})", fixed(t))
 }
 /// Expression of type `Option<t>` from `v: V`.
 fn from_v(t: &Type, v: &str) -> Option<String> {

@@ -201,6 +201,7 @@ impl<X> std::ops::Deref for List<X> { type Target = [X]; fn deref(&self) -> &[X]
 impl<X> std::ops::DerefMut for List<X> { fn deref_mut(&mut self) -> &mut [X] { match self { List::Vec(a) => a, List::Part(p, _) => unsafe { &mut **p }, List::Ref(..) | List::Lent(_) => panic!("rustlive: a shared slice where a mutable one is needed") } } }
 
 /// The same function. Only the pointer that it gets has another name.
+pub unsafe fn by_table(_: *const ()) -> V { unreachable!() }
 pub const unsafe fn opener<X>(f: fn(&X) -> V) -> Open { std::mem::transmute::<fn(&X) -> V, Open>(f) }
 pub const unsafe fn storer<X>(f: fn(&mut X, &V) -> Option<bool>) -> Store { std::mem::transmute::<fn(&mut X, &V) -> Option<bool>, Store>(f) }
 pub(crate) fn whole_as(v: &V, plain: bool, id: TypeId) -> Option<Got> {
@@ -343,10 +344,16 @@ pub(crate) fn pointing(vt: &'static Vt, next: fn() -> &'static Vt) -> &'static V
 /// The table of a type whose shape we know, but whose parts may be anything: `Vec`,
 /// `Option`, tuples...
 #[macro_export]
-macro_rules! shape { ($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr $(; $kind:ident $row:expr)?) => {{
+macro_rules! shape {
+($t:ty; $kind:ident $table:expr) => {{
+    // How to look into a list or a map is said by its table.
+    const S: &'static $crate::value::Vt = &$crate::value::Vt { open: Some($crate::rt::by_table), $kind: Some($table), ..<$t as $crate::rt::Known>::SHAPED };
+    S
+}};
+($t:ty; |$x:pat_param| $open:expr, |$y:pat_param, $v:pat_param| $store:expr) => {{
     fn open($x: &$t) -> $crate::value::V { $open }
     fn store($y: &mut $t, $v: &$crate::value::V) -> Option<bool> { $store }
-    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), $($kind: Some($row),)? ..<$t as $crate::rt::Known>::SHAPED };
+    const S: &'static $crate::value::Vt = &$crate::value::Vt { prim: None, open: Some(unsafe { $crate::rt::opener::<$t>(open) }), store: Some(unsafe { $crate::rt::storer::<$t>(store) }), ..<$t as $crate::rt::Known>::SHAPED };
     S
 }} }
 /// A value of the interpreter has no lifetime. If one that borrows becomes one, rustc has to

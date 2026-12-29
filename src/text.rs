@@ -96,8 +96,7 @@ impl Text {
     pub fn push_str(&self, t: &str) {
         let there = if let Some(a) = &*self.at.borrow() { if a.of.shared() { None } else { Some((a.p, a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT))) } } else { None };
         let Some((p, V::Ext(x))) = there else { return self.borrow_mut().push_str(t) };
-        unsafe fn cut(p: *mut (), n: usize) { (*(p as *mut String)).truncate(n) }
-        let s = unsafe { &mut *p }; if x.outside() { crate::again::grows(p as *mut (), cut, s.len()); } s.push_str(t);
+        let s = unsafe { &mut *p }; if x.outside() { let n = s.len(); crate::again::undoes(p as *mut (), move || unsafe { (*p).truncate(n) }); } s.push_str(t);
         x.wrote();
     }
     /// Compiled code had a `&mut` to it.

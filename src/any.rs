@@ -55,13 +55,12 @@ fn nobody() -> V { panic!("rustlive: a default method of a trait that was edited
 pub unsafe fn make<X>(p: *mut (), v: V) -> bool { match <X as Shape>::from_v(v) { Some(x) => { std::ptr::write(p as *mut X, x); true } None => false } }
 /// For the types whose shape we know, whatever is in them.
 trait Look: Sized {
-    fn open(x: &Self) -> V;
-    fn store(x: &mut Self, v: &V) -> Option<bool>;
-    /// For a list: how to get to one of its elements.
+    fn open(_: &Self) -> V { unreachable!() }
+    fn store(_: &mut Self, _: &V) -> Option<bool> { unreachable!() }
+    /// Of a list, and of a map or a set. Then this is all that is needed.
     const ROW: Option<Row> = None;
-    /// For a map or a set: how to find a key.
     const BOOK: Option<Book> = None;
-    const LOOK: &'static Vt = &Vt { prim: None, open: Some(unsafe { opener::<Self>(Self::open) }), store: Some(unsafe { storer::<Self>(Self::store) }), row: Self::ROW, book: Self::BOOK, ..<Self as Known>::SHAPED };
+    const LOOK: &'static Vt = &if Self::ROW.is_some() || Self::BOOK.is_some() { Vt { open: Some(by_table), row: Self::ROW, book: Self::BOOK, ..<Self as Known>::SHAPED } } else { Vt { open: Some(unsafe { opener::<Self>(Self::open) }), store: Some(unsafe { storer::<Self>(Self::store) }), ..<Self as Known>::SHAPED } };
 }
 fn there<X: Look>(x: &X, sh: bool) -> V { Ext::lend(x as *const X as *const (), X::LOOK, sh) }
 fn see<X>(x: &X) -> V { Shape::see(x, false) }
@@ -71,7 +70,6 @@ pub fn copied<X>(v: V) -> Option<X> {
     if !matches!(v, V::Ext(_)) && X::TABLE.open.is_some() && X::TABLE.key.is_empty() && X::PLAIN.is_none() { return match v.twin() { Some(v) => Shape::from_v(v), None if may_take() => Shape::from_v(v), None => { note_miss(&v, std::any::type_name::<X>()); None } }; }
     Of::copied(v)
 }
-fn list<'a, X: 'a>(l: impl Iterator<Item = &'a X>, sh: bool) -> V { let mut o = vals(); for x in l { o.push(Shape::see(x, sh)); } arr(o) }
 fn own<X>(l: impl Iterator<Item = X>) -> V { let mut o = vals(); for x in l { o.push(Shape::to_v(x)); } arr(o) }
 
 macro_rules! shape { ([$($g:tt)*] $t:ty, |$x:pat_param| $to:expr, |$v:ident| $from:expr) => {
@@ -82,37 +80,24 @@ macro_rules! shape { ([$($g:tt)*] $t:ty, |$x:pat_param| $to:expr, |$v:ident| $fr
         const TABLE: &'static Vt = <$t as Look>::LOOK;
     }
 } }
-/// The table of a list, see `row!`. `S`: its elements are behind a `&`.
-const fn row<T: List, const S: bool>() -> Row {
-    unsafe fn len<T: List>(p: *const ()) -> usize { (*(p as *const T)).many() }
-    unsafe fn at<T: List>(p: *const (), i: usize) -> *const () { (*(p as *const T)).nth(i) as *const () }
+/// What can be done with an element. `S`: it is behind a `&`.
+const fn elem<X, const S: bool>() -> crate::list::Elem {
     unsafe fn look<X, const S: bool>(p: *const ()) -> V { Shape::see(&*(p as *const X), S) }
     unsafe fn put<X>(p: *mut (), v: &V) -> Option<bool> { Of::put(&mut *(p as *mut X), v, see, from) }
-    unsafe fn add<T: List>(p: *mut (), i: usize, v: V) -> bool { match from::<T::X>(v) { Some(x) => { (*(p as *mut T)).add(i, x); true } None => false } }
-    unsafe fn lose<T: List>(p: *mut (), i: usize, drop: bool) { let x = (*(p as *mut T)).take(i); if !drop { std::mem::forget(x); } }
-    unsafe fn swap<T: List>(p: *mut (), i: usize, j: usize) { (*(p as *mut T)).turn(i, j) }
-    unsafe fn cut<T: List>(p: *mut (), n: usize) { (*(p as *mut T)).cut(n) }
-    unsafe fn some<X>(p: *const (), n: usize) -> V { Shape::to_v(std::slice::from_raw_parts(p as *const X, n)) }
-    unsafe fn some_mut<X>(p: *mut (), n: usize) -> V { Shape::to_v(std::slice::from_raw_parts_mut(p as *mut X, n)) }
-    Row { id: id_of::<T::X>(), size: std::mem::size_of::<T::X>(), len: len::<T>, at: at::<T>, flat: T::FLAT, see: look::<T::X, S>, put: put::<T::X>, add: add::<T>, lose: lose::<T>, cut: cut::<T>, swap: swap::<T>, grows: T::GROWS, some: some::<T::X>, some_mut: some_mut::<T::X>, part: T::PART }
+    unsafe fn make<X>(p: *mut (), v: V) -> bool { match from::<X>(v) { Some(x) => { (p as *mut X).write(x); true } None => false } }
+    crate::list::elem::<X>(look::<X, S>, put::<X>, make::<X>)
 }
-/// The table of a map, see `book!`.
-const fn book<T: Map>() -> Book {
-    unsafe fn len<T: Map>(p: *const ()) -> usize { (*(p as *const T)).many() }
-    unsafe fn find<T: Map>(p: *const (), k: &V) -> Option<Option<*const ()>> { crate::list::asked::<T::K, _>(k, from, |k| (*(p as *const T)).find(k).map(|x| x as *const ())) }
-    unsafe fn each<T: Map>(p: *const (), f: &mut dyn FnMut(V, *const ())) { (*(p as *const T)).each(&mut |k, x| f(key(k), x as *const ())) }
-    unsafe fn look<X>(p: *const ()) -> V { Shape::see(&*(p as *const X), false) }
-    unsafe fn put<X>(p: *mut (), v: &V) -> Option<bool> { Of::put(&mut *(p as *mut X), v, see, from) }
-    unsafe fn add<T: Map>(p: *mut (), k: V, v: V) -> Option<*const ()> { let (k, v) = (from::<T::K>(k)?, from::<T::X>(v)?); Some((*(p as *mut T)).add(k, v) as *const ()) }
-    unsafe fn lose<T: Map>(p: *mut (), k: &V, drop: bool) -> bool { match crate::list::asked::<T::K, _>(k, from, |k| (*(p as *mut T)).take(k)) { Some(Some((_k, x))) => { if !drop { std::mem::forget(x); } true } _ => false } }
-    unsafe fn clear<T: Map>(p: *mut ()) { (*(p as *mut T)).none() }
-    unsafe fn end<T: Map>(p: *const (), last: bool) -> Option<V> { (*(p as *const T)).end(last).map(key) }
-    Book { set: T::SET, sorted: T::SORTED, len: len::<T>, find: find::<T>, each: each::<T>, see: look::<T::X>, put: put::<T::X>, add: add::<T>, lose: lose::<T>, clear: clear::<T>, end: end::<T> }
+/// The table of a list or a map.
+const fn row<T: List>() -> Option<Row> { Some(if T::STILL { crate::list::row::<T>(elem::<T::X, true>()) } else { crate::list::row::<T>(elem::<T::X, false>()) }) }
+const fn book<T: Map>() -> Option<Book> {
+    unsafe fn look<K>(p: *const ()) -> V { key(&*(p as *const K)) }
+    unsafe fn make<X>(p: *mut (), v: V) -> bool { match from::<X>(v) { Some(x) => { (p as *mut X).write(x); true } None => false } }
+    Some(crate::list::book::<T>(crate::list::key::<T::K>(look::<T::K>, make::<T::K>), elem::<T::X, false>()))
 }
 shape!([X] Vec<X>, |x| own(x.into_iter()), |v| Of::vec_from(v, from));
-impl<X> Look for Vec<X> { const ROW: Option<Row> = Some(row::<Self, false>()); fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_vec(x, v, see, from) } }
+impl<X> Look for Vec<X> { const ROW: Option<Row> = row::<Self>(); }
 shape!([X] VecDeque<X>, |x| own(x.into_iter()), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(|l| l.into())));
-impl<X> Look for VecDeque<X> { const ROW: Option<Row> = Some(row::<Self, false>()); fn open(x: &Self) -> V { list(x.iter(), false) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_deque(x, v, see, from) } }
+impl<X> Look for VecDeque<X> { const ROW: Option<Row> = row::<Self>(); }
 shape!([X] Option<X>, |x| match x { Some(x) => some(Shape::to_v(x)), None => none() }, |v| Of::opt_from(v, from));
 impl<X> Look for Option<X> { fn open(x: &Self) -> V { match x { Some(x) => some(see(x)), None => none() } } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_opt(x, v, see, from) } }
 shape!([X, Y] Result<X, Y>, |x| match x { Ok(x) => ok(Shape::to_v(x)), Err(x) => err(Shape::to_v(x)) }, |v| Of::res_from(v, from, from));
@@ -120,17 +105,11 @@ impl<X, Y> Look for Result<X, Y> { fn open(x: &Self) -> V { match x { Ok(x) => o
 
 macro_rules! map { ($made:ident [$($g:tt)*] $t:ty, $k:ty, $x:ty) => {
     shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for (k, x) in x { m.push((Shape::to_v(k), Shape::to_v(x))); } $made(m, false) }, |v| Of::or_whole(v, |v| Of::pairs(v, from, from).map(|l| l.into_iter().collect())));
-    impl<$($g)*> Look for $t { const BOOK: Option<Book> = Some(book::<Self>());
-        fn open(x: &Self) -> V { let mut m = pairs_v(); for (k, x) in x.iter() { m.push((key(k), see(x))); } $made(m, false) }
-        fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, false, |m| m.len(), |m, k: &$k| m.get_mut(k).map(|x| x as *mut $x), |m, k, v| { m.insert(k, v); }, from, see, from) }
-    }
+    impl<$($g)*> Look for $t { const BOOK: Option<Book> = book::<Self>(); }
 } }
 macro_rules! set { ($made:ident [$($g:tt)*] $t:ty, $k:ty) => {
     shape!([$($g)*] $t, |x| { let mut m = pairs_v(); for k in x { m.push((Shape::to_v(k), V::Unit)); } $made(m, true) }, |v| Of::or_whole(v, |v| Of::singles(v, from).map(|l| l.into_iter().collect())));
-    impl<$($g)*> Look for $t { const BOOK: Option<Book> = Some(book::<Self>());
-        fn open(x: &Self) -> V { let mut m = pairs_v(); for k in x.iter() { m.push((key(k), V::Unit)); } $made(m, true) }
-        fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_map(x, v, true, |m| m.len(), |m, k: &$k| if m.contains(k) { Some(std::ptr::NonNull::<()>::dangling().as_ptr()) } else { None }, |m, k, _| { m.insert(k); }, from, |_| V::Unit, |_| Some(())) }
-    }
+    impl<$($g)*> Look for $t { const BOOK: Option<Book> = book::<Self>(); }
 } }
 /// The value itself, and nobody looks into it: a `&[u8]` that is read from gets shorter.
 pub fn as_it_is<X>(x: X) -> V { Ext::own(x, X::VT) }
@@ -155,13 +134,10 @@ set!(map_v [K: Eq + Hash, S: BuildHasher + Default] HashSet<K, S>, K);
 set!(tree_v [K: Ord] BTreeSet<K>, K);
 
 shape!([X] Box<[X]>, |x| Ext::own(x, <Self as Look>::LOOK), |v| Of::or_whole(v, |v| Of::vec_from(v, from).map(Vec::into_boxed_slice)));
-impl<X> Look for Box<[X]> { const ROW: Option<Row> = Some(row::<Self, false>());
-    fn open(x: &Self) -> V { list(x.iter(), false) }
-    fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) }
-}
+impl<X> Look for Box<[X]> { const ROW: Option<Row> = row::<Self>(); }
 macro_rules! shared { ($($t:ident $p:path),*) => { $(
     impl<X> Shape for $p { fn to_v(x: Self) -> V { Ext::own(x, <Self as Look>::LOOK) } fn see(x: &Self, _: bool) -> V { there(x, true) } fn from_v(v: V) -> Option<Self> { Of::or_whole(v, |v| Of::vec_from(v, from).map(|l: Vec<X>| l.into())) } const TABLE: &'static Vt = <Self as Look>::LOOK; }
-    impl<X> Look for $p { const ROW: Option<Row> = Some(row::<Self, true>()); fn open(x: &Self) -> V { list(x.iter(), true) } fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
+    impl<X> Look for $p { const ROW: Option<Row> = row::<Self>(); }
 )* } }
 shared!(Rc std::rc::Rc<[X]>, Arc std::sync::Arc<[X]>);
 macro_rules! texts { ($($t:ty)*) => { $(impl Shape for $t { fn to_v(x: Self) -> V { sstr(&*x) } fn see(x: &Self, _: bool) -> V { sstr(&**x) } fn from_v(v: V) -> Option<Self> { Of::or_whole(v, |v| str_arg(&v).map(|s| (&*s).into())) } fn fits(v: &V, _: bool) -> bool { str_ok(v) || <Self as Of>::is_whole(v) } })* } }
@@ -177,10 +153,7 @@ macro_rules! tuple { ($n:literal, $($x:ident $v:ident $i:tt),*) => {
 tuple!(1, A a 0); tuple!(2, A a 0, B b 1); tuple!(3, A a 0, B b 1, C c 2); tuple!(4, A a 0, B b 1, C c 2, D d 3);
 tuple!(5, A a 0, B b 1, C c 2, D d 3, E e 4); tuple!(6, A a 0, B b 1, C c 2, D d 3, E e 4, F f 5);
 shape!([X, const N: usize] [X; N], |x| crate::rt::array(own(x.into_iter())), |v| Of::or_whole(v, |v| Of::vec_from(v, from).and_then(|l| l.try_into().ok())));
-impl<X, const N: usize> Look for [X; N] { const ROW: Option<Row> = Some(row::<Self, false>());
-    fn open(x: &Self) -> V { list(x.iter(), false) }
-    fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) }
-}
+impl<X, const N: usize> Look for [X; N] { const ROW: Option<Row> = row::<Self>(); }
 
 macro_rules! other { ([$($g:tt)*] $t:ty, |$x:ident| $to:expr, |$y:ident, $s:ident| $see:expr, |$v:ident| $from:expr $(; $($more:tt)*)?) => {
     impl<$($g)*> Shape for $t { fn to_v($x: $t) -> V { $to } fn see($y: &$t, $s: bool) -> V { $see } fn from_v($v: V) -> Option<$t> { $from } $($($more)*)? }
@@ -274,8 +247,8 @@ impl<'a, X> Shape for &'a mut [X] {
     fn see(x: &Self, sh: bool) -> V { there(x, sh) }
     const TABLE: &'static Vt = <Self as Look>::LOOK;
 }
-impl<'a, X> Look for &'a mut [X] { const ROW: Option<Row> = Some(row::<Self, false>()); fn open(x: &Self) -> V { let V::A(l) = list(x.iter(), false) else { unreachable!() }; V::A(std::rc::Rc::new(crate::value::Arr { v: Items::new(l.v.take()), copy: false, part: true })) } fn store(x: &mut Self, v: &V) -> Option<bool> { Of::put_row(x, v, see, from) } }
-impl<'a, X> Look for &'a [X] { const ROW: Option<Row> = Some(row::<Self, true>()); fn open(x: &Self) -> V { list(x.iter(), false) } /** Nobody writes there. */ fn store(_: &mut Self, _: &V) -> Option<bool> { Some(false) } }
+impl<'a, X> Look for &'a mut [X] { const ROW: Option<Row> = row::<Self>(); }
+impl<'a, X> Look for &'a [X] { const ROW: Option<Row> = row::<Self>(); }
 /// Iterators that somebody keeps in a struct. The interpreter has its own, and makes one of
 /// these out of what is left of it.
 macro_rules! goes { ([$($g:tt)*] $t:ty, |$v:ident| $from:expr) => { impl<$($g)*> Shape for $t { fn from_v(v: V) -> Option<$t> { Of::or_whole(v, |v| { let $v = plain_it(v); $from }) } /** Not for a `&mut`: what it takes from ours would still be there. */ fn fits(v: &V, by_ref: bool) -> bool { !by_ref && matches!(v, V::It(_)) || <Self as Of>::fits(v, by_ref) } } } }

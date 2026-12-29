@@ -134,10 +134,9 @@ pub trait Of: Sized {
     /// An argument the result may borrow from: `tied` keeps it alive.
     /// One of ours that is lent for longer than a call gets a place for that.
     fn kept(a: Arg<Self>) -> Arg<Self> {
-        let Arg::Ptr(_, V::S(s), _) = &a else { return a }; let v = V::S(s.clone());
-        // In memory it has one already.
-        if s.is_lent() { return a; }
-        match Self::PLAIN { Some(p) => match (p.from)(v.clone()) { Some(x) => Arg::Own(Some(x), v, Back::By(p.to)), None => a }, None => a }
+        if id_of::<Self>() != id_of::<String>() || !matches!(&a, Arg::Ptr(_, V::S(_), _)) { return a; }
+        let a = std::mem::ManuallyDrop::new(a); let r = std::mem::ManuallyDrop::new(kept_text(unsafe { std::ptr::read(&*a as *const Arg<Self> as *const Arg<String>) }));
+        unsafe { std::ptr::read(&*r as *const Arg<String> as *const Arg<Self>) }
     }
     fn hold(a: Arg<Self>, mutable: bool) -> Option<(*mut Self, Touch)> {
         let mut a = Of::kept(a);
@@ -216,127 +215,16 @@ pub trait Of: Sized {
             _ => Of::renew(p, v, |v| Of::res_from(v, &from, &from2)),
         }
     }
-    /// For a list of `Box`es: which one it is that has its content there.
-    fn behind_boxes(p: &[Self], see: &impl Fn(&Self) -> V) -> Option<std::collections::HashMap<usize, usize>> {
-        let first = p.first()?;
-        match see(first) { V::Ext(e) if e.addr() != first as *const Self as *const () && e.vt.size > 0 => {} _ => return None }
-        Some(p.iter().enumerate().filter_map(|(i, x)| if let V::Ext(e) = see(x) { Some((e.addr() as usize, i)) } else { None }).collect())
-    }
-    /// The same for a list that cannot grow: elements may have changed places.
-    fn put_row(p: &mut [Self], v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
-        let V::A(a) = &look(v.clone()) else { return None };
-        let new = a.v.borrow().clone();
-        if new.len() != p.len() { return None; }
-        if new.iter().any(gone) { return Some(false); }
-        let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<Self>());
-        let boxed = Of::behind_boxes(p, &see);
-        let at = |v: &V| if let V::Ext(e) = v { if let Some(l) = &boxed { return l.get(&(e.addr() as usize)).copied(); } let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
-        let plain = p.first().map_or(true, |x| !matches!(see(x), V::Ext(_)));
-        if plain || size == 0 || new.iter().enumerate().all(|(i, v)| at(v).map_or(true, |k| k == i)) { let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c); }
-        let mut used = vec![false; len]; let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(len);
-        for v in &new {
-            out.push(match at(v).filter(|i| !used[*i]) {
-                Some(i) => { if let V::Ext(e) = v { e.flush()?; } used[i] = true; std::mem::MaybeUninit::new(unsafe { std::ptr::read(p.as_ptr().add(i)) }) }
-                None => std::mem::MaybeUninit::new(from(v.clone())?),
-            });
-        }
-        // Whatever was moved out of here has something in its place again. What is not used any more is not dropped.
-        vacant_in(base, len * size);
-        for (i, x) in out.into_iter().enumerate() { unsafe { std::ptr::write(p.as_mut_ptr().add(i), x.assume_init()); } }
-        Some(true)
-    }
-    fn put_vec(p: &mut Vec<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
-        let V::A(a) = &look(v.clone()) else { return None };
-        let new = a.v.borrow().clone();
-        if new.iter().any(gone) { return Some(false); }
-        if vacant(p) { let n = new.into_iter().map(from).collect::<Option<Vec<Self>>>()?; Of::set(p, n, true, false); return Some(true); }
-        let (base, len, size) = (p.as_ptr() as usize, p.len(), std::mem::size_of::<Self>());
-        // Which element of the old list is this?
-        let boxed = Of::behind_boxes(p, &see);
-        let at = |v: &V| if let V::Ext(e) = v { if let Some(l) = &boxed { return l.get(&(e.addr() as usize)).copied(); } let d = (e.addr() as usize).wrapping_sub(base); if size > 0 && d % size == 0 && d / size < len { Some(d / size) } else { None } } else { None };
-        let plain = p.first().map_or(true, |x| !matches!(see(x), V::Ext(_)));
-        if new.len() >= len && (plain || new[..len].iter().enumerate().all(|(i, v)| at(v) == Some(i))) {
-            // Nothing moved. There may be changes inside, and more at the end.
-            let mut changed = new.len() > len;
-            for (x, v) in p.iter_mut().zip(&new) { changed |= Of::put(x, v, &see, &from)?; }
-            for v in &new[len..] { let x = from(v.clone())?; p.push(x); }
-            return Some(changed);
-        }
-        if plain { *p = new.into_iter().map(from).collect::<Option<_>>()?; return Some(true); }
-        let mut used = vec![false; len];
-        let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(new.len());
-        for v in &new {
-            out.push(match at(v).filter(|i| !used[*i]) {
-                Some(i) => { if let V::Ext(e) = v { e.flush()?; } used[i] = true; std::mem::MaybeUninit::new(unsafe { std::ptr::read(p.as_ptr().add(i)) }) }
-                None => std::mem::MaybeUninit::new(from(v.clone())?), // on failure nothing has changed yet
-            });
-        }
-        let out = out.into_iter().map(|x| unsafe { x.assume_init() }).collect::<Vec<Self>>();
-        vacant_in(base, len * size);
-        // Elements that were taken out may still be in use, so their memory stays.
-        std::mem::forget(std::mem::replace(p, out));
-        Some(true)
-    }
-    fn put_deque(p: &mut std::collections::VecDeque<Self>, v: &V, see: impl Fn(&Self) -> V, from: impl Fn(V) -> Option<Self>) -> Option<bool> {
-        let V::A(a) = &look(v.clone()) else { return None };
-        let new = a.v.borrow().clone();
-        if new.iter().any(gone) { return Some(false); }
-        if vacant(p) { let n = new.into_iter().map(from).collect::<Option<Vec<Self>>>()?; Of::set(p, n.into(), true, false); return Some(true); }
-        if new.len() == p.len() && p.iter().zip(&new).all(|(x, v)| match (see(x), v) { (V::Ext(a), V::Ext(b)) => a.at(b.addr(), b.vt.id), (V::Ext(_), _) => false, _ => true }) {
-            let mut c = false; for (x, v) in p.iter_mut().zip(&new) { c |= Of::put(x, v, &see, &from)?; } return Some(c);
-        }
-        if p.front().map_or(true, |x| !matches!(see(x), V::Ext(_))) { *p = new.into_iter().map(from).collect::<Option<_>>()?; return Some(true); }
-        // Like in a `Vec`, but it may be in two parts. What is behind a `Box` is found there.
-        let size = std::mem::size_of::<Self>();
-        let mut place: std::collections::HashMap<usize, *const Self> = p.iter().filter_map(|x| if let V::Ext(e) = see(x) { Some((e.addr() as usize, x as *const Self)) } else { None }).collect();
-        let mut out: Vec<std::mem::MaybeUninit<Self>> = Vec::with_capacity(new.len());
-        for v in &new {
-            out.push(match if let V::Ext(e) = v { if size > 0 { place.remove(&(e.addr() as usize)) } else { None } } else { None } {
-                Some(x) => { if let V::Ext(e) = v { e.flush()?; } std::mem::MaybeUninit::new(unsafe { std::ptr::read(x) }) }
-                None => std::mem::MaybeUninit::new(from(v.clone())?),
-            });
-        }
-        for x in place.into_values() { vacant_in(x as usize, size); }
-        std::mem::forget(std::mem::replace(p, out.into_iter().map(|x| unsafe { x.assume_init() }).collect()));
-        Some(true)
-    }
-    /// Maps and sets are looked at through a copy of their keys.
-    fn put_map<A, B>(p: &mut Self, v: &V, set_: bool, len: fn(&Self) -> usize, get: impl Fn(&mut Self, &A) -> Option<*mut B>, add: impl Fn(&mut Self, A, B), key: impl Fn(V) -> Option<A>, see: impl Fn(&B) -> V, from: impl Fn(V) -> Option<B>) -> Option<bool> where Self: Default {
-        let V::M(m) = &look(v.clone()) else { return None };
-        let new: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect();
-        if new.iter().any(|x| gone(&x.1)) { return Some(false); }
-        let gone = vacant(p);
-        // One that is in there already does not have to be made again. It may have no `clone`.
-        enum Key<A> { There(*const A), Made(A) }
-        let (mut old, mut fresh, mut changed) = (vec![], vec![], gone);
-        for (k, v) in new {
-            let there = if gone { None } else { crate::value::in_here::<A>(&k) };
-            // Our view of it stays, whether anything changes here or not, so nothing is taken out of there.
-            let k = match there { Some(k) => Key::There(k), None => Key::Made(key(match &k { V::Ext(x) if x.whole() => x.dup().unwrap_or(k), V::D(_) | V::A(_) | V::M(_) => k.twin().unwrap_or(k), _ => k })?) };
-            match if gone { None } else { get(p, match &k { Key::There(k) => unsafe { &**k }, Key::Made(k) => k }) } {
-                Some(x) => { if !set_ { changed |= Of::put(unsafe { &mut *x }, &v, &see, &from)?; } old.push(k); }
-                None => fresh.push((match k { Key::Made(k) => k, Key::There(_) => return None }, from(v)?)),
-            }
-        }
-        changed |= !fresh.is_empty();
-        if gone { Of::set(p, Self::default(), true, false); } else if old.len() < len(p) {
-            // Some are gone. Like in a `Vec`, what was taken out may still be in use.
-            let mut n = Self::default();
-            for k in old {
-                let mut made = None;
-                let k = match k { Key::There(k) => k, Key::Made(k) => &**made.insert(std::mem::ManuallyDrop::new(k)) as *const A };
-                if let Some(x) = get(p, unsafe { &*k }) { let (k, x) = unsafe { (std::ptr::read(k), std::ptr::read(x)) }; add(&mut n, k, x); }
-            }
-            std::mem::forget(std::mem::replace(p, n));
-            changed = true;
-        }
-        for (k, v) in fresh { add(p, k, v); }
-        Some(changed)
-    }
     /// Only the lifetime changes, as in `erase`; for a value passed by itself.
     unsafe fn recast<B>(x: Self) -> B { let x = std::mem::ManuallyDrop::new(x); assert!(std::mem::size_of::<Self>() == std::mem::size_of::<B>()); std::ptr::read(&*x as *const Self as *const B) }
 }
 impl<X> Of for X {}
+fn kept_text(a: Arg<String>) -> Arg<String> {
+    let Arg::Ptr(_, V::S(s), _) = &a else { return a };
+    // In memory it has one already.
+    if s.is_lent() { return a; }
+    let v = V::S(s.clone()); let x = s.borrow().clone(); Arg::Own(Some(x), v, Back::By(Conv::to_v))
+}
 /// Somebody has a reference to what is in it.
 pub fn keep_list(v: &V) { if let V::A(a) = v { if let Some(x) = a.v.place() { x.keep(); } else if let Some(V::Ext(e)) = a.v.first() { e.keep(); } } }
 #[cfg(feature = "live")]

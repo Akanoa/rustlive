@@ -19,8 +19,8 @@ thread_local! {
 }
 pub fn did() { DID.with(|d| d.set(true)); UNDO.with(|u| u.borrow_mut().clear()); }
 /// How to take back what was changed right in memory.
-enum Undo { Bytes(*mut (), unsafe fn(*const (), usize) -> *const (), usize, usize, [u8; 16]), Cut(*mut (), unsafe fn(*mut (), usize), usize), Add(*mut (), unsafe fn(*mut (), usize, V) -> bool, usize, V), Swap(*mut (), unsafe fn(*mut (), usize, usize), usize, usize), Do(*mut (), Box<dyn FnOnce()>) }
-impl Undo { /** The list, map or text that it is about. */ fn of(&self) -> usize { match self { Undo::Bytes(p, ..) | Undo::Cut(p, ..) | Undo::Add(p, ..) | Undo::Swap(p, ..) | Undo::Do(p, _) => *p as usize } } }
+enum Undo { Bytes(*mut (), unsafe fn(*const (), usize) -> *const (), usize, usize, [u8; 16]), Do(*mut (), Box<dyn FnOnce()>) }
+impl Undo { /** The list, map or text that it is about. */ fn of(&self) -> usize { match self { Undo::Bytes(p, ..) | Undo::Do(p, _) => *p as usize } } }
 thread_local!(static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(vec![]) });
 fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
 /// The element `i` of this list, something plain of that size, is overwritten.
@@ -29,10 +29,7 @@ pub fn writes(p: *mut (), at: unsafe fn(*const (), usize) -> *const (), i: usize
 pub fn moved(from: usize, to: usize) { if UNDO.with(|u| u.borrow().iter().any(|u| (from..to).contains(&u.of()))) { did(); } }
 /// The same if nobody knows what moved.
 pub fn moved_any() { if UNDO.with(|u| !u.borrow().is_empty()) { did(); } }
-/// This list gets longer, or shorter by this one.
-pub fn grows(p: *mut (), cut: unsafe fn(*mut (), usize), n: usize) { note(Undo::Cut(p, cut, n)); }
-pub fn shrinks(p: *mut (), add: unsafe fn(*mut (), usize, V) -> bool, i: usize, v: &V) { note(Undo::Add(p, add, i, v.clone())); }
-pub fn swaps(p: *mut (), swap: unsafe fn(*mut (), usize, usize), i: usize, j: usize) { note(Undo::Swap(p, swap, i, j)); }
+/// This list, map or text changes, and how to take that back.
 pub fn undoes(p: *mut (), f: impl FnOnce() + 'static) { note(Undo::Do(p, Box::new(f))); }
 pub fn born() -> u64 { BORN.with(|b| { b.set(b.get() + 1); b.get() }) }
 pub fn since() -> u64 { SINCE.with(|s| s.get()) }
@@ -47,7 +44,7 @@ impl Try {
     pub fn undo(&self) {
         loop {
             let Some(u) = UNDO.with(|u| { let mut u = u.borrow_mut(); if u.len() > self.2 { u.pop() } else { None } }) else { break };
-            unsafe { match u { Undo::Bytes(p, at, i, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), at(p, i) as *mut u8, n), Undo::Cut(p, f, n) => f(p, n), Undo::Add(p, f, i, v) => { f(p, i, v); } Undo::Swap(p, f, i, j) => f(p, i, j), Undo::Do(_, f) => f(), } }
+            unsafe { match u { Undo::Bytes(p, at, i, n, b) => std::ptr::copy_nonoverlapping(b.as_ptr(), at(p, i) as *mut u8, n), Undo::Do(_, f) => f(), } }
         }
     }
     pub fn changed(&self) -> bool { UNDO.with(|u| u.borrow().len()) > self.2 }

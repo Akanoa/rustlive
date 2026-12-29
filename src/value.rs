@@ -145,6 +145,9 @@ pub struct Vt {
 impl Vt {
     /// What rustc calls it.
     pub fn rust(&self) -> &'static str { (self.ty)() }
+    /// There is a way to write what the interpreter has of it.
+    fn stores(&self) -> bool { self.store.is_some() || self.row.is_some() || self.book.is_some() }
+    unsafe fn store_in(&self, p: *mut (), v: &V) -> Option<bool> { match (&self.row, &self.book, &self.store) { (Some(r), ..) => r.store(p, v), (_, Some(b), _) => b.store(p, v), (.., Some(s)) => s(p, v), _ => None } }
     /// What the program at hand calls it.
     pub fn name(&self) -> &'static str { match self.me { Some(m) => m().name(self.key), None => self.key } }
     /// A crate may get values of types it cannot know: not its own, not of a crate it uses.
@@ -534,14 +537,15 @@ impl Ext {
     }
     /// What is in there now. A list is not read, only where it is.
     fn fresh(&self, p: *const (), vt: &'static Vt) -> V {
-        if let Some(b) = &vt.book { if let Some(me) = self.me.upgrade() { return V::M(Rc::new(MapV { m: Pairs::of(me), set: b.set })); } }
-        if let Some(r) = &vt.row { if let Some(me) = self.me.upgrade() { return V::A(Rc::new(Arr { v: Items::of(me), copy: false, part: r.part })); } }
+        // If it is about to go, there is no place any more.
+        if let Some(b) = &vt.book { let m = match self.me.upgrade() { Some(me) => Pairs::of(me), None => Pairs::new(self.within(|| unsafe { b.map(p) })) }; return V::M(Rc::new(MapV { m, set: b.set })); }
+        if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: false, part: r.part })); }
         self.within(|| unsafe { vt.open.unwrap()(p) })
     }
     /// Where the list is that this is, or that it leads to.
-    pub fn row(&self) -> Option<(*const (), crate::list::Row)> { if let Some(n) = self.now() { return n.row(); } let (p, vt) = self.level()?; Some((p, vt.row?)) }
+    pub fn row(&self) -> Option<(*const (), &'static crate::list::Row)> { if let Some(n) = self.now() { return n.row(); } let (p, vt) = self.level()?; Some((p, vt.row.as_ref()?)) }
     /// The same for a map.
-    pub fn book(&self) -> Option<(*const (), crate::list::Book)> { if let Some(n) = self.now() { return n.book(); } let (p, vt) = self.level()?; Some((p, vt.book?)) }
+    pub fn book(&self) -> Option<(*const (), &'static crate::list::Book)> { if let Some(n) = self.now() { return n.book(); } let (p, vt) = self.level()?; Some((p, vt.book.as_ref()?)) }
     /// The same element, which may be somewhere else now.
     pub fn is_at(&self, n: &Ext) { if self.ptr.get().is_null() { return; } if self.ptr.get() != n.ptr.get() { self.ptr.set(n.ptr.get()); } self.refresh(); }
     /// Something in here was changed right in memory.
@@ -574,7 +578,7 @@ impl Ext {
         let old = if !whole { self.shed() } else if self.vt.drops && !vacant_at(p as usize, self.vt.size) && self.lone_in() { self.move_out().into_iter().collect() } else { vec![] };
         // It points into those: `*pos.x() += 1`. They are written first, and read again after that.
         if self.owner.is_some() && self.owners_first().is_none() { std::mem::forget(old); return false; }
-        let ok = if let (Some(s), false) = (&self.vt.store, whole) { self.within(|| unsafe { s(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
+        let ok = if !whole && self.vt.stores() { self.within(|| unsafe { self.vt.store_in(p, &v) }).is_some() } else { self.vt.assign.map_or(false, |a| unsafe { a.0(p, v, a.1) }) };
         self.refresh();
         if ok { self.owners_after(); drop(old); } else { std::mem::forget(old); }
         ok
@@ -700,8 +704,8 @@ impl Ext {
         if !self.kids.borrow().is_empty() { let l = self.kids.borrow().held(); crate::list::write(self, l)?; }
         let Some(v) = self.seen.borrow().clone() else { return Some(()) };
         let Some((p, vt)) = self.level() else { return Some(()) };
-        let Some(s) = &vt.store else { return Some(()) };
-        let (r, _end) = self.storing(false, || unsafe { s(p as *mut (), &v) });
+        if !vt.stores() { return Some(()); }
+        let (r, _end) = self.storing(false, || unsafe { vt.store_in(p as *mut (), &v) });
         // Nobody has to have all of it any more.
         if let (Some(false), Some(me)) = (r, self.me.upgrade()) { if matches!(&v, V::A(_) | V::M(_)) {
             let had = self.seen.borrow_mut().take();
