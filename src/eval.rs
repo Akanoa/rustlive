@@ -97,6 +97,9 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
 /// What compiled code gets to compare: the value where it is, and not what is in there one by one.
 fn itself(v: &V, open: &V) -> V { if matches!((v, open), (V::Ext(x), V::D(_)) if x.opens() && !x.vt.key.is_empty()) { v.clone() } else { open.clone() } }
 
+/// `l[i]`, if there is nothing more to it.
+#[inline]
+fn element(l: &V, i: i64) -> Option<V> { match l { V::A(a) => a.v.get(i as usize), V::Ext(x) => crate::list::nth(x, i as usize), _ => None } }
 impl In {
     pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
@@ -572,9 +575,10 @@ impl In {
                 Ok(V::Unit)
             }
             N::Index(b, i) => {
-                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = a.v.get(*k as usize) { return Ok(v); } }
-                let b = self.evd(b)?; let i = self.evd(i)?;
-                if let (V::A(a), V::Int(k, _)) = (&b, &i) { if let Some(v) = a.v.get(*k as usize) { return Ok(v); } }
+                if let (Some(b), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = element(b, *k) { return Ok(v); } }
+                let b = self.ev(b)?; let i = self.evd(i)?;
+                if let V::Int(k, _) = &i { if let Some(v) = element(&b, *k) { return Ok(v); } }
+                let b = if b.is_ptr() { self.d(b) } else { b };
                 self.index(b, i)
             }
             N::Field(b, f) => {

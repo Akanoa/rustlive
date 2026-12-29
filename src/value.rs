@@ -545,6 +545,9 @@ impl Ext {
         if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: false, part: r.part })); }
         self.within(|| unsafe { vt.open.unwrap()(p) })
     }
+    /// It is a list, and what is in memory is all there is to know.
+    #[inline]
+    pub fn plain_row(&self) -> bool { self.vt.row.is_some() && self.seen.borrow().is_none() && !self.ptr.get().is_null() }
     /// Where the list is that this is, or that it leads to.
     pub fn row(&self) -> Option<(*const (), &'static crate::list::Row)> { if let Some(n) = self.now() { return n.row(); } let (p, vt) = self.level()?; Some((p, vt.row.as_ref()?)) }
     /// The same for a map.

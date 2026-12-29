@@ -23,6 +23,8 @@ use std::rc::Rc;
 #[derive(Clone, Copy)]
 pub struct Elem {
     pub id: TypeId, pub size: usize, align: usize,
+    /// A number or the like: nothing has to be known to see it, and nobody has it as a part of this list.
+    num: bool,
     pub see: unsafe fn(*const ()) -> V,
     /// Makes it agree with this value. `Some(false)`: it does already.
     pub put: unsafe fn(*mut (), &V) -> Option<bool>,
@@ -31,7 +33,8 @@ pub struct Elem {
     drop: Option<unsafe fn(*mut ())>,
 }
 pub const fn elem<X>(see: unsafe fn(*const ()) -> V, put: unsafe fn(*mut (), &V) -> Option<bool>, make: unsafe fn(*mut (), V) -> bool) -> Elem {
-    Elem { id: id_of::<X>(), size: std::mem::size_of::<X>(), align: std::mem::align_of::<X>(), see, put, make, drop: drop_as::<X>() }
+    let num = match &<X as crate::rt::Known>::PLAIN { Some(p) => p.see, None => None };
+    Elem { id: id_of::<X>(), size: std::mem::size_of::<X>(), align: std::mem::align_of::<X>(), num: num.is_some(), see: match num { Some(f) => f, None => see }, put, make, drop: drop_as::<X>() }
 }
 const fn drop_as<X>() -> Option<unsafe fn(*mut ())> { unsafe fn gone<X>(p: *mut ()) { std::ptr::drop_in_place(p as *mut X) } if std::mem::needs_drop::<X>() { Some(gone::<X>) } else { None } }
 /// A place for one of them, or a few, on the way.
@@ -46,7 +49,8 @@ unsafe fn copy(from: *const (), to: *mut (), n: usize) { std::ptr::copy(from as 
 #[derive(Clone, Copy)]
 pub struct Row {
     pub e: Elem,
-    len: unsafe fn(*const ()) -> usize,
+    /// Where the first one is, if they lie next to each other, and how many there are.
+    ends: Ends,
     at: unsafe fn(*const (), usize) -> *const (),
     /// They lie next to each other.
     pub flat: bool,
@@ -61,9 +65,12 @@ pub struct Row {
     /// The size of the list itself.
     me: usize,
 }
+type Ends = unsafe fn(*const ()) -> (*const (), usize);
 /// What a list can do, whatever is in it.
 pub trait List {
     type X;
+    /// Where its first one is and how many there are, if that is the same for any `X`.
+    const ENDS: Option<Ends> = None;
     const FLAT: bool = true; const GROWS: bool = false; const PART: bool = false; const STILL: bool = false;
     fn many(&self) -> usize;
     fn nth(&self, i: usize) -> *const Self::X;
@@ -75,11 +82,13 @@ pub trait List {
 }
 macro_rules! flat { ([$($g:tt)*] $t:ty $(, $more:item)*) => { impl<$($g)*> List for $t { type X = X; fn many(&self) -> usize { self.len() } fn nth(&self, i: usize) -> *const X { unsafe { self.as_ptr().add(i) } } $($more)* } } }
 flat!([X] Vec<X>, const GROWS: bool = true;, fn fresh() -> Self { vec![] }, fn room(&mut self, n: usize) { self.reserve(n) }, unsafe fn set(&mut self, n: usize) { self.set_len(n) });
-flat!([X, const N: usize] [X; N]); flat!([X] Box<[X]>); flat!([X] Rc<[X]>, const STILL: bool = true;); flat!([X] std::sync::Arc<[X]>, const STILL: bool = true;); flat!(['a, X] &'a [X], const STILL: bool = true;); flat!(['a, X] &'a mut [X], const PART: bool = true;);
+flat!([X, const N: usize] [X; N]); flat!([X] Box<[X]>, const ENDS: Option<Ends> = Some(wide);); flat!([X] Rc<[X]>, const STILL: bool = true;); flat!([X] std::sync::Arc<[X]>, const STILL: bool = true;); flat!(['a, X] &'a [X], const STILL: bool = true;, const ENDS: Option<Ends> = Some(wide);); flat!(['a, X] &'a mut [X], const PART: bool = true;, const ENDS: Option<Ends> = Some(wide););
 impl<X> List for VecDeque<X> { type X = X; const FLAT: bool = false; const GROWS: bool = true; fn many(&self) -> usize { self.len() } fn nth(&self, i: usize) -> *const X { &self[i] } fn fresh() -> Self { VecDeque::new() } unsafe fn add(&mut self, i: usize, x: *const X) { self.insert(i, x.read()) } unsafe fn take(&mut self, i: usize, to: *mut X) { to.write(self.remove(i).unwrap()) } }
+/// `&[X]`, `&mut [X]` and `Box<[X]>` are all the same pointer.
+unsafe fn wide(p: *const ()) -> (*const (), usize) { let l = *(p as *const *const [()]); (l as *const (), l.len()) }
 /// The table for one type.
 pub const fn row<T: List>(e: Elem) -> Row {
-    unsafe fn len<T: List>(p: *const ()) -> usize { (*(p as *const T)).many() }
+    unsafe fn ends<T: List>(p: *const ()) -> (*const (), usize) { let l = &*(p as *const T); (if T::FLAT { l.nth(0) as *const () } else { std::ptr::null() }, l.many()) }
     unsafe fn at<T: List>(p: *const (), i: usize) -> *const () { (*(p as *const T)).nth(i) as *const () }
     unsafe fn fresh<T: List>(p: *mut ()) { (p as *mut T).write(T::fresh()) }
     unsafe fn room<T: List>(p: *mut (), n: usize) { (*(p as *mut T)).room(n) }
@@ -90,12 +99,15 @@ pub const fn row<T: List>(e: Elem) -> Row {
     #[cfg(feature = "live")] unsafe fn some_mut<X>(p: *mut (), n: usize) -> V { crate::any::Shape::to_v(std::slice::from_raw_parts_mut(p as *mut X, n)) }
     #[cfg(not(feature = "live"))] unsafe fn some<X>(_: *const (), _: usize) -> V { unreachable!() }
     #[cfg(not(feature = "live"))] unsafe fn some_mut<X>(_: *mut (), _: usize) -> V { unreachable!() }
-    Row { e, len: len::<T>, at: at::<T>, flat: T::FLAT, grow: if T::GROWS { Some((fresh::<T>, room::<T>, set::<T>)) } else { None }, ring: if T::GROWS && !T::FLAT { Some((add::<T>, take::<T>)) } else { None }, some: some::<T::X>, some_mut: some_mut::<T::X>, part: T::PART, still: T::STILL, me: std::mem::size_of::<T>() }
+    Row { e, ends: match T::ENDS { Some(f) => f, None => ends::<T> }, at: at::<T>, flat: T::FLAT, grow: if T::GROWS { Some((fresh::<T>, room::<T>, set::<T>)) } else { None }, ring: if T::GROWS && !T::FLAT { Some((add::<T>, take::<T>)) } else { None }, some: some::<T::X>, some_mut: some_mut::<T::X>, part: T::PART, still: T::STILL, me: std::mem::size_of::<T>() }
 }
 impl Row {
     pub fn grows(&self) -> bool { self.grow.is_some() }
-    pub unsafe fn len(&self, p: *const ()) -> usize { (self.len)(p) }
+    pub unsafe fn len(&self, p: *const ()) -> usize { (self.ends)(p).1 }
     pub unsafe fn at(&self, p: *const (), i: usize) -> *const () { (self.at)(p, i) }
+    /// That one, if there are so many.
+    #[inline]
+    pub unsafe fn nth(&self, p: *const (), i: usize) -> Option<*const ()> { let (first, n) = (self.ends)(p); if i >= n { None } else if self.flat { Some((first as *const u8).add(i * self.e.size) as *const ()) } else { Some((self.at)(p, i)) } }
     /// One more, from there.
     unsafe fn insert(&self, p: *mut (), i: usize, x: *const ()) {
         if let Some(r) = self.ring { return (r.0)(p, i, x); }
@@ -306,19 +318,29 @@ fn in_place(x: &Ext, v: &V, at: *const ()) -> Option<bool> { let V::Ext(k) = v e
 type See = unsafe fn(*const ()) -> V;
 fn see_at(x: &Ext, at: *const (), f: See) -> V { x.within(|| unsafe { f(at) }) }
 /// The element `i`, which is there. `key`: that of a map.
-fn one(x: &Ext, i: usize, at: *const (), f: See, key: impl FnOnce() -> Option<V>) -> V {
+fn one(x: &Ext, i: usize, at: *const (), e: &Elem, key: impl FnOnce() -> Option<V>) -> V {
+    if e.num && x.kids.borrow().is_empty() { return unsafe { (e.see)(at) }; }
     let had = if x.kids.borrow().is_empty() { None } else { x.kids.borrow().by.get(&i).cloned() };
     if let Some(o) = had.as_ref().filter(|o| in_place(x, o, at).is_some()) { return o.clone(); }
-    let v = see_at(x, at, f);
+    let v = see_at(x, at, e.see);
     if match &v { V::Ext(k) => k.shared, v => x.shared || !v.is_obj() } { return v; }
     // Behind a `Box`, or it is somewhere else now.
     if let (Some(V::Ext(o)), V::Ext(k)) = (&had, &v) { if o.vt.id == k.vt.id && o.addr() == k.addr() { return V::Ext(o.clone()); } }
     tidy(x); let mut k = x.kids.borrow_mut(); k.put(i, v.clone()); if let Some(n) = key() { k.keys.insert(i, n); } drop(k); v
 }
-fn get(x: &Ext, i: usize) -> Option<V> { let (p, n, row) = now(x); if i >= n { return None; } Some(one(x, i, unsafe { row.at(p, i) }, row.e.see, || None)) }
+fn get(x: &Ext, i: usize) -> Option<V> {
+    let Some((p, row)) = x.row() else { gone(x) }; let at = unsafe { row.nth(p, i) }?;
+    Some(one(x, i, at, &row.e, || None))
+}
+/// `l[i]` and `l.len()` of a list in memory, without making the list for it. `None`: not that easy.
+pub fn nth(x: &Ext, i: usize) -> Option<V> { if !x.plain_row() { return None; } num(x, i).or_else(|| get(x, i)) }
+pub fn count(x: &Ext) -> Option<usize> { if !x.plain_row() { return None; } let (p, row) = x.row()?; Some(unsafe { row.len(p) }) }
+/// The shortest way to a number.
+#[inline]
+fn num(x: &Ext, i: usize) -> Option<V> { let (p, row) = x.row()?; if !row.e.num || !x.kids.borrow().is_empty() { return None; } unsafe { row.nth(p, i).map(|at| (row.e.see)(at)) } }
 /// Where that element is, if it is still there, and what can be done with it.
 fn spot(x: &Ext, i: usize) -> Option<(*const (), See, unsafe fn(*mut (), &V) -> Option<bool>)> {
-    if let Some((p, row)) = x.row() { return if i < unsafe { row.len(p) } { Some((unsafe { row.at(p, i) }, row.e.see, row.e.put)) } else { None }; }
+    if let Some((p, row)) = x.row() { return unsafe { row.nth(p, i) }.map(|at| (at, row.e.see, row.e.put)); }
     let (_, book) = x.book()?; Some((i as *const (), book.e.see, book.e.put))
 }
 /// Nobody has the latest ones any more: what changed in them goes to memory.
@@ -396,7 +418,7 @@ impl Held for BTreeMap<K, V> {
     fn read(x: &Ext) -> BTreeMap<K, V> {
         let (p, b) = read(x); let mut l = vec![]; x.within(|| unsafe { b.each(p, &mut |k, at| l.push((k, at))) });
         if let (true, Some(k)) = (b.sorted, l.first()) { ranked(&k.0); }
-        l.into_iter().map(|(k, at)| { let v = if b.set { V::Unit } else { one(x, at as usize, at, b.e.see, || Some(k.clone())) }; (K(k), v) }).collect()
+        l.into_iter().map(|(k, at)| { let v = if b.set { V::Unit } else { one(x, at as usize, at, &b.e, || Some(k.clone())) }; (K(k), v) }).collect()
     }
     fn any(&self, f: &mut dyn FnMut(&V) -> bool) -> bool { self.values().any(f) }
 }
@@ -445,7 +467,7 @@ impl Items {
 
     pub fn len(&self) -> usize { match &*self.at.borrow() { Some(x) => now(x).1, None => self.l.borrow().len() } }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
-    pub fn get(&self, i: usize) -> Option<V> { if let Some(x) = self.place() { return get(&x, i); } self.l.borrow().get(i).cloned() }
+    pub fn get(&self, i: usize) -> Option<V> { if let Some(x) = &*self.at.borrow() { if let Some(v) = num(x, i) { return Some(v); } } if let Some(x) = self.place() { return get(&x, i); } self.l.borrow().get(i).cloned() }
     pub fn first(&self) -> Option<V> { self.get(0) }
     /// These elements.
     pub fn some(&self, r: std::ops::Range<usize>) -> Vec<V> { match self.place() { Some(x) => r.filter_map(|i| get(&x, i)).collect(), None => self.l.borrow()[r].to_vec() } }
@@ -459,14 +481,14 @@ impl Items {
     }
     /// `l[i] = v`, for a number or the like. `false`: that is not possible right there.
     pub fn set(&self, i: usize, v: &V) -> bool {
-        let Some(x) = self.place() else { return false }; let (p, n, row) = now(&x);
-        if i >= n || x.shared { return false; }
+        let Some(x) = self.place() else { return false }; let Some((p, row)) = x.row() else { gone(&x) }; let Some(at) = (unsafe { row.nth(p, i) }) else { return false };
+        if x.shared { return false; }
         // Something of ours, or in the place of something like that: it waits to be written, and the old one goes.
-        if !v.is_plain() || !see_at(&x, unsafe { row.at(p, i) }, row.e.see).is_plain() { let Some(old) = get(&x, i) else { return false }; let at = x.home(); let k = x.kids.borrow_mut().put(i, v.clone()); drop(k); over(old, Some(at)); return true; }
+        if !v.is_plain() || !row.e.num && !see_at(&x, at, row.e.see).is_plain() { let Some(old) = get(&x, i) else { return false }; let at = x.home(); let k = x.kids.borrow_mut().put(i, v.clone()); drop(k); over(old, Some(at)); return true; }
         // The `&mut [X]` may be gone before what it points to is.
-        if x.outside() { if row.part { crate::again::writes(unsafe { row.at(p, i) } as *mut (), here, 0, row.e.size); } else { crate::again::writes(p as *mut (), row.at, i, row.e.size); } }
-        let p = unsafe { row.at(p, i) } as *mut ();
-        match x.within(|| unsafe { (row.e.put)(p, v) }) { Some(c) => { if c { x.wrote(); } true } None => false }
+        if x.outside() { if row.part { crate::again::writes(at as *mut (), here, 0, row.e.size); } else { crate::again::writes(p as *mut (), row.at, i, row.e.size); } }
+        let put = || unsafe { (row.e.put)(at as *mut (), v) };
+        match if row.e.num { put() } else { x.within(put) } { Some(c) => { if c { x.wrote(); } true } None => false }
     }
     /// Ready to be changed as a list, where it is.
     fn whole(&self, longer: bool) -> Option<(Rc<Ext>, *mut (), usize, &'static Row)> {
@@ -531,7 +553,7 @@ impl Pairs {
     pub fn has(&self, k: &V) -> bool { match self.find(k) { Some(f) => f.3.is_some(), None => self.borrow().contains_key(&K(k.clone())) } }
     pub fn get(&self, k: &V) -> Option<V> {
         let Some((x, b, _, at)) = self.find(k) else { return self.borrow().get(&K(k.clone())).cloned() };
-        let at = at?; if b.set { return Some(V::Unit); } Some(one(&x, at as usize, at, b.e.see, || Some(asks_for(k))))
+        let at = at?; if b.set { return Some(V::Unit); } Some(one(&x, at as usize, at, &b.e, || Some(asks_for(k))))
     }
     /// The first or the last key.
     pub fn end(&self, last: bool) -> Option<V> {
@@ -549,7 +571,7 @@ impl Pairs {
         let (x, b, p, at) = self.find(k)?; if x.shared { return None; }
         if let Some(at) = at {
             if b.set { return Some(Some(V::Unit)); }
-            let old = one(&x, at as usize, at, b.e.see, || Some(asks_for(k)));
+            let old = one(&x, at as usize, at, &b.e, || Some(asks_for(k)));
             if !v.is_plain() || !old.is_plain() { let old = leave(old, Some(x.home())); let n = { let mut l = x.kids.borrow_mut(); l.keys.insert(at as usize, asks_for(k)); l.put(at as usize, v.clone()) }; drop(n); return Some(Some(old)); }
             let c = x.within(|| unsafe { (b.e.put)(at as *mut (), v) })?;
             if c { if x.outside() { let (k, old) = (asks_for(k), old.clone()); crate::again::undoes(p, move || unsafe { if let Some(Some(at)) = b.find(p, &k) { (b.e.put)(at as *mut (), &old); } }); } x.wrote(); }
@@ -563,7 +585,7 @@ impl Pairs {
         let (_, _end) = x.storing(true, || { new = unsafe { b.add(p as *mut (), key, v.clone()) }; Some(true) }); let at = new?;
         if x.outside() { let k = asks_for(k); if plain && !matches!(k, V::Ext(_)) { crate::again::undoes(p as *mut (), move || unsafe { b.lose(p as *mut (), &k, true); }); } else { crate::again::did(); } }
         refresh(&x);
-        if !plain && !lone(v) { let n = one(&x, at as usize, at, b.e.see, || Some(asks_for(k))); if let V::Ext(_) = n { kept_as(v, n); } }
+        if !plain && !lone(v) { let n = one(&x, at as usize, at, &b.e, || Some(asks_for(k))); if let V::Ext(_) = n { kept_as(v, n); } }
         x.wrote(); Some(None)
     }
     /// The value of this one, out of the map.
@@ -574,7 +596,7 @@ impl Pairs {
     fn lose(&self, k: &V) -> Option<Option<V>> {
         let (x, _, _, _) = self.find(k)?; if x.shared || x.flush().is_none() { return None; }
         let (x, b, p, at) = self.find(k)?; let Some(at) = at else { return Some(None) };
-        let (v, drops) = if b.set { (V::Unit, true) } else { match one(&x, at as usize, at, b.e.see, || Some(asks_for(k))) {
+        let (v, drops) = if b.set { (V::Unit, true) } else { match one(&x, at as usize, at, &b.e, || Some(asks_for(k))) {
             V::Ext(k) => { if k.shared || k.addr() != at || !x.has(&V::Ext(k.clone())) { return None; } let v = k.move_out()?; vacant_in(at as usize, k.vt.size); if let V::Ext(n) = &v { k.follow(n); } (v, false) }
             v if v.is_plain() || matches!(v, V::S(_)) => { stays(&v, 0); (v, true) }
             _ => return None,

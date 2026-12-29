@@ -52,7 +52,7 @@ impl<X: Deref> HasDeref for X where X::Target: Sized { const F: Option<Next> = {
 
 trait IsPlain: Sized { const F: Option<Plain<Self>>; }
 impl<X> IsPlain for X { default const F: Option<Plain<X>> = None; }
-impl<X: Conv> IsPlain for X { const F: Option<Plain<X>> = Some(Plain { to: X::to_v, by: X::ref_v, from: X::from_v, ok: X::ok, text: X::TEXT }); }
+impl<X: Conv> IsPlain for X { const F: Option<Plain<X>> = Some(Plain { to: X::to_v, by: X::ref_v, from: X::from_v, ok: X::ok, text: X::TEXT, see: X::SEE }); }
 
 trait IsMine: Sized { const F: Option<Mine<Self>>; }
 impl<X> IsMine for X { default const F: Option<Mine<X>> = None; }

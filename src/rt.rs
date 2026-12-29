@@ -24,6 +24,8 @@ pub trait Conv: Sized {
     fn from_v(v: V) -> Option<Self>;
     fn ok(v: &V) -> bool;
     const TEXT: bool = false;
+    /// `ref_v` of a number, which is asked for in every loop: not made anew in the app's own machine code, which is not optimized.
+    const SEE: Option<unsafe fn(*const ()) -> V> = None;
 }
 /// The app's own types, implemented by generated code.
 pub trait App: Sized + 'static {
@@ -49,6 +51,7 @@ macro_rules! conv_int { ($($t:ident $k:ident)*) => { $(impl Conv for $t {
     fn ref_v(&self) -> V { V::Int(*self as i64, T::$k) }
     fn from_v(v: V) -> Option<$t> { if let V::Int(x, T::$k | T::Lit) = v { Some(x as $t) } else { None } }
     fn ok(v: &V) -> bool { matches!(v, V::Int(_, T::$k | T::Lit)) }
+    const SEE: Option<unsafe fn(*const ()) -> V> = { unsafe fn see(p: *const ()) -> V { V::Int(*(p as *const $t) as i64, T::$k) } Some(see) };
 })* } }
 conv_int! { i8 I8 i16 I16 i32 I32 i64 I64 isize Isize u8 U8 u16 U16 u32 U32 u64 U64 usize Usize }
 macro_rules! conv { ($t:ty, $a:ident => $to:expr, $r:ident => $rf:expr, $p:pat => $from:expr) => { impl Conv for $t {
@@ -56,6 +59,7 @@ macro_rules! conv { ($t:ty, $a:ident => $to:expr, $r:ident => $rf:expr, $p:pat =
     fn ref_v(&self) -> V { let $r = self; $rf }
     fn from_v(v: V) -> Option<$t> { match v { $p => Some($from), _ => None } }
     fn ok(v: &V) -> bool { #[allow(unused_variables)] { matches!(v, $p) } }
+    const SEE: Option<unsafe fn(*const ()) -> V> = { unsafe fn see(p: *const ()) -> V { let $r = &*(p as *const $t); $rf } Some(see) };
 } } }
 conv!(bool, x => V::Bool(x), x => V::Bool(*x), V::Bool(b) => b);
 conv!(char, x => V::Char(x), x => V::Char(*x), V::Char(b) => b);
@@ -318,7 +322,7 @@ pub trait Known: Sized {
     const HOW: How = match (Self::PLAIN, Self::MINE) { (Some(a), _) => How { plain: true, from: Some(a.from as *const ()) }, (_, Some(b)) => How { plain: false, from: Some(b.build as *const ()) }, _ => How { plain: false, from: None } };
 }
 /// How to convert an `X`, if it is a plain value or one of the app's types.
-pub struct Plain<X> { pub to: fn(X) -> V, pub by: fn(&X) -> V, pub from: fn(V) -> Option<X>, pub ok: fn(&V) -> bool, pub text: bool }
+pub struct Plain<X> { pub to: fn(X) -> V, pub by: fn(&X) -> V, pub from: fn(V) -> Option<X>, pub ok: fn(&V) -> bool, pub text: bool, pub see: Option<unsafe fn(*const ()) -> V> }
 pub struct Mine<X> { pub me: fn() -> &'static Me, pub key: &'static str, pub view: fn(&X) -> V, pub store: fn(&mut X, &V) -> Option<bool>, pub build: fn(V) -> Option<X>, pub copy: fn(V) -> Option<X> }
 impl<X> Clone for Mine<X> { fn clone(&self) -> Self { *self } } impl<X> Copy for Mine<X> {}
 impl<X> Clone for Plain<X> { fn clone(&self) -> Self { *self } } impl<X> Copy for Plain<X> {}
