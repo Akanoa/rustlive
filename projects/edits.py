@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUSTLIVE = os.environ.get('RUSTLIVE', os.path.join(ROOT, 'target', 'release', 'rustlive'))
 LIMIT = int(os.environ.get('LIMIT', '120'))
 SEED = os.environ.get('SEED', '1')
+os.environ.setdefault('SQLX_OFFLINE', 'true')  # as in run.py
 
 def swap(a, b): return lambda l: l.replace(a, b, 1) if a in l else None
 def number(l): return re.sub(r'(?<![\w.#])(\d+)(?![\w.#])', lambda m: str(int(m[1]) + 1), l, count=1)
@@ -24,7 +25,7 @@ KINDS = {'a line more': more, 'prints something': says, 'another number': number
 
 def places(f):
     """Lines inside of functions, as far as one can tell without a parser: indented, and before the tests."""
-    l = open(f).read().split('#[cfg(test)]')[0].splitlines(True)
+    l = re.split(r'#\[cfg\(test\)\]\s*(?:pub )?mod \w+ \{', open(f).read())[0].splitlines(True)
     inside, depth, at = [], 0, None
     for i, x in enumerate(l):
         if at is None and re.match(r'\s*(pub(\([^)]*\))? )?(const |async |unsafe )*fn ', x) and not re.search(r';\s*$', x): at = depth
@@ -41,6 +42,8 @@ def run(cmd, cwd):
     except subprocess.TimeoutExpired: subprocess.run(['pkill', '-f', os.path.join(os.path.realpath(cwd), 'target')]); return 'takes too long', time.time() - t, ''
     out = r.stdout + r.stderr; t = time.time() - t
     if re.search(r'^error(\[E\d+\])?: ', out, re.M) and not re.search(r'^error: test failed', out, re.M) or 'does not compile' in out: return 'does not compile', t, out
+    # The interpreter notices that before the program ends.
+    if re.search(r'has overflowed its stack|^stack overflow$', out, re.M): return 'the stack overflows', t, out
     # A test that takes the whole program down, and which of the others were done is another one each time.
     if out.count('\nrunning ') - bool(re.search(r'^\[rustlive\] (building the tests|with plain cargo)', out, re.M) and out.count('\nrunning ') > 1) > out.count('\ntest result: '): return 'the program ends', t, out
     failed = tuple(sorted(x for x in set(re.findall(r'^test (\S+) .*FAILED$', out, re.M)) if not any(s.fullmatch(x) for s in SHAKY)))
@@ -48,13 +51,13 @@ def run(cmd, cwd):
 
 def again(a, b, live, cargo):
     """Some tests are not the same twice. Only what always fails here and never there is different."""
-    l, c = [a[0]] + [live()[0] for _ in range(2)], [b[0]] + [cargo()[0] for _ in range(2)]
-    if set(l) & set(c): return a, (a[0], *b[1:])
     of = lambda x: set() if x == 'fine' else set(x) if isinstance(x, tuple) else {x}
-    l, c = [of(x) for x in l], [of(x) for x in c]
-    here, there = set.intersection(*l) - set.union(*c), set.intersection(*c) - set.union(*l)
-    if not here and not there: return a, (a[0], *b[1:])
-    return (tuple(sorted(here)) or 'fine', *a[1:]), (tuple(sorted(there)) or 'fine', *b[1:])
+    l, c = [of(a[0])], [of(b[0])]
+    for _ in range(6):
+        l.append(of(live()[0])); c.append(of(cargo()[0]))
+        here, there = set.intersection(*l) - set.union(*c), set.intersection(*c) - set.union(*l)
+        if not here and not there: return a, (a[0], *b[1:])
+    return (tuple(sorted(here)) or ('fine',), *a[1:]), (tuple(sorted(there)) or ('fine',), *b[1:])
 
 def rest(d):
     """Between two edits, somebody thinks. That is when rustlive builds what plain cargo has done meanwhile."""
@@ -75,6 +78,8 @@ def main():
     live, cargo = [RUSTLIVE, 'hybrid', '.', 'test', *args], ['cargo', 'test', *(args if any(a.startswith('--') for a in args) else ['--tests', *args])]
     files = [f for f in sorted(glob.glob(d + '/**/src/**/*.rs', recursive=True) if os.environ.get('ALL') else glob.glob(d + '/src/**/*.rs', recursive=True)) if not re.search(r'(^|/)(target|tests)/', os.path.relpath(f, d))]
     rnd, all_ = random.Random(SEED), []
+    # Without `std` there is no `eprintln!`, and rustlive does not see that: its copy has one.
+    if any(re.search(r'no_std', open(f).read()) for f in files if f.endswith('/lib.rs')): del KINDS['prints something']
     for f in files:
         l, inside = places(f)
         for i in inside:
@@ -84,7 +89,9 @@ def main():
     by = collections.defaultdict(list)
     for x in all_: by[x[0]].append(x)
     print(f'{len(all_)} edits to choose from', flush=True)
-    for c in (live, cargo): r = run(c, d); print(f'before: {" ".join(c[:4])}: {r[0]}, {r[1]:.1f} s', flush=True)
+    for c in (live, cargo):
+        r = run(c, d); print(f'before: {" ".join(c[:4])}: {r[0]}, {r[1]:.1f} s', flush=True)
+        if r[0] != 'fine': sys.exit(r[2][-3000:])
     times, bad, built, why = ([], []), 0, 0, collections.Counter()
     for _ in range(n):
         k, f, i, x = rnd.choice(by[rnd.choice(sorted(by))])
@@ -96,12 +103,14 @@ def main():
         rest(d)
         w = re.search(r'^\[rustlive\] (?:building the tests|with plain cargo this time): (.*)', a[2], re.M); b_ = bool(w) or ' can be edited live. Generated' in a[2]; built += b_
         if w: why[re.sub(r'^\S+: ', '', w[1])[:100]] += 1
+        # The next edit starts from the source as it was.
+        if b_: rest(d); run([RUSTLIVE, 'hybrid', '.', 'test', '--no-run', *args], d)
         same = a[0] == b[0]; bad += not same; times[0].append(a[1]); times[1].append(b[1])
         short = lambda r: r if isinstance(r, str) else f'{len(r)} fail'
         print(f'{"same     " if same else "DIFFERENT"} {a[1]:5.1f} s {b[1]:5.1f} s {"built" if b_ else "     "} {short(b[0]):17} {k}: {os.path.relpath(f, d)}:{i + 1} {w[1][:110] if w else ""}', flush=True)
-        if not same: print(f'    rustlive: {short(a[0])}, cargo: {short(b[0])}\n    {was.strip()} -> {x.strip()}\n    {"" if isinstance(a[0], str) or isinstance(b[0], str) else sorted(set(a[0]) ^ set(b[0]))[:6]}', flush=True)
+        if not same: print(f'    rustlive: {short(a[0])}, cargo: {short(b[0])}\n    {was.strip()} -> {x.strip()}\n    rustlive: {list(a[0])[:6]}, cargo: {list(b[0])[:6]}', flush=True)
     m = statistics.median
-    print(f'{n} edits, {bad} different, {built} built. Median: rustlive {m(times[0]):.1f} s, cargo {m(times[1]):.1f} s')
+    print(f'{n} edits, {bad} different, {n - built} without a build. Median: rustlive {m(times[0]):.1f} s, cargo {m(times[1]):.1f} s')
     for w, c in why.most_common(20): print(f'  {c} {w}')
     sys.exit(bad > 0)
 

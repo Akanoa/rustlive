@@ -317,6 +317,7 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
 - A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
   a `main` that a macro makes (`#[launch]`) keeps single functions from being compiled.
 - New source files are only seen by the next build.
+- In a `#![no_std]` crate, something of `std` in your code is not noticed as an error: the copy has it.
 - When a test panics that is not built again, it names the line of the last build, and
   below that where this line is now.
 - The app has only the debug information that backtraces need. For a debugger, use
