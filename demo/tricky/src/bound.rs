@@ -202,6 +202,30 @@ impl std::hash::Hash for Key2 { fn hash<H: std::hash::Hasher>(&self, h: &mut H) 
 pub fn by_key(l: &[&str]) -> Result<std::collections::HashMap<Key2, usize>, String> { let mut m = std::collections::HashMap::new(); for t in l { if t.is_empty() { return Err("empty".into()); } *m.entry(t.parse().map_or_else(|_| Key2::Text(t.to_string()), Key2::Num)).or_insert(0) += 1; } Ok(m) }
 pub fn keyed<F: Fn(&[&str]) -> R, R>(f: F, l: &[&str]) -> R { f(l) }
 pub fn found(l: &[&str]) -> Result<(usize, Option<usize>), String> { let mut m = by_key(l)?; m.insert(Key2::Text("7".into()), 70); let n = m.get(&Key2::Text("AB".into())).copied(); Ok((m.len(), n)) }
+/// Collects into something of ours, which goes through whatever iterator that is.
+#[derive(Debug, PartialEq, Default)] pub struct Bag(Vec<(String, u64)>);
+impl<K: Into<String>, V: Into<u64>> FromIterator<(K, V)> for Bag { fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self { let mut l = vec![]; for (k, v) in iter { l.push((k.into(), v.into())); } l.sort(); Bag(l) } }
+#[derive(Debug, PartialEq)] pub enum Holds { Bag(Bag), Nothing }
+impl<K: Into<String>, V: Into<u64>> FromIterator<(K, V)> for Holds { fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self { let b: Bag = iter.into_iter().collect(); if b.0.is_empty() { Holds::Nothing } else { Holds::Bag(b) } } }
+pub fn bagged<T: Copy + Into<u64>>(l: &[(&str, T)]) -> Bag { l.iter().filter(|x| !x.0.is_empty()).map(|x| (x.0.trim(), x.1)).collect() }
+/// Taken apart step by step, by functions that each take their part of it.
+#[derive(Debug, PartialEq)] pub enum Cbor { Num(u64), Text(String), Arr(Vec<Cbor>), Pairs(Vec<(Cbor, Cbor)>), Tag(u64, Box<Cbor>) }
+#[derive(Debug, PartialEq)] pub struct Leaf(String);
+impl Leaf { pub fn read(value: Cbor) -> Result<Leaf, String> { match value { Cbor::Num(n) => Ok(Leaf(n.to_string())), Cbor::Text(t) => Ok(Leaf(t)), Cbor::Tag(30, inner) => if let Cbor::Arr(l) = *inner { let mut l = l.into_iter(); let (a, b) = (Leaf::read(l.next().unwrap())?, Leaf::read(l.next().unwrap())?); Ok(Leaf(format!("{}/{}", a.0, b.0))) } else { Err("30".into()) }, _ => Err("leaf".into()) } } }
+#[derive(Debug, PartialEq)] pub struct Twin { real: Leaf, imag: Leaf }
+impl Twin { pub fn read(value: Cbor) -> Result<Twin, String> { Ok(match value { Cbor::Tag(43, inner) => { if let Cbor::Arr(arr) = *inner && arr.len() == 2 { let mut arr = arr.into_iter(); let real = Leaf::read(arr.next().unwrap())?; let imag = Leaf::read(arr.next().unwrap())?; Self { real, imag } } else { return Err("43".into()); } } value => { let real = Leaf::read(value)?; Self { real, imag: Leaf("0".into()) } } }) } }
+#[derive(Debug, PartialEq)] pub struct Twins { parts: Vec<(Twin, Leaf)> }
+impl From<Twin> for Twins { fn from(t: Twin) -> Twins { Twins { parts: vec![(t, Leaf("1".into()))] } } }
+impl Twins { pub fn read(value: Cbor) -> Result<Twins, String> { Ok(match value { Cbor::Tag(80, inner) => { if let Cbor::Pairs(arr) = *inner { let mut parts = vec![]; for (k, v) in arr { parts.push((Twin::read(k)?, Leaf::read(v)?)); } Self { parts } } else { return Err("80".into()); } } value => Twin::read(value)?.into() }) } }
+fn cbor(l: &mut Vec<Cbor>) -> Result<Cbor, String> { l.pop().ok_or("none".to_string()) }
+#[derive(Debug, PartialEq)] pub struct Whole3 { value: Twins, exact: bool }
+impl Whole3 { pub fn read(l: &mut Vec<Cbor>) -> Result<Whole3, String> { Ok(Self { value: Twins::read(cbor(l)?)?, exact: cbor(l)? == Cbor::Num(1) }) } }
+thread_local!(static WENT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(vec![]) });
+#[derive(Debug, PartialEq)] pub struct Egg(u8); impl Drop for Egg { fn drop(&mut self) { WENT.with(|w| w.borrow_mut().push(self.0)) } }
+pub enum Crate { Full(Vec<Egg>), Lid(u8, Box<Crate>), One(Egg, Egg) }
+fn crate_of(n: u8) -> Result<Crate, String> { Ok(match n { 0 => Crate::One(Egg(1), Egg(2)), n => Crate::Lid(n, Box::new(Crate::Full((1..=n).map(Egg).collect()))) }) }
+pub fn an_egg(c: Crate, from: u8) -> Option<Egg> { match c { Crate::Lid(_, inner) => if let Crate::Full(l) = *inner { for e in l { if e.0 >= from { return Some(e); } } None } else { None }, Crate::One(a, b) => if a.0 >= from { Some(a) } else { Some(b) }, c => { let Crate::Full(l) = c else { return None }; l.into_iter().next() } } }
+pub fn egg_of(n: u8, from: u8) -> Result<Option<Egg>, String> { Ok(an_egg(crate_of(n)?, from)) }
 pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
 impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
@@ -322,5 +346,19 @@ mod tests {
     #[test] fn out_of_a_map() { let l: std::collections::HashMap<String, Share> = [("b".to_string(), Share(Count::Many(vec![7; 3]), Count::Few(1))), ("a".to_string(), Share(Count::Few(1), Count::Many(vec![8; 2])))].into(); let l = portions(l); assert_eq!(format!("{l:?}"), r#"[Portion { of: "a", by: Share(Few(1), Many([8, 8])) }, Portion { of: "b", by: Share(Many([7, 7, 7]), Few(1)) }]"#); assert_eq!(portion(2).by.0.len(), 2); }
     #[test] fn on_a_shelf() { let l = |n: u8| (0..n).map(|i| (format!("k{i}"), Share(Count::Many(vec![7; i as usize + 1]), Count::Few(1)))).collect::<std::collections::HashMap<_, _>>(); for (n, r) in [(3, Ok("k02;k13;k24;")), (1, Ok("k02;")), (2, Ok("k02;k13;")), (0, Err("none"))] { assert_eq!(Shelf::all(l(n), &';').as_deref().map_err(|e| &**e), r); } assert_eq!(Boxed::new(Label::new("a".into()), 1).by.0.len(), 1); }
     #[test] fn keys_of_their_own() { let l = ["ab", "Ab", "7", "07"]; let m = keyed(by_key, &l).unwrap(); assert_eq!((m.len(), m[&Key2::Text("aB".into())], m[&Key2::Text("7".into())]), (2, 2, 2)); assert!(keyed(by_key, &[""]).is_err()); assert_eq!(found(&l), Ok((2, Some(2)))); }
+    #[test] fn into_a_bag() { let b = |l: &[(&str, u64)]| Bag(l.iter().map(|x| (x.0.to_string(), x.1)).collect()); assert_eq!(Holds::from_iter([("b", 2u8), ("a", 1)]), Holds::Bag(b(&[("a", 1), ("b", 2)]))); assert_eq!(std::iter::empty::<(String, u32)>().collect::<Holds>(), Holds::Nothing); assert_eq!(std::collections::HashMap::from([('c', 3u16)]).into_iter().collect::<Holds>(), Holds::Bag(b(&[("c", 3)]))); assert_eq!(bagged(&[(" d", 4u8), ("", 1)]), b(&[("d", 4)])); }
+    #[test] fn step_by_step() {
+        let t = |s: &str| Cbor::Text(s.to_string()); let half = || Cbor::Tag(30, Box::new(Cbor::Arr(vec![Cbor::Num(1), t("two")]))); let two = || Cbor::Tag(43, Box::new(Cbor::Arr(vec![half(), t("i")])));
+        let l = |s: &str| Leaf(s.to_string());
+        assert_eq!(Twin::read(two()), Ok(Twin { real: l("1/two"), imag: l("i") })); assert_eq!(Twin::read(half()), Ok(Twin { real: l("1/two"), imag: l("0") }));
+        assert_eq!(Twins::read(two()), Ok(Twins { parts: vec![(Twin { real: l("1/two"), imag: l("i") }, l("1"))] }));
+        assert_eq!(Twins::read(Cbor::Tag(80, Box::new(Cbor::Pairs(vec![(two(), half()), (t("a"), Cbor::Num(5))])))), Ok(Twins { parts: vec![(Twin { real: l("1/two"), imag: l("i") }, l("1/two")), (Twin { real: l("a"), imag: l("0") }, l("5"))] }));
+        assert_eq!(Whole3::read(&mut vec![Cbor::Num(1), two()]), Ok(Whole3 { value: Twins { parts: vec![(Twin { real: l("1/two"), imag: l("i") }, l("1"))] }, exact: true }));
+        assert_eq!(Twin::read(Cbor::Tag(43, Box::new(Cbor::Arr(vec![half()])))), Err("43".to_string())); assert_eq!(Twin::read(Cbor::Tag(43, Box::new(Cbor::Arr(vec![half(), Cbor::Arr(vec![half()])])))), Err("leaf".to_string())); assert_eq!(Twins::read(Cbor::Tag(80, Box::new(t("x")))), Err("80".to_string()));
+    }
+    #[test] fn eggs_go_once() {
+        let went = |n, from| { let e = egg_of(n, from).unwrap(); let got = e.as_ref().map(|e| e.0); let mut w = WENT.with(|w| std::mem::take(&mut *w.borrow_mut())); w.sort(); drop(e); WENT.with(|w| w.borrow_mut().clear()); (got, w) };
+        assert_eq!(went(3, 1), (Some(1), vec![2, 3])); assert_eq!(went(3, 2), (Some(2), vec![1, 3])); assert_eq!(went(3, 9), (None, vec![1, 2, 3])); assert_eq!(went(0, 1), (Some(1), vec![2])); assert_eq!(went(0, 2), (Some(2), vec![1]));
+    }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

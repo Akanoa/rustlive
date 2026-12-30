@@ -314,7 +314,8 @@ fn one(x: &Ext, i: usize, at: *const (), e: &Elem, key: impl FnOnce() -> Option<
     if let (Some(V::Ext(o)), V::Ext(k)) = (&had, &v) { if o.vt.id == k.vt.id && o.addr() == k.addr() { return V::Ext(o.clone()); } }
     tidy(x); let mut k = x.kids.borrow_mut(); k.put(i, v.clone()); if let Some(n) = key() { k.keys.insert(i, n); } drop(k); v
 }
-fn get(x: &Ext, i: usize) -> Option<V> {
+pub(crate) fn length(x: &Ext) -> usize { now(x).1 }
+pub(crate) fn get(x: &Ext, i: usize) -> Option<V> {
     let Some((p, row)) = x.row() else { gone(x) }; let at = unsafe { row.nth(p, i) }?;
     Some(one(x, i, at, &row.e, || None))
 }

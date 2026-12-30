@@ -1492,7 +1492,7 @@ impl Gen {
         let back = c.path.contains(" as std::iter::DoubleEndedIterator>::") && !matches!(fname, "next_back" | "nth_back") && crate::lower::has_method("iter_method", fname);
         let made = c.path.contains(" as std::iter::Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::", "std::vec::", "std::str::", "std::ops::"].iter().any(|s| p.starts_with(s)));
         let over = back || c.path.contains(" as std::iter::Iterator>::") && fname != "next" && crate::lower::has_method("iter_method", fname);
-        let mut l = if over && matches!(fname, "sum" | "product" | "collect" | "min" | "max") && c.params.len() == 1 { if !Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.gathers(c, &n, fname)? } else { if over { return None; } if made && Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.shim(c, &n, &id, method)? };
+        let mut l = if over && matches!(fname, "sum" | "product" | "collect" | "min" | "max") && c.params.len() == 1 { if !Self::asks(c, &self.generics(&c.file, (c.line, c.col))) && !(fname == "collect" && self.is_app(&c.ret)) { return None; } self.gathers(c, &n, fname)? } else { if over { return None; } if made && Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.shim(c, &n, &id, method)? };
         // `g::<T>` in here is another one than `g::<T>` in there.
         let told = Self::told(c);
         let mut x = Some(&mut l); while let Some(l) = x { if l.id.starts_with("gen ") { l.code = l.code.replacen(&version(&l.id), &version(&format!("{} {}", f.key, l.id)), 1); if !told { l.code = only_there(&l.code); } } x = l.alt.as_deref_mut(); }
@@ -1519,7 +1519,9 @@ impl Gen {
     fn gathers(&self, c: &Call, n: &Names, fname: &str) -> Option<Line> {
         let t = |s: &str| clean(s, n, true).and_then(|t| syn::parse_str::<Type>(&t).ok());
         let (item, ret) = (t(&self.item_of(&c.params[0])?)?, t(&c.ret)?); let (i, r) = (name(&item), name(&ret));
-        Some(Line { id: format!("method {fname} {i} -> {r}"), code: format!("r.method(Shim {{ name: {fname:?}, args: \"\", ret: \"\", full: {:?}, n: 1, loose: false, fits: &[rt::Fit::All], call: {} }});", crate::prog::norm(&ret), native(&format!("{}let a0 = ::rustlive::or_no!(::rustlive::any::goes_over::<{i}>(::rustlive::or_no!(c.next()))); let r: {r} = ::std::iter::Iterator::{fname}(a0); Some({})", begin(false), out_v(&ret, "r")))), alt: None })
+        // `iter.into_iter().collect::<Map>()`: that `T::IntoIter` may be one of the app.
+        let whole = if c.params[0].contains(['{', '&']) || !c.params[0].contains("IntoIter>::IntoIter") && !c.params[0].contains("IntoIterator>::IntoIter") { String::new() } else { t(&c.params[0]).map_or(String::new(), |p| { let p = name(&p); format!("if ::rustlive::any::fits::<{p}>(&it, false) {{ let a0 = ::rustlive::or_no!(rt::Args::new(vec![it]).get::<{p}>()); let r: {r} = ::std::iter::Iterator::{fname}(a0); return Some({}); }} ", out_v(&ret, "r")) }) };
+        Some(Line { id: format!("method {fname} {i} -> {r}"), code: format!("r.method(Shim {{ name: {fname:?}, args: \"\", ret: \"\", full: {:?}, n: 1, loose: false, fits: &[rt::Fit::All], call: {} }});", crate::prog::norm(&ret), native(&format!("{}let it = ::rustlive::or_no!(c.next()); {whole}let a0 = ::rustlive::or_no!(::rustlive::any::goes_over::<{i}>(it)); let r: {r} = ::std::iter::Iterator::{fname}(a0); Some({})", begin(false), out_v(&ret, "r")))), alt: None })
     }
     /// What code at this place means by `id`: see `Prog::outside`.
     fn outside(&self, file: &str, at: At, id: &str) -> String {

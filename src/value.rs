@@ -193,7 +193,12 @@ impl Vt {
 }
 /// Memory that belongs to us, freed when nothing points into it any more.
 struct Mem { ptr: Cell<*mut ()>, own: Cell<bool>, /** It is ours, but never freed: somebody may still have a reference into it. */ kept: Cell<bool>, /** Something was moved out of it, and what is there now is not in it yet. */ left: Cell<bool>, /** A part of it was moved to somebody else, so it cannot be dropped as a whole. */ part: Cell<bool>, born: u64, vt: &'static Vt }
-impl Drop for Mem { fn drop(&mut self) { if self.own.get() && !self.ptr.get().is_null() { unsafe { self.vt.end(self.ptr.get()) } } } }
+impl Drop for Mem { fn drop(&mut self) {
+    if self.ptr.get().is_null() { return; }
+    if self.own.get() { unsafe { self.vt.end(self.ptr.get()) } }
+    // Who had the last of it was not the one that it was a part of.
+    else if self.part.get() && !std::thread::panicking() { if let V::Ext(x) = Ext::make(self.vt, self.ptr.get(), None, Weak::new(), false, None) { x.rest(Some(x.home())); x.ptr.set(std::ptr::null_mut()); } }
+} }
 /// A value in compiled code's memory. Reading a field gives another of these that
 /// points at the field, so nothing is copied and nothing needs to be cloneable.
 /// Numbers, text and the shape of `Vec`s and enums are cached in `seen`, and
@@ -399,7 +404,7 @@ pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as
 impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self.home())); return; } } if !self.shared && self.knows() && !self.has_root() && !OLD.with(|o| o.get()) && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() {
         // Its parts go with it, and what they were changed to is in memory then.
         let _e = Ending(ENDING.with(|e| e.replace(self.me.as_ptr())));
-        if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { m.own.set(false); } }
+        if self.flush().is_none() { if let Some(m) = self.mem.as_ref().filter(|m| m.left.get()) { if m.own.replace(false) && m.ptr.get() == self.ptr.get() { self.rest(Some(self.home())); } } }
         drop((self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take()));
     }
     // A `Splice` changes the list that it borrows when it goes.
@@ -533,7 +538,7 @@ impl Ext {
         m.own.set(false);
         if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size)); }
         // The first field is where all of it is, and the others are still in there.
-        else if self.vt.id != m.vt.id && Rc::strong_count(m) > 1 { m.part.set(true); }
+        else if self.vt.id != m.vt.id && Rc::strong_count(m) > 1 { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size)); }
         // Others still point into it: leave the memory where it is.
         if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
@@ -717,12 +722,17 @@ impl Ext {
     }
     /// Drops what is left of a value that a part was moved out of.
     fn rest(&self, home: Option<Home>) {
-        drop(self.kids.take());
-        let Some(o) = self.seen.borrow_mut().take() else { return };
+        if let Some(m) = &self.mem { m.part.set(false); }
+        if MOVED.with(|m| m.borrow().get(&(self.ptr.get() as usize)).map_or(false, |n| *n >= self.vt.size)) { return; }
+        let had = self.seen.borrow_mut().take(); let Some(o) = had.or_else(|| if self.opens() { self.open() } else { None }) else { return };
+        // What is left of a list, unless somebody still has some of it.
+        let list = matches!(o, V::A(_)) && self.kids.borrow().held().iter().all(|(_, k)| match k { V::Ext(x) => x.ptr.get().is_null() || Rc::strong_count(x) <= 2 && x.lone_in(), _ => false });
+        drop(self.kids.take()); drop(self.seen.borrow_mut().take());
         let mut l = vec![];
         let one = |v: &mut V| if at_home(v, home) && lone(v) { if let V::Ext(_) = v { let V::Ext(x) = std::mem::replace(v, V::Unit) else { unreachable!() }; l.push(x); } };
         if let V::D(d) = &o { d.f.borrow_mut().iter_mut().for_each(one) }
-        for x in l { if !x.vt.drops() { continue; } if vacant_at(x.ptr.get() as usize, x.vt.size) { x.rest(home); } else { drop(x.ended()); } }
+        else if list { for i in 0..crate::list::length(self) { if let Some(V::Ext(x)) = crate::list::get(self, i) { if !x.ptr.get().is_null() && !vacant_at(x.ptr.get() as usize, x.vt.size) { l.push(x); } } } drop(self.kids.take()); }
+        for x in l { if !x.vt.drops() { continue; } if hole_in(&V::Ext(x.clone())) { x.rest(Some(x.home())); } else { drop(x.ended()); } }
     }
     /// The value, out of its place for good.
     fn ended(&self) -> Option<V> { self.flush()?; if self.ptr.get().is_null() || vacant_at(self.ptr.get() as usize, self.vt.size) { return None; } self.move_out() }
@@ -849,6 +859,17 @@ impl Ext {
 fn emptied(a: usize, n: usize) -> bool { n > 0 && MOVED.with(|m| m.borrow().get(&a).map_or(false, |s| *s >= n)) }
 impl Ext { /// Something was moved out of it, and nothing is there instead.
     pub fn has_hole(&self) -> bool { vacant_at(self.ptr.get() as usize, self.vt.size) } }
+/// Something was moved out of it, or out of what it owns: one of the elements of a list, or what is in a `Box`.
+fn hole_in(v: &V) -> bool {
+    if MOVED.with(|m| m.borrow().is_empty()) { return false; }
+    match v {
+        V::Ext(x) => !x.shared && (x.ptr.get().is_null() || vacant_at(x.ptr.get() as usize, x.vt.size) || x.vt.drops() && x.open().is_some_and(|o| hole_in(&o))),
+        V::D(d) => d.f.borrow().iter().any(hole_in),
+        V::A(a) => (0..a.v.len()).any(|i| a.v.get(i).is_some_and(|v| hole_in(&v))),
+        V::M(m) => m.m.borrow().values().any(hole_in),
+        _ => false,
+    }
+}
 fn vacant_at(a: usize, n: usize) -> bool { MOVED.with(|m| m.borrow().range(a..a + n.max(1)).next().is_some()) }
 /// Something of ours that is in memory of somebody else since, and where. Neither is kept alive:
 /// a variable that was moved from still has the old one, and that must not matter.
