@@ -176,6 +176,8 @@ fn at(v: V, mutable: bool, t: Table) -> Option<*mut ()> {
     if let V::Ext(e) = &v { if let Some(p) = e.find_as(t.id) { e.keep(); return Some(p); } }
     // A text of ours is one, too.
     if let (V::S(_), true) = (&v, t.id == id_of::<String>()) { let a = arg_at(v, mutable, t)?; return if mutable { a.stays_there() } else { Some(a.stays()) }; }
+    // `&mut &mut list`, a list that we made ourselves: from now on it is in the memory of the app, and we look at it there.
+    if mutable && matches!(look(v.clone()), V::A(_) | V::D(_) | V::M(_)) && !t.rust().starts_with('&') { if let Some((p, k)) = arg_in(v.clone(), true, t).and_then(|a| a.house()) { crate::rt::keeps(&k); return Some(p); } missed(); return None; }
     // Made for this. Nobody would see what changes in it. For a `S` that is a `&mut Names` that is only the
     // reference, and what it points to is where it was.
     if mutable && !t.rust().starts_with("&mut ") { return None; }
@@ -201,7 +203,9 @@ other!(['a, X: Clone] Cow<'a, X>, make: Some(cow_make::<X>), fits: Some(cow_fits
 other!(['a] &'a str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }),
     make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match leak(&v) { Some(s) => { (p as *mut &'static str).write(s); true } None => false } } f }), fits: Some(text_fits));
 // To read: a call that changes it is for compiled code only.
-other!(['a] &'a mut str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }));
+other!(['a] &'a mut str, to: Some({ unsafe fn f(p: *mut (), _: Table) -> V { given(*(p as *mut &'static str)) } f }), see: Some({ unsafe fn f(p: *const (), _: bool, _: Table) -> V { text(*(p as *const &'static str)) } f }),
+    // It still points to where it did, unless that was not one of those.
+    make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match look(v) { V::Str(s) => { (p as *mut &'static str).write(s.longer()); true } _ => false } } f }), fits: Some({ fn f(v: &V, _: bool, _: Table) -> bool { matches!(look(v.clone()), V::Str(_)) } f }));
 macro_rules! printed { ($($t:ident $d:literal)*) => { $(other!(['a] &'a (dyn std::fmt::$t + 'a), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { (p as *mut &'static dyn std::fmt::$t).write(printed(v)); true } f }), fits: Some({ fn f(v: &V, _: bool, _: Table) -> bool { prints(v, $d) } f }));)* } }
 printed!(Debug true Display false);
 other!(['a] &'a (dyn std::error::Error + 'static), make: Some({ unsafe fn f(p: *mut (), v: V, _: Table) -> bool { match <&'static (dyn std::error::Error + 'static) as Of>::dyn_from("Error", v, error_from) { Some(x) => { (p as *mut &'static (dyn std::error::Error + 'static)).write(x); true } None => false } } f }));

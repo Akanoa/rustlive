@@ -14,6 +14,9 @@ type At = (usize, usize);
 /// One call, or an operator that is one.
 #[derive(Debug, PartialEq)]
 pub struct Site { pub kind: char, pub path: String, pub params: Vec<String>, pub ret: String, pub end: At, /** Of a generic function of ours: which compiled version. `!`: none. */ pub which: Option<Rc<str>> }
+/// `ab12/cd34`: the compiled version of a function, and what gives an interpreted one its wrappers. Either may be missing.
+pub fn version(w: &str) -> &str { let v = w.split('/').next().unwrap(); if v == "!" { "" } else { v } }
+pub fn frame(w: &str) -> Option<&str> { w.split_once('/').map(|x| x.1).filter(|f| !f.is_empty()) }
 impl Site {
     /// Rustc said which compiled version that is, so it can be called whatever we made ourselves of what it
     /// gets. `own`: this function was called by compiled code, and its wrappers for the `T` at hand are here.
@@ -23,7 +26,9 @@ impl Site {
     /// `~`: whoever does not have it can go by its name.
     pub fn exact(&self) -> Option<&Rc<str>> { self.which.as_ref().filter(|_| self.kind == '?') }
     pub fn only(&self) -> bool { self.exact().map_or(false, |w| w.starts_with('=')) }
-    pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| &**w != "!") && (own || self.kind == 'f') }
+    pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| !version(w).is_empty()) && (own || self.kind == 'f') }
+    /// If it runs interpreted from here, it has the wrappers for its own types.
+    pub fn framed(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| frame(w).is_some()) && (own || self.kind == 'f') }
 }
 #[derive(Default)]
 pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
@@ -370,6 +375,11 @@ impl Facts {
     pub fn sites(&self) -> impl Iterator<Item = &Rc<Site>> { self.calls.values().flatten() }
     /// The types of its variables. Without a name: what it gives.
     pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
+    /// Has `key` the wrappers for its types, wherever it is called here? And does it get a closure of this function each time?
+    pub fn framed(&self, key: &str, own: bool) -> (bool, bool) {
+        let mut l = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && s.path == key).peekable(); if l.peek().is_none() { return (false, true); }
+        l.fold((true, true), |r, s| (r.0 && s.framed(own), r.1 && s.params.iter().any(|p| p.contains("{closure@") || p.contains("fn(") && p.contains(" {"))))
+    }
     /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.
     pub fn only_ours(&self, p: &Prog, key: &str, known: Vec<String>) -> bool {
         fn ours(t: &Type, p: &Prog, known: &[String]) -> bool {

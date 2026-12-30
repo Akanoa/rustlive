@@ -42,13 +42,19 @@ pub trait Host {
     fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
     /// Could this function be interpreted?
-    fn may(&self, _p: &Prog, _id: usize) -> bool { false }
+    fn may(&self, _p: &Prog, _id: usize, _own: bool) -> bool { false }
     /// Runs compiled code of the app, which may call a closure that it is given.
     fn give(&self, _i: &mut In, f: Native, a: Vec<V>) -> Option<V> { crate::rt::give(f, a) }
     /// Has a wrapper for a method of this name.
     fn knows(&self, _name: &str) -> bool { false }
     /// The same, but only for the type parameters at hand.
     fn bound(&self, _name: &str) -> bool { false }
+    /// The wrappers for the types of a generic function that is called now, until this is dropped. `None`: nobody knows them.
+    fn frame(&self, _f: Option<&str>) -> Option<Box<dyn std::any::Any>> { None }
+    fn framed(&self, _f: &str) -> bool { false }
+    /// Those in use now, and to use them again.
+    fn now(&self) -> Option<Rc<dyn std::any::Any>> { None }
+    fn again(&self, _r: &Option<Rc<dyn std::any::Any>>) -> Option<Box<dyn std::any::Any>> { None }
     /// Is there a wrapper under this name here, and is it for such a value?
     fn bound_for(&self, _me: &mut In, _name: &str, _r: &V) -> bool { false }
     fn method_bound(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
@@ -65,7 +71,8 @@ pub trait Host {
 pub struct NoHost;
 impl Host for NoHost {}
 
-pub struct In { /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, /** Which compiled version of it, if it is generic. */ pub which: Option<Rc<str>>, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
+thread_local!(static INS: Cell<u64> = const { Cell::new(0) });
+pub struct In { /** No other one of this thread has it, also after this one is gone. */ pub id: u64, /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, /** Which compiled version of it, if it is generic. */ pub which: Option<Rc<str>>, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
@@ -105,7 +112,7 @@ fn itself(v: &V, open: &V) -> V { if matches!((v, open), (V::Ext(x), V::D(_)) if
 #[inline]
 fn element(l: &V, i: i64) -> Option<V> { match l { V::A(a) => a.v.get(i as usize), V::Ext(x) => crate::list::nth(x, i as usize), _ => None } }
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { id: INS.with(|n| { n.set(n.get() + 1); n.get() }), parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -133,14 +140,21 @@ impl In {
             crate::again::did(); let r = self.host.clone().give(self, n, a); if let Some(r) = &r { self.back(back, r)?; }
             return match r { Some(_) if lost() => un(format!("what `{key}` changed")), Some(v) => Ok(v), None => un(format!("passing these values to `{key}`{}", crate::rt::missed())) };
         }
-        if self.live && !direct && which.as_deref() != Some("!") && crate::prog::is_generic(f) {
+        // What it is given is of exactly these types then. If that cannot be, it runs right here, with the same wrappers.
+        let generic = self.live && !direct && crate::prog::is_generic(f);
+        let frame = if generic { which.as_deref().and_then(crate::sure::frame).filter(|f| self.host.framed(f)).map(String::from) } else { None };
+        let edited = f.live.get() && !f.over.get();
+        if generic && which.as_deref().map_or(true, |w| !crate::sure::version(w).is_empty()) {
             let mut back = vec![]; moved_in();
             let a: Vec<V> = self.stack[nb..].iter().map(|v| self.lend(here(v.clone()), &mut back)).collect();
             let h = self.host.clone();
             let key = f.key.clone();
             if aliased() { settle_aliases(&a); }
             if let Some(r) = h.instance(self, id, &key, &a, which.as_deref()) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
+            // It has something that only we can have. Nobody has checked if we can run it, unless it was edited.
+            if !edited && which.is_some() && !h.may(&self.p, id as usize, frame.is_some()) { return un(format!("passing these values to the compiled `{key}`{}", crate::rt::missed())); }
         }
+        if generic { let _frame = self.host.frame(frame.as_deref()); return self.run(id, nb); }
         let f = &self.p.fns[id as usize];
         if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
             moved_in(); let had = self.stack.split_off(nb); let mut back = vec![];
@@ -150,7 +164,7 @@ impl In {
             let r = self.host.clone().give(self, n, a.clone()); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
-            if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
+            if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize, true) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
             return match r { Some(_) if lost() => un(format!("what the compiled `{}` changed", self.p.fns[id as usize].key)), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
         } }
         self.run(id, nb)
@@ -216,7 +230,7 @@ impl In {
             V::FnP(id) => self.call(*id, args),
             V::Ctor(t, v) => Ok(data(*t, *v, args)),
             V::Clo(c) => {
-                let code = &c.code;
+                let code = &c.code; let _regs = self.host.again(&c.regs);
                 if code.params.len() != args.len() && !(code.params.is_empty() && code.nslots == 0) { return un(format!("a function that takes {} instead of {} arguments", args.len(), code.params.len())); }
                 let old = self.base;
                 let nb = self.stack.len();
@@ -424,7 +438,9 @@ impl In {
     /// What `*e` changes. A `Box` is what is in it, so for `**x` that may be where `x` points to.
     fn spot(&mut self, e: &N) -> R {
         fn still(n: &N) -> bool { match n { N::Local(_) => true, N::Deref(x, _) | N::Field(x, _) => still(x), _ => false } }
-        if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim) { return Ok(v); } }
+        if let Some(x) = if let N::Deref(x, _) = e { Some(x).filter(|x| still(x)) } else { None } { let v = self.spot(x)?; if matches!(&v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { let c = self.d(v.clone()); if !c.is_obj() && !c.is_ptr() { return Ok(v); } } else if matches!(&v, V::Ext(x) if x.vt.prim) { return Ok(v); }
+            // `**self` in an `impl Tally for &mut T`, with a number for `T`.
+            else if let V::Ext(x) = &v { if let Some(i) = x.inner().filter(|i| matches!(i, V::Ext(i) if i.vt.prim && !i.shared)) { return Ok(i); } } }
         // For a `Box<f64>` we have the number, so what is changed is the field that it is in.
         let there = |v: &V| v.is_obj() || v.is_ptr();
         match e {
@@ -777,7 +793,7 @@ impl In {
                 let f = if v.is_obj() { let mut l = vec![]; for _ in 1..k { l.push(self.cloned(&v)?); } if k > 0 { l.push(v); } l } else { vec![v; k as usize] };
                 V::A(Rc::new(Arr { v: Items::new(f), copy: *c, part: false }))
             }
-            N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
+            N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { regs: self.host.now(), code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
             N::Range(a, b, i) => { let a = match a { Some(a) => self.evd(a)?, None => V::Unit }; let b = match b { Some(b) => self.evd(b)?, None => V::Unit }; V::Range(Rc::new((a, b, *i))) }
             N::Cast(e, t) => { let v = self.evd(e)?; return self.cast(v, t); }
             N::Global(g) => {

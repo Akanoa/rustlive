@@ -851,7 +851,7 @@ impl<'p> Lw<'p> {
         // Rustc said which function it is.
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
-        if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
+        if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none() || k.which.is_some()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
         // `iter::repeat(x)` is ours, whatever `x` is.
         let at = if site.as_ref().map_or(false, |s| s.exact().is_some()) { self.p.outside(self.module, &s) } else { String::new() };
         if let Some(w) = site.as_ref().and_then(|s| s.exact().filter(|_| s.only() || !at.split('\n').next().and_then(|n| n.rsplit_once("::")).map_or(false, |(a, b)| has_static(a, b)))) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{at}")), a, h.cloned().map(Rc::new)); }
@@ -938,7 +938,7 @@ impl<'p> Lw<'p> {
         if s.only() { return To::Here; }
         match s.kind {
             // One in the trait itself is for many types.
-            'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
+            'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() || s.which.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
             'i' | '?' | 'w' if crate::sure::of_std(&s.path) => To::Std,
             '?' if s.path.strip_prefix('<').and_then(|p| p.split_once(" as ")).map_or(false, |(t, _)| t.starts_with("impl ") || self.open.iter().any(|o| o == t)) => To::Bound,
             '?' if s.path.starts_with('<') && !self.open.is_empty() && s.params.iter().any(|p| p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| self.open.iter().any(|o| o == w))) => To::Here,

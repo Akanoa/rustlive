@@ -74,7 +74,7 @@ pub fn idents(t: proc_macro2::TokenStream) -> Vec<String> {
 }
 pub fn is_generic(f: &FnE) -> bool {
     let of = |g: &Generics| g.params.iter().any(|p| !matches!(p, GenericParam::Lifetime(_)));
-    of(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| of(&i.2)) || f.sig.inputs.iter().any(|a| match a { FnArg::Typed(t) => match &*t.ty { Type::ImplTrait(_) => true, Type::Reference(r) => matches!(&*r.elem, Type::ImplTrait(_)), _ => false }, _ => false })
+    f.of_trait.is_some() || of(&f.sig.generics) || f.imp.as_ref().map_or(false, |i| of(&i.2)) || f.sig.inputs.iter().any(|a| match a { FnArg::Typed(t) => match &*t.ty { Type::ImplTrait(_) => true, Type::Reference(r) => matches!(&*r.elem, Type::ImplTrait(_)), _ => false }, _ => false })
 }
 /// `T` of the function and of its `impl`.
 /// Could `a`, as it is in the source, be `b`, as rustc writes it? What is in `open` can be anything.

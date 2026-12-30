@@ -1005,7 +1005,7 @@ pub fn same(new: &V, old: &V) -> bool {
 pub struct Arr { pub v: Items, pub copy: bool, /** Of a `&mut [T]`, so it stays as long as it is. */ pub part: bool }
 pub struct Data { pub tid: u32, pub var: Cell<u32>, pub f: RefCell<Vec<V>> }
 pub struct MapV { pub m: Pairs, pub set: bool }
-pub struct Clo { pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
+pub struct Clo { /** What its function knows about its types, see `Host::frame`. */ pub regs: Option<Rc<dyn std::any::Any>>, pub code: Rc<crate::lower::CloCode>, pub base: usize, pub env: Option<RefCell<Vec<V>>>, /** Its function returned already. This is what was in there. */ pub frame: RefCell<Option<Rc<RefCell<Vec<V>>>>> }
 
 pub const TUPLE: u32 = 0;
 pub const OPTION: u32 = 1;

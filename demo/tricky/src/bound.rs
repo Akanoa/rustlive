@@ -68,6 +68,21 @@ pub struct Wrap<Item, S>(pub S, pub Item);
 impl<Item: Clone, S: Shape<Item = Item>> Wrap<Item, S> { pub fn more<T: From<u8>>(&self, n: u8) -> (Vec<Item>, T) { let mut l = self.0.many(); l.push(self.1.clone()); (l, T::from(n)) } }
 pub fn shown<T: ?Sized + Display>(t: &T) -> String { format!("<{t}>") }
 pub fn length<T: AsRef<[u8]>>(t: T) -> usize { let b = t.as_ref(); b.len() + b.iter().filter(|b| **b == b'a').count() }
+pub trait Tally { fn add(&mut self, n: u32) -> u32; fn two(&mut self, n: u32) -> u32 { self.add(n); self.add(n + 1) } }
+impl Tally for Vec<u32> { fn add(&mut self, n: u32) -> u32 { self.push(n); self.len() as u32 } }
+impl Tally for u32 { fn add(&mut self, n: u32) -> u32 { *self += n; *self } }
+impl<T: Tally + ?Sized> Tally for &mut T { fn add(&mut self, n: u32) -> u32 { (**self).add(n) * 2 } }
+pub fn tally<T: Tally>(mut t: T, n: u32) -> u32 { t.add(n) + t.two(n) }
+pub fn tallies() -> (u32, u32, u32, Vec<u32>, u32) { let (mut l, mut k) = (vec![9], 5); let a = tally(&mut l, 1); let b = tally(&mut k, 1); let c = tally(&mut &mut l, 3); Tally::two(&mut k, 1); (a, b, c, l, k) }
+pub fn sorted<K: Ord + Clone, T>(l: &[T], key: impl Fn(&T) -> K) -> Vec<K> { fn take<T, K>(l: &[T], f: &dyn Fn(&T) -> K) -> Vec<K> { l.iter().map(f).collect() } let mut out = take(l, &key); out.sort(); out }
+pub fn has(l: &[u32], f: impl Fn(u32) -> bool) -> bool { fn go(l: &[u32], f: &impl Fn(u32) -> bool) -> bool { match l { [] => false, [a, rest @ ..] => f(*a) || go(rest, f) } } go(l, &f) }
+pub struct Grid<const W: usize, T>(pub Vec<T>);
+impl<const W: usize, T: Copy + Default> Grid<W, T> { pub fn row(&self, y: usize) -> [T; W] { let mut out = [T::default(); W]; for x in 0..W { out[x] = self.0.get(y * W + x).copied().unwrap_or_default(); } out } pub fn high(&self) -> usize { self.0.len().div_ceil(W) } }
+pub struct V { pub n: Vec<i32>, pub at: i32 }
+impl std::ops::Index<i32> for V { type Output = i32; fn index(&self, i: i32) -> &i32 { &self.n[(i + self.at) as usize] } }
+pub fn at<F: Fn(i32) -> i32>(v: &mut V, f: F) -> i32 { v.at += 1; f(v[0]) + v[1] }
+pub struct Row { pub n: usize, pub l: Vec<u8> }
+impl Row { fn next(&mut self) { self.l.push(b','); } pub fn field<T: AsRef<[u8]>>(&mut self, t: T) -> usize { if self.n > 0 { self.next(); } let mut t = t.as_ref(); while !t.is_empty() { self.l.push(t[0]); t = &t[1..]; } self.n += 1; self.n } }
 pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
 pub trait Whole { type As; fn part(self) -> Self::As; }
 impl Whole for f64 { type As = i32; fn part(self) -> i32 { (self * 10.0) as Self::As } }
@@ -93,5 +108,9 @@ mod tests {
     #[test] fn tables() { let t = Table::new().with(2, "b").with(1, "a"); assert_eq!(t.tree().into_iter().collect::<Vec<_>>(), [(1, "a".to_string()), (2, "b".to_string())]); let t = Table::<char, u64>::new().with('x', 3u32).with('a', 4u8).mapped(|n| n * 2); assert_eq!(t.tree().values().sum::<u64>(), 14); let u: Table = Table::new(); assert_eq!(u.tree().len(), 0); }
     #[test] fn same_names() { assert_eq!(Wrap(Hour(2), 'x').more::<u64>(7), (vec!['h', 'h', 'x'], 7u64)); assert_eq!(Wrap(Hour(0), 'x').more::<char>(65), (vec!['x'], 'A')); }
     #[test] fn no_size() { assert_eq!((shown("a"), shown(&5), shown(&"b" as &dyn Display)), ("<a>".into(), "<5>".into(), "<b>".into())); assert_eq!((length("aab"), length(vec![1u8]), length([b'a']), length(String::from("ab").as_mut_str())), (5, 1, 2, 3)); }
+    #[test] fn fields() { let mut r = Row { n: 0, l: vec![] }; r.field("a"); r.field(String::from("bc")); r.field('d'.encode_utf8(&mut [0; 4])); r.field(&[b'e', b'f']); r.field(&vec![b'g']); assert_eq!(String::from_utf8(r.l).unwrap(), "a,bc,d,ef,g"); }
+    #[test] fn of_a_pointer() { let (mut l, mut k) = (vec![9], 5); let a = tally(&mut l, 1); let b = tally(&mut k, 1); let c = tally(&mut &mut l, 3); assert_eq!((a, b, c, &l, k), (12, 30, 48, &vec![9, 1, 1, 2, 3, 3, 4], 9)); assert_eq!(tallies(), (a, b, c, l, 12)); }
+    #[test] fn functions_in_one() { assert_eq!(sorted(&["b", "aa"], |s| s.len()), [1, 2]); assert_eq!(sorted(&[3, 1], |n| n * 2), [2, 6]); let k = 2; assert_eq!((has(&[1, 2], |n| n == k), has(&[1], |n| n == k)), (true, false)); }
+    #[test] fn sizes() { let g = Grid::<2, u8>(vec![1, 2, 3]); assert_eq!((g.row(1), g.high()), ([3, 0], 2)); assert_eq!(Grid::<3, char>(vec!['x']).row(0), ['x', '\0', '\0']); assert_eq!(at(&mut V { n: vec![1, 2, 3], at: 0 }, |n| n * 10), 23); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

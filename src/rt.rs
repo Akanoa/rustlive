@@ -381,10 +381,19 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::any::Shape>::f
 #[derive(Clone, Copy)]
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. `!` for a function of ours: nothing in what it is given says which one it is. */ pub full: &'static str, pub n: usize, pub loose: bool, /** What its arguments are. */ pub fits: &'static [Fit], pub call: Native }
 impl Shim { fn fit(&self, a: &[V]) -> bool { a.iter().zip(self.fits).all(|(v, f)| match f { Fit::All => true, Fit::Is(t, by_ref) => fits_at(v, *by_ref, t), Fit::Grows(t) => grows(v) && fits_at(v, true, t), Fit::Fun => matches!(v, V::Clo(_) | V::FnP(_) | V::Ctor(..)), Fit::Fmt => formatter_ok(v), Fit::Goes => matches!(v, V::It(_) | V::A(_)), Fit::By(f) => f(v) }) } }
+impl Shim {
+    /// Rustc said that it is this one. Then it will do, even if it does not look like it: an `"a".into()` is a text here,
+    /// until somebody says that it is a `String`. But what is changed there has to be what it says.
+    fn ready(&self, a: &[V]) -> bool {
+        if self.n != a.len() { return false; }
+        let (mut d, mut from, mut l) = (0, 0, vec![]); for (i, c) in self.args.char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if self.args[..i].ends_with(['-', '=']) => {} '>' | ')' | ']' => d -= 1, ',' if d == 0 => { l.push(&self.args[from..i]); from = i + 1; } _ => {} } } l.push(&self.args[from..]);
+        a.iter().enumerate().all(|(k, v)| l.get(k).map_or(false, |t| !t.contains("mut ")) || Shim { fits: self.fits.get(k..k + 1).unwrap_or(&[]), ..*self }.fit(std::slice::from_ref(v)))
+    }
+}
 /// What an argument has to be. `true`: something that points to one will do.
 pub enum Fit { All, Is(&'static Vt, bool), /** A `&mut Vec<u8>`: a `&mut [u8]` is none, though both are a list for us. */ Grows(&'static Vt), /** A function. */ Fun, /** A `Formatter`. */ Fmt, /** Something to go over. */ Goes, By(fn(&V) -> bool) }
 #[derive(Default)]
-pub struct Reg { /** What turns a `&mut` to something into a `&mut dyn Trait`: which one, does it fit, and where to put it. */ pub muts: Vec<(TypeId, fn(&V) -> bool, fn(&mut Args, *mut ()) -> Option<()>)>, /** Fields of types that are not ours, by name: where it is, and what. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, usize, &'static Vt)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ /** Errors that can be made of a text. */ pub errors: Vec<(TypeId, fn(String) -> V)>, pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
+pub struct Reg { /** The wrappers of a generic function of ours, for the types that it is called with at one place. */ pub frames: HashMap<&'static str, fn(&mut Reg)>, /** What turns a `&mut` to something into a `&mut dyn Trait`: which one, does it fit, and where to put it. */ pub muts: Vec<(TypeId, fn(&V) -> bool, fn(&mut Args, *mut ()) -> Option<()>)>, /** Fields of types that are not ours, by name: where it is, and what. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, usize, &'static Vt)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ /** Errors that can be made of a text. */ pub errors: Vec<(TypeId, fn(String) -> V)>, pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
@@ -394,8 +403,9 @@ impl Reg {
     pub fn stat_as(&mut self, id: &'static str, s: Shim) { self.statics.insert(id, vec![s]); self.stat(s); }
     pub fn value(&mut self, name: &'static str, f: fn() -> V) { let (n, p) = named(name); let l = self.consts.entry(n).or_default(); l.retain(|x| x.0 != p); l.push((p, f)); }
     pub fn local(&mut self, f: &'static str, what: &'static [&'static str], not: &'static [&'static str]) { self.locals.insert(f, (what, not)); }
+    pub fn frame(&mut self, v: &'static str, f: fn(&mut Reg)) { self.frames.insert(v, f); }
     /// Is there a compiled version of it that can be told by what it is given?
-    fn told(&self, key: &str, which: Option<&str>) -> bool { match which { Some(w) => w != "!" && self.gens.get(key).map_or(false, |l| l.iter().any(|s| s.ret == w)), None => self.has_gen(key) } }
+    fn told(&self, key: &str, which: Option<&str>) -> bool { match which.map(crate::sure::version) { Some(w) => !w.is_empty() && self.gens.get(key).map_or(false, |l| l.iter().any(|s| s.ret == w)), None => self.has_gen(key) } }
     fn has_gen(&self, key: &str) -> bool { self.gens.get(key).map_or(false, |l| l.iter().any(|s| s.full != "!")) }
     pub fn made_for(&mut self, s: Shim) { Self::add(self.gens.entry(s.name).or_default(), s); }
     pub fn field(&mut self, id: &'static str, name: &'static str, of: TypeId, at: usize, vt: &'static Vt) { self.fields.entry(name).or_default().push((id, of, at, vt)); }
@@ -739,7 +749,7 @@ pub fn init(me: &'static Me, s: Setup) {
         }
     }); }
 }
-fn provided(g: &Reg) -> std::collections::HashSet<String> { g.statics.keys().chain(g.consts.keys()).map(|s| s.to_string()).chain(g.consts.keys().map(|k| format!("={k}"))).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.3.prim && !f.3.copy).then(|| format!("&mut {}", f.0))))).collect() }
+fn provided(g: &Reg) -> std::collections::HashSet<String> { g.locals.values().flat_map(|l| l.0).filter(|n| n.starts_with("site!")).chain(g.statics.keys()).chain(g.consts.keys()).map(|s| s.to_string()).chain(g.consts.keys().map(|k| format!("={k}"))).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.3.prim && !f.3.copy).then(|| format!("&mut {}", f.0))))).collect() }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());
@@ -915,7 +925,8 @@ fn call_back(me: &'static Me, f: &Kept, a: &mut dyn FnMut() -> Vec<V>, back: &mu
     let _in = within(me);
     // The interpreter below us on the stack is waiting for this very call. Without one, the
     // closure was kept until now, and gets its own.
-    if let Some(i) = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == me).map(|x| x.1)) { if room() { return callback_in(i, f, a, back); } return roomy(|| callback_in(i, f, a, back)).unwrap_or_else(|| panic!("stack overflow")); }
+    // There may be several, one in a call of the other: the variables that it changes are those of the one that made it.
+    if let Some(i) = ACTIVE.with(|c| { let c = c.borrow(); let l = || c.iter().rev().filter(|x| x.0 == me); l().find(|x| unsafe { (*x.1).id } == f.2).or_else(|| l().next()).map(|x| x.1) }) { if room() { return callback_in(i, f, a, back); } return roomy(|| callback_in(i, f, a, back)).unwrap_or_else(|| panic!("stack overflow")); }
     let mut run = || { let mut i = In::new(f.1.clone(), Rc::new(Auto::default())); i.live = true; callback_in(&mut i, f, a, back) };
     if room() { run() } else { roomy(run).unwrap_or_else(|| panic!("stack overflow")) }
 }
@@ -924,8 +935,8 @@ pub fn lent_fns() -> usize { LENT_FNS.with(|l| l.borrow().len()) }
 pub fn lent_since(n: usize) -> Vec<Box<dyn std::any::Any>> { LENT_FNS.with(|l| { let mut l = l.borrow_mut(); if l.len() > n { l.split_off(n) } else { vec![] } }) }
 pub fn lent_fn<F: 'static>(f: F) -> &'static F { let b = Box::new(f); let p: *const F = &*b; LENT_FNS.with(|l| l.borrow_mut().push(b)); unsafe { &*p } }
 /// A closure that compiled code has, with the program that it belongs to.
-pub struct Kept(V, Rc<Prog>);
-impl Kept { pub fn new(v: V) -> Kept { Kept(v, current()) } }
+pub struct Kept(V, Rc<Prog>, /** Who runs the function that it is in, see `In::id`. */ u64);
+impl Kept { pub fn new(v: V) -> Kept { Kept(v, current(), ACTIVE.with(|c| c.borrow().last().map_or(0, |x| unsafe { (*x.1).id }))) } }
 fn callback_in(i: *mut In, f: &Kept, a: &mut dyn FnMut() -> Vec<V>, back: &mut dyn FnMut(V) -> bool) {
     let a = a(); let lent: Vec<V> = a.iter().filter(|v| matches!(v, V::Ext(_))).cloned().collect();
     let mut r = called(i, &f.0, a);
@@ -1024,6 +1035,8 @@ thread_local! {
     static MADE: RefCell<HashMap<usize, Rc<Reg>>> = RefCell::default();
 }
 pub(crate) fn local() -> Option<Rc<Reg>> { LOCALS.with(|l| l.borrow().last().cloned().flatten()) }
+/// Once for every `T`.
+fn made_by(f: fn(&mut Reg)) -> Rc<Reg> { MADE.with(|m| m.borrow().get(&(f as usize)).cloned()).unwrap_or_else(|| { let mut r = Reg::default(); f(&mut r); let r = Rc::new(r); MADE.with(|m| m.borrow_mut().insert(f as usize, r.clone())); r }) }
 /// While this is alive, they are the ones in use.
 struct Local;
 impl Local {
@@ -1033,7 +1046,7 @@ impl Drop for Local { fn drop(&mut self) { LOCALS.with(|l| l.borrow_mut().pop())
 impl Entry {
     /// For a generic function: what it calls that has to do with its `T`.
     pub fn with(mut self, f: fn(&mut Reg)) -> Entry {
-        let r = MADE.with(|m| m.borrow().get(&(f as usize)).cloned()).unwrap_or_else(|| { let mut r = Reg::default(); f(&mut r); let r = Rc::new(r); MADE.with(|m| m.borrow_mut().insert(f as usize, r.clone())); r });
+        let r = made_by(f);
         self.local = None; self.local = Some(Local::new(Some(r))); self
     }
     /// The same for a result that is an iterator: it goes on when this call is over.
@@ -1227,19 +1240,30 @@ impl Host for Auto {
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
         // But what rustc said about this very call does.
+        let which = which.map(crate::sure::version);
         let told = |g: &Reg| which.map_or(false, |w| g.gens.get(key).map_or(false, |l| l.iter().any(|s| s.ret == w)));
         if !told(&reg()) && !local().map_or(false, |l| told(&l)) { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
         let find = |g: &Reg| { let l = g.gens.get(key)?;
             let ok = |s: &&Shim| s.n == a.len() && s.fit(a);
             let s = match which {
-                Some(w) => l.iter().filter(|s| s.ret == w).find(ok)?,
+                Some(w) => l.iter().find(|s| s.ret == w && s.ready(a))?,
                 // One that takes a `&T` leaves it where it is. If it should not have, nobody will miss it.
                 _ => l.iter().rev().filter(|s| s.full != "!").filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
             };
             let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = give(s.call, b); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
     }
-    fn may(&self, p: &Prog, id: usize) -> bool { check_in(p, id, &reg(), &mut vec![]).is_ok() }
+    fn may(&self, p: &Prog, id: usize, own: bool) -> bool { check_for(p, id, &reg(), &mut vec![], Sight { own, ..Sight::default() }).is_ok() }
+    fn framed(&self, f: &str) -> bool { reg().frames.contains_key(f) || local().map_or(false, |l| l.frames.contains_key(f)) }
+    fn frame(&self, f: Option<&str>) -> Option<Box<dyn std::any::Any>> {
+        let Some(f) = f else { return if local().is_some() { Some(Box::new(Local::new(None))) } else { None } };
+        let f = local().and_then(|l| l.frames.get(f).copied()).or_else(|| reg().frames.get(f).copied())?; Some(Box::new(Local::new(Some(made_by(f)))))
+    }
+    fn now(&self) -> Option<Rc<dyn std::any::Any>> { local().map(|l| l as Rc<dyn std::any::Any>) }
+    fn again(&self, r: &Option<Rc<dyn std::any::Any>>) -> Option<Box<dyn std::any::Any>> {
+        let l = r.clone().and_then(|r| r.downcast::<Reg>().ok()); let same = match (&l, &local()) { (Some(a), Some(b)) => Rc::ptr_eq(a, b), (None, None) => true, _ => false };
+        if same { None } else { Some(Box::new(Local::new(l))) }
+    }
     fn knows(&self, name: &str) -> bool { reg().methods.contains_key(name) || local().map_or(false, |r| r.methods.contains_key(name)) }
     fn missing(&self, what: &str) -> bool {
         let had = REG.with(|r| mine(&mut r.borrow_mut()).as_ref().map_or(0, |r| r.0));
@@ -1284,7 +1308,7 @@ impl Auto {
         if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
         let l = g.statics.get(path)?;
         let p = if path.starts_with('=') { named(l.first()?.name).1 } else { meant(full, l.iter().map(|s| named(s.name).1))? };
-        let s = pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)).or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
+        let s = if path.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(a, |a| one.first().filter(|s| s.ready(a))) } else { pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)) }.or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
         let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
         let r = { let _on = Active::new(i); let mut a = std::mem::take(a); written_back(&mut a); give(s.call, a) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
@@ -1295,7 +1319,7 @@ impl Auto {
         let mut all = vec![if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) }];
         let mut back = vec![]; for v in a.iter() { all.push(i.lend(here(v.clone()), &mut back)); }
         if aliased() { settle_aliases(&all); }
-        let s = pick_through(&mut all, |a| pick(name, l, a, h))?;
+        let s = if name.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(&mut all, |a| one.first().filter(|s| s.ready(a)))? } else { pick_through(&mut all, |a| pick(name, l, a, h))? };
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         // A number, or a `&str`, that is in a variable of ours: `n.eat()` changes it there.
         let (was, mut own, mut rest, mut lent) = (all[0].clone(), vec![], None, false);
@@ -1308,7 +1332,7 @@ impl Auto {
         if let (None, Some(mut l)) = (&r_, had.take()) { if l.iter().all(intact) { own.clear(); let _on = Active::new(i); written_back(&mut l); r_ = give(s.call, l); } }
         if let Some(got) = &r_ { if let Err(e) = i.back(own, got) { return Some(Err(e)); } if let Some(c) = rest { if let Err(e) = i.write(r, c) { return Some(Err(e)); } } }
         let r = r_; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
-        Some(match r { Some(_) if lost() => un(format!("what .{name}() changed")), Some(v) => Ok(v), None => un(format!("these arguments for .{name}(){}", missed())) })
+        Some(match r { Some(_) if lost() => un(format!("what .{}() changed", s.name)), Some(v) => Ok(v), None => un(format!("these arguments for .{}(){}", s.name, missed())) })
     }
 }
 
@@ -1343,7 +1367,13 @@ fn all_named(p: &Prog, name: &str) -> Vec<usize> {
         if a.0 != now { let mut m: HashMap<String, Vec<usize>> = HashMap::new(); for (i, f) in p.fns.iter().enumerate() { let k = f.key.rsplit("::").next().unwrap().split(['@', '#']).next().unwrap(); if matches!(f.sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { m.entry(k.to_string()).or_default().push(i); } } *a = (now, m); }
         a.1.get(name).cloned().unwrap_or_default() })
 }
-fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>) -> Result<(), String> { check_for(p, id, g, seen, false) }
+/// `ours`: whatever its type parameters stand for is of a type of ours, whose methods we have. `own`: it has the wrappers
+/// for its types. `given`: the functions that it gets are closures of ours.
+#[derive(Clone, Copy, Default)]
+struct Sight { ours: bool, own: bool, given: bool }
+type Seen = Vec<(usize, bool)>;
+fn met(seen: &Seen, id: usize, own: bool) -> bool { seen.iter().any(|s| s.0 == id && (s.1 == own || !s.1)) }
+fn check_in(p: &Prog, id: usize, g: &Reg, seen: &mut Seen) -> Result<(), String> { let own = seen.is_empty(); check_for(p, id, g, seen, Sight { own, given: !own, ..Sight::default() }) }
 /// `ours`: whatever its type parameters stand for here is of a type of ours, whose methods we have.
 /// Our maps are in the order of what is in the keys.
 fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
@@ -1352,17 +1382,17 @@ fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
     let mut k = Keys(p, None); syn::visit::Visit::visit_type(&mut k, t);
     k.1.map_or(Ok(()), |k| Err(format!("keeps `{k}`, which has an order of its own, in that order")))
 }
-fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) -> Result<(), String> {
-    seen.push(id);
-    // Any other generic function that runs interpreted from here does not know what its own `T` is.
-    let own_frame = seen.len() == 1;
+fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Result<(), String> {
+    // Without a `T` there is nothing that it could not know.
+    let own_frame = how.own || !crate::prog::is_generic(&p.fns[id]); let ours = how.ours;
+    seen.push((id, own_frame));
     if let Some(b) = &p.book {
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
         if !b.has(&f.key) && f.built.is_some() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
         let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
         // The wrappers for the `T` at hand are those of the function that was called first.
-        if seen.len() > 1 { let own = g.locals.get(p.fns[seen[0]].key.as_str()).map_or(&[][..], |l| l.0); for m in facts.made(&of) { let mut m = m.to_string(); while let Some(i) = m.find("::<") { let mut d = 0; let Some(e) = m[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if m[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }) else { break }; m.replace_range(i..i + 2 + e.0 + 1, ""); } if !own.iter().any(|x| last_two(named(x).0) == last_two(&m)) { return Err(format!("makes a value with `{m}` for a type that only its own caller knows")); } } }
+        if !own_frame { let own: &[&str] = &[]; for m in facts.made(&of) { let mut m = m.to_string(); while let Some(i) = m.find("::<") { let mut d = 0; let Some(e) = m[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if m[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }) else { break }; m.replace_range(i..i + 2 + e.0 + 1, ""); } if !own.iter().any(|x| last_two(named(x).0) == last_two(&m)) { return Err(format!("makes a value with `{m}` for a type that only its own caller knows")); } } }
         for (n, t) in facts.types() { let Ok(t) = syn::parse_str::<syn::Type>(t) else { continue };
             // `Option<&mut T>`, with a number for `T`.
             if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); } }
@@ -1373,14 +1403,16 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     }
     if let Some(b) = &p.book { for t in b.facts(&p.fns[id].key).trees() { odd_keys(p, &t)?; } }
     if p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).writes_dyn()) { return Err("writes into something behind a `dyn`".into()); }
-    if let Some(w) = p.book.as_ref().and_then(|b| { let f = b.facts(&p.fns[id].key); f.lost.first().or_else(|| f.theirs.first().filter(|_| own_frame)).cloned() }) { return Err(format!("makes {w}")); }
+    if let Some(w) = p.book.as_ref().and_then(|b| { let f = b.facts(&p.fns[id].key); f.lost.first().or_else(|| f.theirs.first().filter(|_| !how.given)).cloned() }) { return Err(format!("makes {w}")); }
     // Whoever calls it knows which closure that is, and it is not one of ours.
     if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { struct F(bool); impl<'a> syn::visit::Visit<'a> for F { fn visit_type_impl_trait(&mut self, t: &'a syn::TypeImplTrait) { self.0 |= t.bounds.iter().any(|b| if let syn::TypeParamBound::Trait(b) = b { b.path.segments.last().map_or(false, |s| matches!(s.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce")) } else { false }); } } let mut f = F(false); syn::visit::Visit::visit_type(&mut f, t); if f.0 { return Err("returns a closure".into()); } }
     // What a generic function does with its `T` needs wrappers of its own.
-    let (own, not) = g.locals.get(p.fns[seen[0]].key.as_str()).copied().unwrap_or((&[], &[]));
+    let (own, not) = g.locals.get(p.fns[id].key.as_str()).filter(|_| own_frame).copied().unwrap_or((&[], &[]));
     let generic = p.fns[id].of_trait.is_none() && !crate::prog::type_params(&p.fns[id]).is_empty();
     let own_has = |n: &str| own.iter().any(|x| last_two(named(x).0) == n || *x == n || x.starts_with("fn ") && x.rsplit("::").next() == Some(n));
-    let theirs = |k: usize| p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).only_ours(p, &p.fns[k].key, if ours { crate::prog::type_params(&p.fns[id]) } else { vec![] }));
+    let theirs = |k: usize| p.book.as_ref().map_or(Sight::default(), |b| { let f = b.facts(&p.fns[id].key); let k = &p.fns[k].key; let (own, given) = f.framed(k, own_frame); Sight { ours: f.only_ours(p, k, if ours { crate::prog::type_params(&p.fns[id]) } else { vec![] }), own, given } });
+    // Those that nobody wrote down as a call do not get any.
+    let bare = |k: usize| Sight { own: false, ..theirs(k) };
     // The interpreter goes over things itself.
     let missing = |n: &str| generic && !crate::lower::has_method("iter_method", n) && !own_has(n) && !(ours && p.fnames.keys().any(|k| k.rsplit("::").next().map_or(false, |k| k.split('@').next() == Some(n)))) && (not.contains(&n) || g.locals.values().any(|l| l.0.contains(&n)));
     let closed = |t: &u32| p.types.get(*t as usize).map_or(false, |t| g.closed.contains(&*t.key));
@@ -1401,8 +1433,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         if let Some(w) = crate::sure::beyond(p, s, &has) { return Err(format!("uses {w}, which only compiled code can do here")); }
     } }
     // And those that nobody wrote down as calls.
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own(own_frame) { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare(own_frame) { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.has_gen(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own(own_frame) { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !met(seen, i, theirs(i).own) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare(own_frame) { if let Some(&i) = p.fnames.get(k) { if !met(seen, i as usize, theirs(i as usize).own) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.has_gen(k) && !met(seen, i, theirs(i).own) { if let Err(e) = check_for(p, i, g, seen, bare(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
     let mut first = vec![]; for (_, q) in &c.pats { pat(q, &mut bad, &mut first); known(q, p, g, &mut bad); }
     // Constants it uses are made when it gets there.
     let (mut todo, mut had) = (vec![std::mem::replace(&mut c.body, N::Const(V::Unit))], vec![]);
@@ -1415,15 +1447,15 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         match n {
             N::Global(g) => if p.globals[*g as usize].val.borrow().is_none() && !had.contains(g) { had.push(*g); more.push(*g); },
             // Rustc said which one it is.
-            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if !g.told(k, w.which.as_deref()) && !(own_frame && w.which.as_deref() != Some("!") && own.iter().any(|x| x.strip_prefix("fn ") == Some(k))) && p.fns[f].native.get().is_none() && !seen.contains(&f) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
+            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if !g.told(k, w.which.as_deref()) && !(own_frame && !crate::sure::version(w.which.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(k))) && p.fns[f].native.get().is_none() && !met(seen, f, theirs(f).own) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
             // A method of its own type, which has no compiled version either.
-            N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !seen.contains(&i)) => { let i = mine(name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
+            N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !met(seen, i, theirs(i).own)) => { let i = mine(name).unwrap(); if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
             N::Host(path, ..) if path.starts_with('=') || own_frame && path.starts_with('~') => {}
             N::Method(_, _, _, _, _, w) if w.which.as_ref().map_or(false, |x| x.starts_with('=') || own_frame && x.starts_with('~')) => {}
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
-            N::Call(f, _, w) if g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && w.as_deref() != Some("!") && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
-            N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
+            N::Call(f, _, w) if g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && !crate::sure::version(w.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
+            N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !met(seen, *f as usize, theirs(*f as usize).own) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             // `opt(double)`: a function as a value is not a call of it.
             N::Host(path, a, _) => { let path = by_name(path); let n = last_two(named(path).0); if !has(path, g) && !(own_frame && own_has(n)) || missing(n) || a.is_empty() && !path.starts_with("static ") && g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(path) { bad = Some(format!("uses `{}`{NEW}", said(path))); } }
             N::Method(_, _, name, ..) if name.contains('@') => {}
@@ -1433,8 +1465,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             // The trait of somebody else, for a `T` that may be of any type.
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
             // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.
-            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !seen.contains(i); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
-                if bad.is_some() || p.fns[i].native.get().is_some() || g.has_gen(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !met(seen, *i, theirs(*i).own); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
+                if bad.is_some() || p.fns[i].native.get().is_some() || g.has_gen(p.fns[i].key.as_str()) || met(seen, i, theirs(i).own) { continue; }
                 if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); }
             },
             N::Method(_, _, name, _, _, w) if own_frame && !w.plain && not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
@@ -1459,12 +1491,12 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         }
     });
     // Whoever goes over it has us run its `next`.
-    for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
-    if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
+    for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !met(seen, *i, theirs(*i).own)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
+    if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !met(seen, i, theirs(i).own) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
     // What we have made ourselves does not say what its `T` is, so whoever gets it runs interpreted as well.
     if let (None, Some(b)) = (&bad, &p.book) {
         let f = b.facts(&p.fns[id].key); let mut l = f.vague(p, own_frame); l.extend(makes.iter().filter(|t| p.open(**t)));
-        if !l.is_empty() { for k in f.given(p, &l, own_frame) { let Some(&i) = p.fnames.get(k) else { continue }; let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {k}, which {e}")); break; } } } }
+        if !l.is_empty() { for k in f.given(p, &l, own_frame) { let Some(&i) = p.fnames.get(k) else { continue }; let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !met(seen, i, theirs(i).own) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {k}, which {e}")); break; } } } }
     }
     // `self.names.iter()` as a `btree_set::Iter`: only `std` can make one, and what we go over is our own.
     if let (None, Some(b)) = (&bad, &p.book) {
