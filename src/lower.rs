@@ -831,7 +831,19 @@ impl<'p> Lw<'p> {
         if std::mem::take(&mut self.same) { return n; }
         match (n, self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if matches!(s.kind, 'w' | 'i' | '?') => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())), s.plain(&self.open))))), (n, _) => n }
     }
+    /// `mem::replace(&mut self.one, other)`, where that is a `&X`: a reference is what it points to here, and that is not what
+    /// changes. So it is an assignment, and the same for `mem::swap`.
+    fn by_reference(&self, c: &ExprCall) -> Option<Expr> {
+        let Expr::Path(p) = &*c.func else { return None }; let s = self.known.get(&(crate::sure::start(p), (0, 0)))?;
+        let f = crate::sure::last(&s.path); if !matches!(f, "replace" | "swap") || !s.path.contains("mem::") { return None; }
+        let to = s.params.first()?.split_once("mut ")?.1; if !to.starts_with('&') || to.starts_with("&str") || to.starts_with("&[") || to.trim_start_matches('&').split_once(' ').map_or(false, |x| x.0 == "mut" || x.0.starts_with('\'') && x.1.starts_with("mut ")) { return None; }
+        fn place(e: &Expr) -> Option<&Expr> { match e { Expr::Path(_) => Some(e), Expr::Field(f) => place(&f.base).map(|_| e), Expr::Paren(p) => place(&p.expr), _ => None } }
+        let at = |e: &Expr| if let Expr::Reference(r) = e { place(&r.expr).filter(|_| r.mutability.is_some()).cloned() } else { None };
+        let (a, b) = (at(c.args.first()?)?, c.args.get(1)?);
+        Some(if f == "swap" { let b = at(b)?; syn::parse_quote!({ let old__ = #a; #a = #b; #b = old__; }) } else { syn::parse_quote!({ let old__ = #a; #a = #b; old__ }) })
+    }
     fn call_of(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
+        if let Some(e) = self.by_reference(c) { return self.e(&e, h); }
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
         if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) { return N::Host(Rc::from(d), vec![], None); } }
         let Expr::Path(p) = &*c.func else { let f = bx(self.raw(&c.func)); let a = self.args(&c.args, &[]); return N::CallV(f, a); };

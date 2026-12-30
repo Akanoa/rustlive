@@ -162,6 +162,13 @@ impl<F: for<'s, 'a> Fn(&'s mut Scene<'a>, &'a str) -> Option<&'a str>> Acts for 
 fn longer_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { let l = s.words.iter().find(|x| x.len() > w.len())?; s.at += 10; Some(l) }
 fn no_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { if s.at > 1 { None } else { Some(w) } }
 pub fn acted(all: &[Box<dyn Acts>], words: &[String], w: &str) -> (Vec<Option<String>>, usize) { let mut s = Scene { words, at: 0 }; let l = all.iter().map(|a| a.act(&mut s, w).map(String::from)).collect(); (l, s.at) }
+pub struct Code(pub Vec<u8>);
+pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
+impl<'t> Runs<'t> {
+    pub fn within<R>(&mut self, code: &'t Code, by: &'t str, f: impl FnOnce(&mut Runs<'t>) -> R) -> R { let had = std::mem::replace(&mut self.code, code); let name = std::mem::replace(&mut self.name, Some(by)); let was = std::mem::replace(&mut self.by, by); let r = f(self); self.code = had; self.name = name; self.by = was; r }
+    pub fn note(&mut self) -> usize { self.out.push(format!("{}{:?}{}", self.by, self.name, self.code.0.len())); self.code.0.len() }
+    pub fn turned(&mut self, other: &mut &'t Code) { let mut mine = self.code; std::mem::swap(&mut mine, other); self.code = mine; }
+}
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -221,5 +228,6 @@ mod tests {
     }
     #[test] fn wide_enough() { assert_eq!(format!("{} {:6} {:2}", Short(1, 20), Short(1, 20), Short(100, 0)), "1-20 1-20.. 100"); }
     #[test] fn scenes() { let l: Vec<Box<dyn Acts>> = vec![Box::new(longer_word), Box::new(no_word)]; assert_eq!(acted(&l, &["a".into(), "bcd".into()], "xy"), (vec![Some("bcd".into()), None], 12)); }
+    #[test] fn replaced() { let (a, b) = (Code(vec![1]), Code(vec![1, 2])); let mut r = Runs { code: &a, name: None, by: "-", out: vec![] }; r.note(); assert_eq!(r.within(&b, "b", |r| r.note() + r.within(&a, "a", |r| r.note())), 3); r.note(); let mut c = &b; r.turned(&mut c); r.note(); assert_eq!(c.0.len(), 1); assert_eq!(r.out, ["-None1", "bSome(\"b\")2", "aSome(\"a\")1", "-None1", "-None2"]); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }
