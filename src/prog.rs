@@ -273,6 +273,7 @@ pub struct Prog {
     /// Which names of others were written out, see `spell_out`.
     spelled: RefCell<HashMap<String, bool>>,
     fars: RefCell<HashMap<Vec<String>, Option<String>>>,
+    from_as: HashMap<String, String>,
     /// Methods defined by several `impl`s of a type, say for different traits.
     pub multi: HashMap<String, u32>,
     pub alias_items: HashMap<String, ItemType>,
@@ -553,7 +554,10 @@ impl Prog {
                                 Some(k @ ("From" | "TryFrom")) => {
                                     let from: Type = tr.as_ref().map(|t| generic(&parse_quote!(#t), 0).unwrap().clone()).unwrap();
                                     let kin = self.kin_of(module, &from).map(|i| self.types[i as usize].key.clone());
-                                    let from = self.far(&from).unwrap_or_else(|| { if let Some(i) = self.own_at(module, &from) { return self.types[i as usize].key.clone(); } let n = ty_name(&from); self.resolve_own(module, &n).map_or(n, |i| self.types[i as usize].key.clone()) });
+                                    // As with `far`: the function that was built has this name.
+                                    let at = format!("{module} {}", quote::quote!(#from)); let had = self.from_as.get(&at).cloned();
+                                    let from = had.or_else(|| self.far(&from)).unwrap_or_else(|| { if let Some(i) = self.own_at(module, &from) { return self.types[i as usize].key.clone(); } let n = ty_name(&from); self.resolve_own(module, &n).map_or(n, |i| self.types[i as usize].key.clone()) });
+                                    self.from_as.insert(at, from.clone());
                                     if k == "TryFrom" {
                                         let id = self.func(module, format!("{me}::try_from"), None, f.sig, f.block, Some(me.clone()), false);
                                         let l = self.tryfroms.entry(from).or_default();

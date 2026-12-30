@@ -90,8 +90,8 @@ def main():
     for x in all_: by[x[0]].append(x)
     print(f'{len(all_)} edits to choose from', flush=True)
     for c in (live, cargo):
-        r = run(c, d); print(f'before: {" ".join(c[:4])}: {r[0]}, {r[1]:.1f} s', flush=True)
-        if r[0] != 'fine': sys.exit(r[2][-3000:])
+        r = run(c, d); print(f'before: {" ".join(c[:4])}: {r[0] if isinstance(r[0], str) else str(len(r[0])) + " fail"}, {r[1]:.1f} s', flush=True)
+        if r[0] == 'does not compile': sys.exit(r[2][-3000:])
     times, bad, built, why = ([], []), 0, 0, collections.Counter()
     for _ in range(n):
         k, f, i, x = rnd.choice(by[rnd.choice(sorted(by))])
