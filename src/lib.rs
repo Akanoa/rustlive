@@ -39,11 +39,13 @@ fn reach(top: &Path, out: &mut std::collections::HashSet<PathBuf>) {
     let dir = if out.len() == 1 || name == "mod" || name == "lib" || name == "main" { dir.to_path_buf() } else { dir.join(name) };
     go(&f.items, &dir, out);
 }
-/// Next to a library, `main.rs` is a crate of its own, and so are the modules that only it has.
-pub fn of_main(root: &Path) -> std::collections::HashSet<PathBuf> {
-    let (a, b) = (root.join("lib.rs"), root.join("main.rs"));
-    let (mut l, mut m) = Default::default();
-    if a.is_file() && b.is_file() { reach(&b, &mut m); if m.len() > 1 { reach(&a, &mut l); m.retain(|f| !l.contains(f)); } }
+/// Other programs among the sources, `src/cli/main.rs` say, are crates of their own, and so are the modules that only they have.
+pub fn of_others(root: &Path) -> std::collections::HashSet<PathBuf> {
+    let Some(own) = ["lib.rs", "main.rs"].iter().map(|n| root.join(n)).find(|f| f.is_file()) else { return Default::default() };
+    type Set = std::collections::HashSet<PathBuf>; let (mut all, mut l, mut m): (Vec<PathBuf>, Set, Set) = Default::default(); files(root, &mut all);
+    let starts = |t: &str| t.lines().any(|l| { let l = l.strip_prefix("pub ").unwrap_or(l); l.strip_prefix("async ").unwrap_or(l).starts_with("fn main(") });
+    for f in all.iter().filter(|f| **f != own && std::fs::read_to_string(f).map_or(false, |t| starts(&t))) { let mut one = std::collections::HashSet::new(); reach(f, &mut one); m.extend(one); }
+    if !m.is_empty() { reach(&own, &mut l); m.retain(|f| !l.contains(f)); }
     m
 }
 /// `src/routes/login/post.rs` is module `routes::login::post`.

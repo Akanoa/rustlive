@@ -14,6 +14,15 @@ type At = (usize, usize);
 /// One call, or an operator that is one.
 #[derive(Debug, PartialEq)]
 pub struct Site { pub kind: char, pub path: String, pub params: Vec<String>, pub ret: String, pub end: At, /** Of a generic function of ours: which compiled version. `!`: none. */ pub which: Option<Rc<str>> }
+impl Site {
+    /// Rustc said which compiled version that is, so it can be called whatever we made ourselves of what it
+    /// gets. `own`: this function was called by compiled code, and its wrappers for the `T` at hand are here.
+    /// Is there none of these type parameters in it?
+    pub fn plain(&self, open: &[String]) -> bool { !self.params.iter().chain([&self.ret]).any(|p| p.contains("impl ") || p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.iter().any(|o| o == w))) }
+    /// The wrapper of a call in a generic function, where only its `T` says which one that is: `T::default()`.
+    pub fn exact(&self) -> Option<&Rc<str>> { self.which.as_ref().filter(|_| self.kind == '?') }
+    pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| &**w != "!") && (own || self.kind == 'f') }
+}
 #[derive(Default)]
 pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
@@ -84,7 +93,9 @@ pub fn flat(s: &str) -> String {
     t.replace("rustlive::rt::Dyn", "Dyn").replace("<,", "<").replace(",>", ">").replace("<>", "").replace(",,", ",")
 }
 /// A type that comes out, together with what goes in: which wrapper rustc meant.
-pub fn exact(params: &[String], out: Option<Type>) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let mut t: TypeBareFn = parse_quote!(extern #l fn() -> _); /* Not every type can stand there as it is written: `dyn A + B`. */ if let (Some(o), ReturnType::Type(_, t)) = (out, &mut t.output) { **t = o; } Type::BareFn(t) }
+/// `plain`: without a `T` in it, so the wrappers for the `T` at hand are for something else.
+pub fn plain(h: Option<&Type>) -> bool { matches!(h, Some(Type::BareFn(f)) if f.unsafety.is_some() && f.abi.is_some()) }
+pub fn exact(params: &[String], out: Option<Type>, plain: bool) -> Type { let l = LitStr::new(&flat(&params.join(",")), proc_macro2::Span::call_site()); let mut t: TypeBareFn = parse_quote!(extern #l fn() -> _); /* Not every type can stand there as it is written: `dyn A + B`. */ if let (Some(o), ReturnType::Type(_, t)) = (out, &mut t.output) { **t = o; } if plain { t.unsafety = Some(Default::default()); } Type::BareFn(t) }
 /// `pub use Colour as Color`: rustc says the one, and the wrapper has the other.
 static ALSO: std::sync::RwLock<std::collections::BTreeSet<(String, String)>> = std::sync::RwLock::new(std::collections::BTreeSet::new());
 fn also(a: &Ident, b: &Ident) -> bool { let l = ALSO.read().unwrap_or_else(|e| e.into_inner()); !l.is_empty() && { let k = (a.to_string(), b.to_string()); l.contains(&k) || l.contains(&(k.1, k.0)) } }
@@ -374,7 +385,7 @@ impl Facts {
         any
     }
     /// Generic ones that there is no compiled version of, for these types.
-    pub fn bare(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'F').map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
+    pub fn bare(&self, own: bool) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'F' && !s.told(own)).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Values of other types with a `T` that are made there: `LinkedList::<T>::new()`.
     pub fn made(&self, of: &[String]) -> Vec<&str> {
         let has = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.iter().any(|g| g == w));
@@ -385,17 +396,17 @@ impl Facts {
         self.calls.values().flatten().filter(|s| s.kind == 'w' && s.path.starts_with('<')).filter_map(|s| { let t = behind(&parse(s.params.first()?)?).clone(); if generic(&t, 0).is_none() { return None; } Some((p.said(&t)?, last(&s.path).to_string())) }).collect()
     }
     /// Functions of ours that get one of these types there, whichever argument it is.
-    pub fn given(&self, p: &Prog, of: &[u32]) -> Vec<&str> {
-        let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.iter().any(|t| parse(t).map_or(false, |t| mentions(p, &t).iter().any(|i| of.contains(i))))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l
+    pub fn given(&self, p: &Prog, of: &[u32], own: bool) -> Vec<&str> {
+        let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && !s.told(own) && s.params.iter().any(|t| parse(t).map_or(false, |t| mentions(p, &t).iter().any(|i| of.contains(i))))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l
     }
     /// The types with a `T` that functions give back which run interpreted.
     /// `write!` into something behind a `dyn`, which nobody has a wrapper for.
     pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt") }
-    pub fn vague(&self, p: &Prog) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F').filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
+    pub fn vague(&self, p: &Prog, own: bool) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F' && !s.told(own)).filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
     pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').filter_map(|s| s.params.first()).filter(|p| p.contains("collections::BTree")).filter_map(|p| parse(p)).collect() }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.
-    pub fn on_own(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
+    pub fn on_own(&self, own: bool) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && !s.told(own) && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.
     pub fn implied(&self) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && matches!(last(&s.path).split('@').next().unwrap(), "next" | "into_iter" | "from_iter" | "deref" | "deref_mut" | "index" | "index_mut" | "eq" | "ne" | "cmp" | "partial_cmp" | "add" | "sub" | "mul" | "div" | "rem" | "neg" | "not" | "add_assign" | "sub_assign" | "mul_assign" | "div_assign")).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// rustc has looked at this function, and has put no `deref` there.

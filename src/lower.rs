@@ -14,8 +14,8 @@ pub enum Op { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, G
 /// Whose method it is, if rustc said so.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum To { /** Nobody said: the value decides. */ Any, /** This function of ours. */ Ours(u32), /** One of `std`, whatever we have under that name. */ Std, /** That of a trait, for a `T`. */ Bound, /** With a `T` in what it takes: `number.serialize(to)`. */ Here }
-pub struct Who { pub to: To, /** What rustc has in front of the dot, by its name: `Vec` and not the `Arc` that it is in. */ pub on: Option<Rc<str>>, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)>, /** Which compiled version of a generic function of ours, see `Site`. */ pub which: Option<Rc<str>> }
-impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, on: None, which: None, hit: Cell::new((u32::MAX, 0)) } } }
+pub struct Who { pub to: To, /** What rustc has in front of the dot, by its name: `Vec` and not the `Arc` that it is in. */ pub on: Option<Rc<str>>, /** The type that had it last time, and the function. */ pub hit: Cell<(u32, u32)>, /** Which compiled version of a generic function of ours, see `Site`. */ pub which: Option<Rc<str>>, /** Rustc knows it all, and there is no `T` in it. */ pub plain: bool }
+impl Who { pub fn any() -> Who { Who::is(To::Any) } pub fn is(to: To) -> Who { Who { to, on: None, which: None, hit: Cell::new((u32::MAX, 0)), plain: false } } }
 pub struct FieldRef { pub name: Rc<str>, pub cache: Cell<(u32, u32)> }
 pub enum Pl { Local(u32), Field(Box<N>, FieldRef), Index(Box<N>, Box<N>), /** Is it surely no `Deref` of a type? */ Deref(Box<N>, bool), Temp(Box<N>), Wild, Tuple(Vec<Pl>) }
 
@@ -780,7 +780,7 @@ impl<'p> Lw<'p> {
         let to: Rc<str> = Rc::from(self.p.outside(self.module, &s));
         // The name of a function that is not ours, where a function is wanted.
         if let Some(x) = self.known.get(&(crate::sure::start(p), (0, 0))).filter(|x| x.kind == 'w' && s.len() == 1) {
-            let n = x.params.len() as u32; let how = crate::sure::exact(&x.params, crate::sure::parse(&x.ret));
+            let n = x.params.len() as u32; let how = crate::sure::exact(&x.params, crate::sure::parse(&x.ret), x.plain(&self.open));
             return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: N::Host(to, (0..n).map(N::Local).collect(), Some(Rc::new(how))), nslots: n as usize, shared: false, ncap: 0 }), vec![]);
         }
         N::Host(to, vec![], None)
@@ -821,7 +821,7 @@ impl<'p> Lw<'p> {
         let n = self.call_of(c, h);
         // `Box::new(f(x))` is `f(x)`, and what rustc said about the one is not true for the other.
         if std::mem::take(&mut self.same) { return n; }
-        match (n, self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if matches!(s.kind, 'w' | 'i' | '?') => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())))))), (n, _) => n }
+        match (n, self.known.get(&(place, (0, 0)))) { (N::Host(p, a, h), Some(s)) if matches!(s.kind, 'w' | 'i' | '?') => N::Host(p, a, Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(h.map(|t| (*t).clone())), s.plain(&self.open))))), (n, _) => n }
     }
     fn call_of(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
@@ -844,6 +844,7 @@ impl<'p> Lw<'p> {
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
+        if let Some(w) = site.as_ref().and_then(|s| s.exact()) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{}", s.join("::"))), a, h.cloned().map(Rc::new)); }
         if kind == 'w' && (s.len() < 2 || !has_static(&s[s.len() - 2], &s[s.len() - 1])) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
         // `ser::Serializer::serialize_f32(self.ser, v)`: what that looks like here is not what rustc took.
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
@@ -922,6 +923,7 @@ impl<'p> Lw<'p> {
     /// Which function rustc said is called here.
     fn whose(&self, place: (usize, usize)) -> To {
         let Some(s) = self.known.get(&(place, (0, 0))) else { return To::Any };
+        if s.exact().is_some() { return To::Here; }
         match s.kind {
             // One in the trait itself is for many types.
             'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
@@ -965,7 +967,7 @@ impl<'p> Lw<'p> {
         // `collect::<Counter<_>>()`: rustc knows the rest of it.
         let tf = tf.filter(|t| !(gives.is_some() && matches!(name.as_str(), "collect" | "sum" | "product") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "_")));
         let hint = tf.or(h.cloned()).map(|t| { let t = self.p.unfold(self.module, &t); if let (Type::Path(q), Some(i)) = (&t, self.p.type_of(self.module, &t)) { if q.path.segments.last().unwrap().arguments.is_empty() && i > ERROR { return Rc::new(parse_str(&self.p.types[i as usize].key).unwrap()); } } Rc::new(t) });
-        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if matches!(s.kind, 'w' | 'i' | '?') => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone()))))), _ => hint };
+        let hint = match self.known.get(&(place, (0, 0))) { Some(s) if matches!(s.kind, 'w' | 'i' | '?') => Some(Rc::new(crate::sure::exact(&s.params, crate::sure::parse(&s.ret).or(hint.map(|t| (*t).clone())), s.plain(&self.open)))), _ => hint };
         // `cow.as_ref()` as a `&str`: a text is a text.
         if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return match self.derefs(crate::sure::start(m), crate::sure::finish(m)) { Some(f) => N::Call(f, vec![r], None), None => r }; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
@@ -983,7 +985,7 @@ impl<'p> Lw<'p> {
         // `*a = b.clone()`
         if name == "clone_from" && a.len() == 1 && self.known.get(&(place, (0, 0))).map_or(false, |s| s.path.contains(" as std::clone::Clone>::")) { let mut a = a; let b = N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()); let at = self.place(&m.receiver); return N::Assign(Pl::Deref(bx(N::RefMut(at)), false), bx(b)); }
         let to = self.whose(place);
-        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| { let p = s.params.first()?; /* What changes in there, the guard has to know. */ if crate::sure::lends(p) { return None; } crate::sure::head(p) }).map(Rc::from), which: self.known.get(&(place, (0, 0))).and_then(|s| s.which.clone()), ..Who::is(to) }); }
+        if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| { let p = s.params.first()?; /* What changes in there, the guard has to know. */ if crate::sure::lends(p) { return None; } crate::sure::head(p) }).map(Rc::from), which: self.known.get(&(place, (0, 0))).and_then(|s| s.which.clone()), plain: self.known.get(&(place, (0, 0))).map_or(false, |s| s.plain(&self.open)), ..Who::is(to) }); }
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::any())

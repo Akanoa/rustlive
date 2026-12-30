@@ -378,7 +378,8 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::any::Shape>::f
 // ---- registry ----
 
 /// One call the app makes to compiled code, with concrete types.
-pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. */ pub full: &'static str, pub n: usize, pub loose: bool, /** What its arguments are. */ pub fits: &'static [Fit], pub call: Native }
+#[derive(Clone, Copy)]
+pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. `!` for a function of ours: nothing in what it is given says which one it is. */ pub full: &'static str, pub n: usize, pub loose: bool, /** What its arguments are. */ pub fits: &'static [Fit], pub call: Native }
 impl Shim { fn fit(&self, a: &[V]) -> bool { a.iter().zip(self.fits).all(|(v, f)| match f { Fit::All => true, Fit::Is(t, by_ref) => fits_at(v, *by_ref, t), Fit::Grows(t) => grows(v) && fits_at(v, true, t), Fit::Fun => matches!(v, V::Clo(_) | V::FnP(_) | V::Ctor(..)), Fit::Fmt => formatter_ok(v), Fit::Goes => matches!(v, V::It(_) | V::A(_)), Fit::By(f) => f(v) }) } }
 /// What an argument has to be. `true`: something that points to one will do.
 pub enum Fit { All, Is(&'static Vt, bool), /** A `&mut Vec<u8>`: a `&mut [u8]` is none, though both are a list for us. */ Grows(&'static Vt), /** A function. */ Fun, /** A `Formatter`. */ Fmt, /** Something to go over. */ Goes, By(fn(&V) -> bool) }
@@ -388,8 +389,14 @@ impl Reg {
     fn add(l: &mut Vec<Shim>, s: Shim) { if s.loose { l.push(s) } else { l.insert(0, s) } }
     pub fn method(&mut self, s: Shim) { Self::add(self.methods.entry(s.name).or_default(), s); }
     pub fn stat(&mut self, s: Shim) { Self::add(self.statics.entry(named(s.name).0).or_default(), s); }
+    /// For the places where rustc said that it is this one, and for all others.
+    pub fn method_as(&mut self, id: &'static str, s: Shim) { self.methods.insert(id, vec![s]); self.method(s); }
+    pub fn stat_as(&mut self, id: &'static str, s: Shim) { self.statics.insert(id, vec![s]); self.stat(s); }
     pub fn value(&mut self, name: &'static str, f: fn() -> V) { let (n, p) = named(name); let l = self.consts.entry(n).or_default(); l.retain(|x| x.0 != p); l.push((p, f)); }
     pub fn local(&mut self, f: &'static str, what: &'static [&'static str], not: &'static [&'static str]) { self.locals.insert(f, (what, not)); }
+    /// Is there a compiled version of it that can be told by what it is given?
+    fn told(&self, key: &str, which: Option<&str>) -> bool { match which { Some(w) => w != "!" && self.gens.get(key).map_or(false, |l| l.iter().any(|s| s.ret == w)), None => self.has_gen(key) } }
+    fn has_gen(&self, key: &str) -> bool { self.gens.get(key).map_or(false, |l| l.iter().any(|s| s.full != "!")) }
     pub fn made_for(&mut self, s: Shim) { Self::add(self.gens.entry(s.name).or_default(), s); }
     pub fn field(&mut self, id: &'static str, name: &'static str, of: TypeId, at: usize, vt: &'static Vt) { self.fields.entry(name).or_default().push((id, of, at, vt)); }
     pub fn stays(&mut self, f: fn(Task)) { let _ = STAY.set(f); }
@@ -742,7 +749,7 @@ fn start() -> Live {
     p.cfgs = crate::cfgs::Cfgs::read(&std::fs::read_to_string(base.join("../cfg.txt")).unwrap_or_default(), Some(s.test));
     let mut text = HashMap::new();
     let mut l = vec![];
-    let other = crate::of_main(&base);
+    let other = crate::of_others(&base);
     for f in list(&base) {
         let rel = f.strip_prefix(&base).unwrap();
         if other.contains(&f) { continue; }
@@ -1050,7 +1057,7 @@ pub fn done<X>(self) -> X { let x: Option<X> = crate::made!(|p| { self.end_in(&m
         let Some(n) = compiled(self.key, why) else {
             // Without a new version there is still the one from before the edit, until the app is built again.
             let p = current(); let f = &p.fns[*p.fnames.get(self.key)? as usize];
-            let old = match local().and_then(|l| l.gens.get(self.key)?.iter().find(|s| s.n == a.len() && s.fit(&a)).map(|s| s.call)) { Some(c) => c, None if f.built.as_ref().map_or(false, |b| b.0 == f.sig) => reg().fns.iter().find(|x| x.0 == self.key)?.1, None => return None };
+            let old = match local().and_then(|l| l.gens.get(self.key)?.iter().find(|s| s.full != "!" && s.n == a.len() && s.fit(&a)).map(|s| s.call)) { Some(c) => c, None if f.built.as_ref().map_or(false, |b| b.0 == f.sig) => reg().fns.iter().find(|x| x.0 == self.key)?.1, None => return None };
             f.live.set(false); let same = f.built.as_ref().map_or(false, |b| b.0 == f.sig && *b.1 == *f.body);
             self.again(why, if same { "compiled" } else { "as it was before the edit" });
             if !same { rebuild(&format!("{}: not supported: {why}", full(self.key))); }
@@ -1219,13 +1226,15 @@ impl Host for Auto {
             }
         }
         if !reg().gens.contains_key(key) && !local().map_or(false, |l| l.gens.contains_key(key)) { return None; }
-        { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
+        // But what rustc said about this very call does.
+        let told = |g: &Reg| which.map_or(false, |w| g.gens.get(key).map_or(false, |l| l.iter().any(|s| s.ret == w)));
+        if !told(&reg()) && !local().map_or(false, |l| told(&l)) { let p = current(); if a.iter().any(|v| unclear(v, &p, 0)) { return None; } }
         let find = |g: &Reg| { let l = g.gens.get(key)?;
             let ok = |s: &&Shim| s.n == a.len() && s.fit(a);
             let s = match which {
-                Some(w) if l.iter().any(|s| s.ret == w) => l.iter().filter(|s| s.ret == w).find(ok)?,
+                Some(w) => l.iter().filter(|s| s.ret == w).find(ok)?,
                 // One that takes a `&T` leaves it where it is. If it should not have, nobody will miss it.
-                _ => l.iter().rev().filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
+                _ => l.iter().rev().filter(|s| s.full != "!").filter(ok).max_by_key(|s| crate::sure::flat_args(s.args).split(',').filter(|a| a.starts_with('&')).count())?,
             };
             let loud = crate::again::calls_ours(&current(), id, a); let mut b = a.to_vec(); written_back(&mut b); let r = give(s.call, b); if loud && r.is_some() { crate::again::did(); } Some(match r { Some(_) if lost() => un(format!("what the compiled `{key}` changed")), Some(v) => Ok(v), /* We go on in there ourselves. */ None if a.iter().all(intact) => { missed(); return None; } None => un(format!("passing these values to the compiled `{key}`{}", missed())) }) };
         local().and_then(|l| find(&l)).or_else(|| find(&reg()))
@@ -1239,13 +1248,13 @@ impl Host for Auto {
         patch(&format!("uses {what}"), had, &[], || true)
     }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
-        if let Some(l) = local() { if let Some(r) = self.call_in(&l, i, path, a, h) { return Some(r); } }
+        if let Some(l) = local().filter(|_| !crate::sure::plain(h)) { if let Some(r) = self.call_in(&l, i, path, a, h) { return Some(r); } }
         self.call_in(&reg(), i, path, a, h)
     }
     fn bound(&self, name: &str) -> bool { local().map_or(false, |r| r.methods.contains_key(name)) }
     fn method_bound(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> { local().and_then(|l| self.method_in(&l, i, r, name, a, h)) }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
-        if let Some(l) = local() { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
+        if let Some(l) = local().filter(|_| !crate::sure::plain(h)) { if let Some(x) = self.method_in(&l, i, r, name, a, h) { return Some(x); } }
         self.method_in(&reg(), i, r, name, a, h)
     }
     fn convert(&self, t: &str, e: &V) -> Option<V> { let a = [e.clone()]; let (of, all) = t.split_once('<').map_or((t, ""), |x| (x.0, &t[x.0.rfind("::").map_or(0, |i| i + 2)..])); let find = |g: &Reg| { let l: Vec<&Shim> = g.tries.iter().filter(|s| same_path(s.ret, of) && s.fit(&a)).collect(); let s = l.iter().find(|s| s.full == all).or_else(|| l.first().filter(|f| l.iter().all(|s| s.full == f.full)))?; give(s.call, vec![e.clone()]) }; local().and_then(|l| find(&l)).or_else(|| find(&reg())) }
@@ -1284,7 +1293,7 @@ impl Auto {
         if crate::value::placed(r) { if let Some(t) = changed_by(s.args) {
             if t.starts_with('&') && t.contains('[') { if let V::A(l) = i.strip(r.clone()) { let c = arr(l.v.borrow().clone()); all[0] = c.clone(); rest = Some(c); } } else { all[0] = i.lend(here(r.clone()), &mut own); lent = true; }
         } }
-        let loud = crate::again::calls(name, s.args, &all);
+        let loud = crate::again::calls(s.name, s.args, &all);
         let mut had = if !lent { None } else { let mut l = all.clone(); l[0] = was; Some(l) };
         let mut r_ = { let _on = Active::new(i); written_back(&mut all); give(s.call, all) };
         if let (None, Some(mut l)) = (&r_, had.take()) { if l.iter().all(intact) { own.clear(); let _on = Active::new(i); written_back(&mut l); r_ = give(s.call, l); } }
@@ -1335,6 +1344,8 @@ fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
 }
 fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) -> Result<(), String> {
     seen.push(id);
+    // Any other generic function that runs interpreted from here does not know what its own `T` is.
+    let own_frame = seen.len() == 1;
     if let Some(b) = &p.book {
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
@@ -1367,6 +1378,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     let mine = |name: &str| { if !matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_))) { return None; } p.method(p.fns[id].self_ty.as_ref()?, name).map(|i| i as usize) };
     let mut bad = None;
     if p.book.is_some() { for s in crate::sure::known(p, &p.fns[id]).calls.values() {
+        // Only the wrappers for the `T` at hand have it.
+        if s.exact().is_some() { if own_frame { continue; } return Err(format!("makes a value with `{}` for a type that only its own caller knows", said(&s.path))); }
         let has = |n: &str| own_has(n) || g.methods.get(n).map_or(false, |l| { 
             let want = crate::sure::flat(&s.params.join(","));
             // For a `dyn Source`, one that takes a `FileSource` is of no use.
@@ -1376,8 +1389,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         if let Some(w) = crate::sure::beyond(p, s, &has) { return Err(format!("uses {w}, which only compiled code can do here")); }
     } }
     // And those that nobody wrote down as calls.
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
-    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare() { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.gens.contains_key(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).on_own(own_frame) { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { return Err(format!("calls {k}, which {e}")); } } } } }
+    if let Some(b) = &p.book { for k in b.facts(&p.fns[id].key).bare(own_frame) { if let Some(&i) = p.fnames.get(k) { if !seen.contains(&(i as usize)) { if let Err(e) = check_for(p, i as usize, g, seen, theirs(i as usize)) { return Err(format!("calls {k}, which {e}")); } } } } for k in b.facts(&p.fns[id].key).implied() { if let Some(&i) = p.fnames.get(k) { let i = i as usize; if p.fns[i].native.get().is_none() && !g.has_gen(k) && !seen.contains(&i) { if let Err(e) = check_in(p, i, g, seen) { return Err(format!("calls {k}, which {e}")); } } } } }
     let mut first = vec![]; for (_, q) in &c.pats { pat(q, &mut bad, &mut first); known(q, p, g, &mut bad); }
     // Constants it uses are made when it gets there.
     let (mut todo, mut had) = (vec![std::mem::replace(&mut c.body, N::Const(V::Unit))], vec![]);
@@ -1390,12 +1403,14 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         match n {
             N::Global(g) => if p.globals[*g as usize].val.borrow().is_none() && !had.contains(g) { had.push(*g); more.push(*g); },
             // Rustc said which one it is.
-            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if !g.gens.contains_key(k) && !own.iter().any(|x| x.strip_prefix("fn ") == Some(k)) && p.fns[f].native.get().is_none() && !seen.contains(&f) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
+            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if !g.told(k, w.which.as_deref()) && !(own_frame && w.which.as_deref() != Some("!") && own.iter().any(|x| x.strip_prefix("fn ") == Some(k))) && p.fns[f].native.get().is_none() && !seen.contains(&f) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
             // A method of its own type, which has no compiled version either.
-            N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i)) => { let i = mine(name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
+            N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !seen.contains(&i)) => { let i = mine(name).unwrap(); if let Err(e) = check_in(p, i, g, seen) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
+            N::Host(path, ..) if path.starts_with('=') => {}
+            N::Method(_, _, _, _, _, w) if w.which.is_some() && w.to == crate::lower::To::Here => {}
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
-            N::Call(f, _, w) if w.as_deref() != Some("!") && g.gens.contains_key(p.fns[*f as usize].key.as_str()) || own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
+            N::Call(f, _, w) if g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && w.as_deref() != Some("!") && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key)) => {}
             N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !seen.contains(&(*f as usize)) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             // `opt(double)`: a function as a value is not a call of it.
             N::Host(path, a, _) => if !has(path, g) && !own_has(last_two(named(path).0)) || missing(last_two(named(path).0)) || a.is_empty() && !path.starts_with("static ") && { let n = last_two(named(path).0); g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(&**path) } { bad = Some(format!("uses `{}`{NEW}", said(path))); },
@@ -1406,11 +1421,11 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             // The trait of somebody else, for a `T` that may be of any type.
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
             // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.
-            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
-                if bad.is_some() || p.fns[i].native.get().is_some() || g.gens.contains_key(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !seen.contains(i); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {
+                if bad.is_some() || p.fns[i].native.get().is_some() || g.has_gen(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }
                 if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); }
             },
-            N::Method(_, _, name, ..) if not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
+            N::Method(_, _, name, _, _, w) if !w.plain && not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
             // No type of ours has one of that name.
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),
@@ -1424,7 +1439,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
             N::Assign(crate::lower::Pl::Field(_, f), e) if matches!(&**e, N::Closure(..) | N::Const(V::FnP(_) | V::Ctor(..))) && p.types.iter().any(|t| t.variants.iter().any(|v| v.fields.iter().zip(&v.ftypes).any(|(n, x)| **n == *f.name && matches!(p.unfold(t.key.rsplit_once("::").map_or("", |k| k.0), x), syn::Type::BareFn(_))))) => bad = Some(format!("sets `.{}`, which is a function", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if closed(t) => bad = Some(format!("makes a `{}`, which cannot be looked into", p.types[*t as usize].key)),
             N::Method(_, m, name, ..) if *m == crate::eval::M::Other && own_has(name) => {}
-            N::Method(_, m, name, ..) if *m == crate::eval::M::Other && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !w.plain && missing(name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, m, name, _, _, w) => if *m == crate::eval::M::Other && !g.methods.contains_key(&**name) && !matches!(&**name, "try_into" | "fmt" | "fmt Debug" | "source") && (w.to == crate::lower::To::Std || !p.fnames.keys().any(|k| k.rsplit("::").next() == Some(&**name))) { bad = Some(format!("uses `.{name}()`{NEW}")); },
             N::Let(q, ..) | N::LetCond(q, _) | N::For(_, q, ..) => { pat(q, &mut bad, &mut more); known(q, p, g, &mut bad) }
             N::Match(_, arms) => for a in arms { pat(&a.0, &mut bad, &mut more); known(&a.0, p, g, &mut bad) },
@@ -1432,12 +1447,12 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
         }
     });
     // Whoever goes over it has us run its `next`.
-    for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.gens.contains_key(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
-    if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.gens.contains_key(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
+    for t in &makes { let t = &p.types[*t as usize]; if bad.is_none() && t.src.is_some() && t.traits.iter().any(|t| t == "Iterator") { if let Some(i) = p.method(&t.key, "next").map(|i| i as usize).filter(|i| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !seen.contains(i)) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("makes a `{}`, whose `next` {e}", t.key)); } } } }
+    if let (None, Some(b), false) = (&bad, &p.book, makes.is_empty()) { for (t, m) in b.facts(&p.fns[id].key).on_made(p) { if !makes.contains(&t) { continue; } if let Some(i) = p.method(&p.types[t as usize].key, &m).map(|i| i as usize) { if p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); break; } } } } }
     // What we have made ourselves does not say what its `T` is, so whoever gets it runs interpreted as well.
     if let (None, Some(b)) = (&bad, &p.book) {
-        let f = b.facts(&p.fns[id].key); let mut l = f.vague(p); l.extend(makes.iter().filter(|t| p.open(**t)));
-        if !l.is_empty() { for k in f.given(p, &l) { let Some(&i) = p.fnames.get(k) else { continue }; let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {k}, which {e}")); break; } } } }
+        let f = b.facts(&p.fns[id].key); let mut l = f.vague(p, own_frame); l.extend(makes.iter().filter(|t| p.open(**t)));
+        if !l.is_empty() { for k in f.given(p, &l, own_frame) { let Some(&i) = p.fnames.get(k) else { continue }; let i = i as usize; if crate::prog::is_generic(&p.fns[i]) && !seen.contains(&i) { if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {k}, which {e}")); break; } } } }
     }
     // `self.names.iter()` as a `btree_set::Iter`: only `std` can make one, and what we go over is our own.
     if let (None, Some(b)) = (&bad, &p.book) {

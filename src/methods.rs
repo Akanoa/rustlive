@@ -23,6 +23,8 @@ impl In {
         // Everything else means the same wherever it is looked at.
         let r = if let (Some(on), V::Ext(_), M::clone | M::to_owned | M::into) = (&who.on, &r, m) { let mut r = r; while let V::Ext(x) = &r { if x.opens() || x.vt.prim || crate::sure::head(x.vt.rust()) == Some(on) { break; } x.sync(); match x.inner() { Some(i) => r = i, None => break } } r } else { r };
         if let (M::len, V::Ext(x), true) = (m, &r, an.is_empty()) { if let Some(n) = crate::list::count(x) { return Ok(us(n)); } }
+        // Rustc said which wrapper it is, and only for the `T` at hand.
+        if let (Some(w), To::Here) = (&who.which, who.to) { let mut a = self.args(an)?; let host = self.host.clone(); return host.method_bound(self, &r, w, &mut a, said).unwrap_or_else(|| un(format!("`{name}` for this type"))); }
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.

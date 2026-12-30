@@ -98,7 +98,8 @@ pub fn alike(a: &Type, b: &Type, open: &[String]) -> bool {
 }
 pub fn type_params(f: &FnE) -> Vec<String> {
     let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();
-    let mut l: Vec<String> = of(&f.sig.generics).into_iter().chain(f.imp.iter().flat_map(|i| of(&i.2))).collect();
+    // In the order in which `local_fn` has them.
+    let mut l: Vec<String> = f.imp.iter().flat_map(|i| of(&i.2)).chain(of(&f.sig.generics)).collect();
     // A default method does not know what `Self` is.
     if let Some(t) = &f.of_trait { l.push("Self".into()); l.extend(of(&t.1)); }
     l
@@ -135,6 +136,7 @@ pub fn whole_again(p: &Pat) -> Option<proc_macro2::TokenStream> {
 /// A generic function is interpreted without knowing what `T` is. That is enough if it only
 /// passes such values on, or calls their methods. If not, this says what it asks for.
 pub fn asks_type(f: &FnE) -> Option<String> {
+    if std::env::var_os("RL_ASK").is_some() { return None; }
     let (s, imp) = (&f.sig, f.imp.as_ref().map(|i| &i.2));
     let l = type_params(f);
     if l.is_empty() && !quote::quote!(#s).to_string().contains("impl ") { return None; }
@@ -310,7 +312,23 @@ fn path_of(t: &Type) -> Vec<String> { if let Type::Path(p) = t { p.path.segments
 /// Type parameters replaced by what they stand for.
 pub fn subst(t: &Type, with: &HashMap<String, proc_macro2::TokenStream>) -> Type { if with.is_empty() { t.clone() } else { syn::parse2(renamed(quote::ToTokens::to_token_stream(t), with)).unwrap_or_else(|_| t.clone()) } }
 pub fn renamed(t: proc_macro2::TokenStream, with: &HashMap<String, proc_macro2::TokenStream>) -> proc_macro2::TokenStream {
-    fn put(t: proc_macro2::TokenStream, with: &HashMap<String, proc_macro2::TokenStream>) -> proc_macro2::TokenStream { let mut out = proc_macro2::TokenStream::new(); let mut tick = false; for t in t { let was = tick; tick = matches!(&t, proc_macro2::TokenTree::Punct(p) if p.as_char() == '\''); match t { proc_macro2::TokenTree::Ident(i) if !was && with.contains_key(&i.to_string()) => out.extend(with[&i.to_string()].clone()), proc_macro2::TokenTree::Group(g) => out.extend([proc_macro2::TokenTree::Group(proc_macro2::Group::new(g.delimiter(), put(g.stream(), with)))]), t => out.extend([t]) } } out }
+    use proc_macro2::{TokenStream, TokenTree};
+    fn put(t: TokenStream, with: &HashMap<String, TokenStream>) -> TokenStream {
+        let (mut out, mut l) = (TokenStream::new(), t.into_iter().peekable());
+        // `'a`, and the `Item` of `T::Item` and of `Iterator<Item = T>`, may be called the same as a type parameter.
+        let (mut tick, mut dots) = (false, 0);
+        while let Some(t) = l.next() {
+            let named = !tick && dots < 2 && !matches!(l.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+            let c = if let TokenTree::Punct(p) = &t { p.as_char() } else { ' ' };
+            tick = c == '\''; dots = if c == ':' { dots + 1 } else { 0 };
+            match t {
+                TokenTree::Ident(i) if named && with.contains_key(&i.to_string()) => out.extend(with[&i.to_string()].clone()),
+                TokenTree::Group(g) => { let mut n = proc_macro2::Group::new(g.delimiter(), put(g.stream(), with)); n.set_span(g.span()); out.extend([TokenTree::Group(n)]) }
+                t => out.extend([t]),
+            }
+        }
+        out
+    }
     put(t, with)
 }
 fn title_of(i: &Item) -> Option<String> { Some(match i { Item::Fn(x) => x.sig.ident.to_string(), Item::Const(x) => x.ident.to_string(), Item::Static(x) => x.ident.to_string(), Item::Struct(x) => x.ident.to_string(), Item::Enum(x) => x.ident.to_string(), _ => return None }) }
