@@ -254,7 +254,8 @@ macro_rules! range { ($t:ty, |$x:ident| $see:expr, |$v:ident| $from:expr, $inc:l
     impl<X> Shape for $t {
         const TABLE: Table = {
             unsafe fn see_it<X>(p: *const (), sh: bool, vt: Table) -> V { if <X as Shape>::TABLE.how.plain { let $x = &*(p as *const $t); $see } else { Ext::lend(p, vt, sh) } }
-            unsafe fn to_it<X>(p: *mut (), vt: Table) -> V { if <X as Shape>::TABLE.how.plain { see_it::<X>(p, true, vt) } else { Ext::moved(p, vt) } }
+            // What is seen of a text is only there as long as the text is.
+            unsafe fn to_it<X>(p: *mut (), vt: Table) -> V { if <X as Shape>::TABLE.how.plain && !<X as Shape>::TABLE.drops() { see_it::<X>(p, true, vt) } else { Ext::moved(p, vt) } }
             unsafe fn make<X>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<$t>(p, v, vt, |$v| $from) }
             fn fits<X>(v: &V, by_ref: bool, vt: Table) -> bool { is_a(v, vt) || ranges(v, $inc, $first, $last) && matches!(v, V::Range(r) if [($first, &r.0), ($last, &r.1)].iter().all(|x| !x.0 || fits_at(x.1, by_ref, <X as Shape>::TABLE))) }
             &Vt { by: None, see: Some(see_it::<X>), to: Some(to_it::<X>), make: Some(make::<X>), fits: Some(fits::<X>), ..*<Self as Known>::VT }

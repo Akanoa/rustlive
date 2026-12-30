@@ -169,6 +169,8 @@ impl<'t> Runs<'t> {
     pub fn note(&mut self) -> usize { self.out.push(format!("{}{:?}{}", self.by, self.name, self.code.0.len())); self.code.0.len() }
     pub fn turned(&mut self, other: &mut &'t Code) { let mut mine = self.code; std::mem::swap(&mut mine, other); self.code = mine; }
 }
+pub fn ranged<T: std::str::FromStr>(s: &str) -> Option<std::ops::Range<T>> { let (a, b) = s.split_once("..")?; Some(a.parse().ok()?..b.parse().ok()?) }
+pub fn both_ends<T: std::str::FromStr>(s: &str) -> Result<(std::ops::Range<T>, std::ops::RangeInclusive<T>), String> { match (ranged(s), ranged(s)) { (Some(a), Some(r)) => { let _ = vec![0u8; 64]; Ok((a, r.start..=r.end)) } _ => Err("no".into()) } }
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -229,5 +231,6 @@ mod tests {
     #[test] fn wide_enough() { assert_eq!(format!("{} {:6} {:2}", Short(1, 20), Short(1, 20), Short(100, 0)), "1-20 1-20.. 100"); }
     #[test] fn scenes() { let l: Vec<Box<dyn Acts>> = vec![Box::new(longer_word), Box::new(no_word)]; assert_eq!(acted(&l, &["a".into(), "bcd".into()], "xy"), (vec![Some("bcd".into()), None], 12)); }
     #[test] fn replaced() { let (a, b) = (Code(vec![1]), Code(vec![1, 2])); let mut r = Runs { code: &a, name: None, by: "-", out: vec![] }; r.note(); assert_eq!(r.within(&b, "b", |r| r.note() + r.within(&a, "a", |r| r.note())), 3); r.note(); let mut c = &b; r.turned(&mut c); r.note(); assert_eq!(c.0.len(), 1); assert_eq!(r.out, ["-None1", "bSome(\"b\")2", "aSome(\"a\")1", "-None1", "-None2"]); }
+    #[test] fn ranges() { assert_eq!(both_ends::<String>("a..z"), Ok(("a".to_string().."z".into(), "a".to_string()..="z".into()))); assert_eq!(both_ends::<f32>("0.5..2"), Ok((0.5..2.0, 0.5..=2.0))); let r = both_ends::<String>("bc..d").unwrap(); let r = (r.0.clone(), r); assert_eq!(r.0.start + &r.1.0.end + r.1.1.end(), "bcdd"); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }
