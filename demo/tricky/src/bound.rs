@@ -200,6 +200,14 @@ impl<T: Copy + Into<u64> + TryFrom<u64>, const P: u64> std::ops::AddAssign for M
 pub struct Every<const P: u64>(u64); impl<const P: u64> Iterator for Every<P> { type Item = Mod<u64, P>; fn next(&mut self) -> Option<Mod<u64, P>> { if self.0 >= P { return None; } self.0 += 1; Some(Mod(self.0 - 1)) } }
 pub fn around(n: u8) -> (Mod<u8, 7>, Vec<bool>, u64) { let mut a = Mod::<u8, 7>(n); let b = a + Mod(5); a += b; let c = -a; let mut t = 0; for x in Every::<5>(0) { t += x.0; if x == Mod(8) { t += 100; } } (c, vec![a == b, a + c == Mod(0), b != a], t) }
 pub fn counted<const Q: u64>(from: u64) -> (u64, usize) { let mut t = Mod::<u64, Q>(0); for x in Every::<Q>(from) { t += x; } (t.0, Every::<Q>(from).filter(|x| *x == -*x).count()) }
+pub trait Hears<'i> { fn hear(&mut self, w: Cow2<'i>) -> Result<usize, String>; fn done(&mut self) {} }
+type Cow2<'i> = std::borrow::Cow<'i, str>;
+pub struct Notes<'i> { from: Source2<'i>, all: Vec<Cow2<'i>>, last: Option<Cow2<'i>>, counts: Vec<usize>, tag: Tag2<'i> }
+pub struct Source2<'i> { text: &'i str, limit: usize } #[derive(Clone, Copy)] pub struct Tag2<'i>(&'i str, usize);
+impl<'i> Hears<'i> for Notes<'i> { fn hear(&mut self, w: Cow2<'i>) -> Result<usize, String> { if self.all.len() == self.from.limit { return Err(format!("only {} of {:?}", self.from.limit, self.from.text)); } self.last = Some(w.clone()); self.all.push(w); self.tag.1 += 1; Ok(self.all.len()) } fn done(&mut self) { self.counts.push(self.all.len()); } }
+fn words2<'i>(s: &'i str, to: &mut impl Hears<'i>) -> Result<(), String> { for w in s.split(' ') { word2(w, to)?; } to.done(); Ok(()) }
+fn word2<'i>(w: &'i str, to: &mut impl Hears<'i>) -> Result<(), String> { if let Some(r) = w.strip_prefix('!') { to.hear(Cow2::Owned(r.to_uppercase()))?; } to.hear(Cow2::Borrowed(w))?; Ok(()) }
+pub fn noted(s: &str, limit: usize) -> Result<String, String> { let mut n = Notes { from: Source2 { text: s, limit }, all: vec![], last: None, counts: vec![], tag: Tag2("t", 0) }; words2(s, &mut n)?; n.hear("end".into())?; words2("x", &mut n)?; Ok(format!("{} {:?} {:?} {}{}", n.all.join("|"), n.last, n.counts, n.tag.0, n.tag.1)) }
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -264,5 +272,7 @@ mod tests {
     #[test] fn sides() { let w = Whole2 { side: Side::Lent(&["a", "bcd", "ef"]), cuts: vec![1, 3] }; assert_eq!(w.all().collect::<Vec<_>>(), [(1, "a"), (2, "bcd"), (3, "ef")]); assert_eq!(w.heavy(), 6 + 13); let w = Whole2::<[u8]> { side: Side::Own(vec![Box::new([1, 2]), Box::new([])]), cuts: vec![0, 2] }; assert_eq!((w.heavy(), w.all().count()), (40, 2)); }
     #[test] fn deltas() { let d = Delta { was: Some("a"), now: Some("b"), note: vec!["n".into()] }; assert_eq!((d.to_string(), format!("{d:?}")), ("-a+  b (1)".into(), "Delta { was: Some(\"a\"), n: 1 }".into())); let d = Delta { was: None, now: Some(&5u8), note: vec![] }; assert_eq!(format!("{d}{d:?}"), "+  5 (0)Delta { was: None, n: 0 }"); assert_eq!(shift(vec![1, 2, 3]), Shifted { l: vec![3, 2, 7], by: 1 }); }
     #[test] fn modulo() { let (c, l, t) = around(6); assert_eq!((c.0, l, t), (4, vec![false, true, true], 110)); assert_eq!((counted::<5>(0), counted::<6>(2)), ((0, 1), (2, 1))); }
+    #[test] fn heard_all() { assert_eq!(noted("a !bc", 9).unwrap(), "a|BC|!bc|end|x Some(\"x\") [3, 5] t5"); assert_eq!(noted("a b", 1), Err("only 1 of \"a b\"".into())); }
+    #[test] fn heard_many() { let n: usize = std::env::var("HEARD").ok().and_then(|n| n.parse().ok()).unwrap_or(300); let s = vec!["w"; n].join(" "); let r = noted(&s, usize::MAX).unwrap(); assert!(r.starts_with("w|w|w") && r.ends_with(&format!("[{n}, {}] t{}", n + 2, n + 2)), "{}", &r[r.len() - 40..]); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

@@ -376,9 +376,10 @@ pub fn arg_in(v: V, mutable: bool, vt: &'static Vt) -> Option<Raw> {
     arg_made(v, mutable, vt)
 }
 pub fn arg_made(v: V, mutable: bool, vt: &'static Vt) -> Option<Raw> {
-    if !matches!(v, V::Ext(_)) && !entire(&v) { return None; }
+    // It was in one piece in the memory of the app before, and is ours again: `f(&mut all); g(&mut all)`.
+    let again = !matches!(v, V::Ext(_)) && !entire(&v, false); if again && !(mutable && intact(&v) && entire(&v, true)) { return None; }
     if matches!(v, V::Ext(_)) && find(&v, vt.id).is_none() { let r = Raw::made(v.clone(), vt, &mut |p| unsafe { copy_at(p, v.clone(), vt) }); return r.filter(|_| !mutable); }
-    arg_by(v, mutable, vt, &|v, p| unsafe { make_at(p, v, vt) }, own_at)
+    arg_by(v, mutable, vt, &|v, p| { let _t = if again { Some(Taking::new()) } else { None }; unsafe { make_at(p, v, vt) } }, own_at)
 }
 /// A list whose elements have to stay where they are, because somebody has a reference to one of them:
 /// they are lent to this one for the time of the call, see `Scattered`.
@@ -393,8 +394,10 @@ fn arg_lent(v: V, vt: &'static Vt) -> Option<Raw> {
 /// where they are: what is changed in there behind a `&`, a counter, say, is seen by everybody.
 fn of_ours(v: &V) -> bool { let d = |v: Option<V>| matches!(v, Some(V::D(_))); match v { V::A(a) => d(a.v.first()), V::M(m) => m.m.try_borrow().map_or(false, |m| d(m.values().next().cloned())), _ => false } }
 /// Nothing in it lives elsewhere.
-pub fn entire(v: &V) -> bool {
-    match v { V::Ext(x) => x.whole(), V::A(a) => !a.v.is_view() && a.v.every(entire), V::D(d) => { let p = current(); /* What a reference points to is not taken. */ let refs: Vec<bool> = if d.tid > ERROR { p.types.get(d.tid as usize).and_then(|t| t.variants.get(d.var.get() as usize)).map_or(vec![], |v| v.ftypes.iter().map(|t| matches!(t, syn::Type::Reference(_))).collect()) } else { vec![] }; d.f.borrow().iter().enumerate().all(|(i, v)| refs.get(i).copied().unwrap_or(false) || entire(v)) } V::M(m) => m.m.borrow().iter().all(|(k, v)| entire(&k.0) && entire(v)), V::Range(r) => entire(&r.0) && entire(&r.1), _ => true }
+/// `kept`: or it could be taken, as nobody else can look at it for the time of the call.
+pub fn entire(v: &V, kept: bool) -> bool {
+    let entire = |v: &V| entire(v, kept);
+    match v { V::Ext(x) => x.whole() || kept && x.whole_or_kept(), V::A(a) => !a.v.is_view() && a.v.every(entire), V::D(d) => { let p = current(); /* What a reference points to is not taken. */ let refs: Vec<bool> = if d.tid > ERROR { p.types.get(d.tid as usize).and_then(|t| t.variants.get(d.var.get() as usize)).map_or(vec![], |v| v.ftypes.iter().map(|t| matches!(t, syn::Type::Reference(_))).collect()) } else { vec![] }; d.f.borrow().iter().enumerate().all(|(i, v)| refs.get(i).copied().unwrap_or(false) || entire(v)) } V::M(m) => m.m.borrow().iter().all(|(k, v)| entire(&k.0) && entire(v)), V::Range(r) => entire(&r.0) && entire(&r.1), _ => true }
 }
 
 // ---- lists ----

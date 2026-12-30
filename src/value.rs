@@ -522,7 +522,7 @@ impl Ext {
         // All of it is ours, and Rust would move it: a copy would leave one too many behind.
         // Nothing happens when one of these goes, so what is in it can stay as well. Its `clone` may be the one that we run.
         if self.vt.copy || !self.vt.drops() { return Got::Read(p); }
-        if self.vt.clones() && !self.whole() { return Got::Boxed(unsafe { self.vt.cloned(p) }); }
+        if self.vt.clones() && !self.whole() && !(crate::rt::may_take() && self.whole_or_kept()) { return Got::Boxed(unsafe { self.vt.cloned(p) }); }
         if self.shared { return Got::No; }
         self.leave(); self.ptr.set(std::ptr::null_mut()); self.taken.set(FLUSH.with(|f| f.get().0));
         let Some(m) = self.mem.as_ref().filter(|m| m.own.get()) else {
@@ -532,6 +532,8 @@ impl Ext {
         };
         m.own.set(false);
         if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size)); }
+        // The first field is where all of it is, and the others are still in there.
+        else if Rc::strong_count(m) > 1 { m.part.set(true); }
         // Others still point into it: leave the memory where it is.
         if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
@@ -667,7 +669,7 @@ impl Ext {
     /// Rust has made sure that nobody has.
     pub fn whole_or_kept(&self) -> bool { self.whole() || self.left_over() || !self.shared && !self.ptr.get().is_null() && self.alone() && self.mem.as_ref().map_or(false, |m| m.kept.get() && !m.part.get() && m.ptr.get() == self.ptr.get()) }
     /// A list went into memory for a call, and that is over. Only our list has its elements now.
-    fn left_over(&self) -> bool { !self.shared && !self.far.get() && !self.ptr.get().is_null() && !self.alone() && !self.has_root() && self.mem.as_ref().map_or(false, |m| m.own.get() || m.part.get()) }
+    fn left_over(&self) -> bool { !self.shared && !self.far.get() && !self.ptr.get().is_null() && !self.has_root() && self.mem.as_ref().map_or(false, |m| !self.alone() && m.own.get() || m.part.get()) }
     /// The one that this went into.
     #[inline]
     fn now(&self) -> Option<Rc<Ext>> { if !self.ptr.get().is_null() { return None; } let n = self.went.borrow().upgrade()?; n.now().or(Some(n)) }
