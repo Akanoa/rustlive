@@ -119,7 +119,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** What `Self::Output` is, in an `impl`. */ assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -160,7 +160,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f);
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
@@ -191,7 +191,7 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     Code { small, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -627,6 +627,8 @@ impl<'p> Lw<'p> {
             Expr::Repeat(r) => { let h = h.and_then(|h| generic(h, 0)).cloned(); let a = bx(self.e(&r.expr, h.as_ref())); N::Repeat(a, bx(self.e(&r.len, None)), true) }
             Expr::Closure(c) => self.closure(c),
             Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
+            // `x as Self::Float`
+            Expr::Cast(c) if self.means(&c.ty).is_some() => { let mut c = c.clone(); *c.ty = self.means(&c.ty).unwrap(); self.e(&Expr::Cast(c), h) }
             Expr::Cast(c) if matches!(&*c.ty, Type::Ptr(_)) => N::Unsupported("a raw pointer".into()),
             Expr::Cast(c) if matches!(&*c.ty, Type::Infer(_)) => { let n = h.map(|h| ty_name(h)).filter(|n| T::parse(n).is_some() || matches!(n.as_str(), "f32" | "f64")).unwrap_or("_".into()); N::Cast(bx(self.e(&c.expr, None)), Rc::from(n)) }
             // `x as Word`, where only the other crate knows what a `Word` is.
@@ -734,7 +736,13 @@ impl<'p> Lw<'p> {
         r
     }
 
+    fn means(&self, t: &Type) -> Option<Type> {
+        let Type::Path(p) = t else { return None }; if p.qself.is_some() || p.path.segments.len() != 2 || p.path.segments[0].ident != "Self" { return None; }
+        self.assoc.as_ref()?.3.iter().find(|x| p.path.segments[1].ident == x.0).map(|x| x.1.clone())
+    }
     fn path(&mut self, p: &Path) -> N {
+        // It is nothing at all, and `make_at` knows how to make one of that.
+        if p.segments.last().map_or(false, |l| l.ident == "PhantomData") { return N::Const(V::Unit); }
         let mut s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
         if let ("Self", Some(m)) = (s[0].as_str(), &self.me) { s[0] = m.rsplit([':', '.']).next().unwrap().into(); }
         let last = s.last().unwrap().clone();

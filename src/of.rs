@@ -25,6 +25,7 @@ pub unsafe fn see_at(p: *const (), sh: bool, vt: &'static Vt) -> V { match vt.se
 pub unsafe fn make_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
     if let Some(f) = vt.make { return f(p, v, vt); }
     let name = vt.rust();
+    if vt.size == 0 && matches!(v, V::Unit) && name.contains("marker::PhantomData<") && !name.starts_with('(') { return true; }
     if let Some(k) = boxed_dyn(name) { return box_at(p, &k, v, vt); }
     if let Some(n) = lent_dyn(name) { return dyn_at(p, n, v, vt); }
     take_at(p, v, vt)

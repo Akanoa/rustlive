@@ -1432,7 +1432,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
                 if bad.is_some() || p.fns[i].native.get().is_some() || g.has_gen(p.fns[i].key.as_str()) || seen.contains(&i) { continue; }
                 if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); }
             },
-            N::Method(_, _, name, _, _, w) if !w.plain && not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
+            N::Method(_, _, name, _, _, w) if own_frame && !w.plain && not.contains(&&**name) => bad = Some(format!("uses `.{name}()` of a type that only compiled code knows")),
             N::Method(_, crate::eval::M::parse, _, _, h, _) if h.is_none() => bad = Some("uses `parse()`, and what comes out is not written there".into()),
             // No type of ours has one of that name.
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),

@@ -1280,7 +1280,7 @@ impl Gen {
         if fname == "write_fmt" { let _open = Open::new(generics.iter().map(|g| ours(g)).collect()); let n = self.names(generics); return Some((f.key.clone(), self.written(c, &n)?)); }
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let of_fn = Self::of_fn(c);
-        let (id, method) = if of_fn { ("call!".to_string(), true) } else if looped { (fname.to_string(), true) } else { ident_at(src, c.line, c.col)? };
+        let (id, method) = if of_fn { ("call!".to_string(), true) } else if looped { (fname.to_string(), true) } else { match ident_at(src, c.line, c.col).filter(|i| i.0.rsplit("::").next() == Some(fname)) { Some(x) => x, /* `a - b`, with an `a: T` */ None if c.path.contains(" as std::ops::") && !matches!(fname, "deref" | "deref_mut") || operator(c, fname, &self.types) => (fname.to_string(), true), None => return None } };
         if !of_fn && id.rsplit("::").next() != Some(fname) { return None; }
         let id = if of_fn { id } else if self.is_app(&c.path) && !self.macro_made(&c.path) { format!("fn {}", self.own_generic(&c.path)?) }
             // `<&mut Serializer<W> as serde::Serializer>::serialize_f64`, which is ours as well.
