@@ -425,6 +425,10 @@ fn apart(g: &syn::Generics) -> syn::Generics {
 /// Not an operator, or what a loop or a `?` calls by itself.
 fn ident_like(path: &str) -> bool { !path.contains(" as std::ops::") && !matches!(last_seg(path), "into_iter" | "next" | "from_residual" | "branch" | "eq" | "ne" | "partial_cmp" | "lt" | "le" | "gt" | "ge" | "from") }
 fn only_there(code: &str) -> String { code.replacen(", full: \"\",", ", full: \"!\",", 1) }
+/// Rustc says that something does not live as long as it should. The same with other lifetimes may do.
+fn about_lifetimes(m: &serde_json::Value) -> bool {
+    matches!(m["code"]["code"].as_str(), Some("E0107" | "E0309" | "E0310" | "E0478" | "E0491" | "E0505" | "E0515" | "E0521" | "E0597" | "E0621" | "E0716")) || m["message"].as_str().map_or(false, |m| m.contains("lifetime") || m.contains("long enough"))
+}
 fn version(id: &str) -> String { format!("{:x}", crate::ws::hash(&id)) }
 /// Is there more in it than numbers, texts and what `std` puts around them?
 fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && crate::value::T::parse(i).is_none()) }
@@ -2905,7 +2909,7 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
             if m["level"] != "error" { continue; }
             let mut ids = HashSet::new(); blame(&m, Path::new("/"), &mut ids);
             if verbose { for i in &ids { eprintln!("dropped {i}\n  {}", m["rendered"].as_str().unwrap_or("").lines().take(2).collect::<Vec<_>>().join(" ")); } }
-            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521" | "E0309" | "E0310")) && !m["message"].as_str().map_or(false, |m| m.starts_with("lifetime may not live long enough")) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
+            if !about_lifetimes(&m) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
             bad.extend(ids);
         }
         if bad.len() == before {
@@ -3108,7 +3112,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
             if verbose { for i in &ids { if !bad.contains(i) { eprintln!("dropped {i}\n  {}", text.lines().take(if std::env::var("LIVE_LOG").map_or(false, |v| v == "2") { 40 } else { 2 }).map(|l| l.chars().take(400).collect::<String>()).collect::<Vec<_>>().join(" ")); } } }
             let n = bad.len();
             // Other ways to write the call only help against these.
-            if !matches!(m["code"]["code"].as_str(), Some("E0107" | "E0597" | "E0716" | "E0505" | "E0515" | "E0521" | "E0309" | "E0310")) && !m["message"].as_str().map_or(false, |m| m.starts_with("lifetime may not live long enough")) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
+            if !about_lifetimes(&m) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
             bad.extend(ids);
             if bad.len() != n { parts[k].stale = true; news = true; }
         }
