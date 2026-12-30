@@ -153,6 +153,15 @@ impl Pages {
     pub fn add<F: Works<A>, A>(&mut self, name: impl Into<Text>, f: F) { self.by.insert(name.into(), Named::new("added", f)); }
     pub fn shown(&self) -> String { let mut l: Vec<_> = self.all.iter().filter(|x| *x.1).map(|x| x.0.as_str()).collect(); l.sort(); let mut k: Vec<_> = self.by.iter().map(|(k, f)| format!("{k}={}", f.run(&[1]))).collect(); k.sort(); format!("{} {:?} {}", l.join(","), self.first, k.join(" ")) }
 }
+fn padded(f: &mut fmt::Formatter<'_>, show: impl FnOnce(&mut fmt::Formatter<'_>) -> fmt::Result, len: impl FnOnce() -> usize) -> fmt::Result { let min = match f.width() { Some(n) => n, None => return show(f) }; let n = len(); if n >= min { return show(f); } show(f)?; for _ in n..min { f.write_char('.')?; } Ok(()) }
+pub struct Short(pub u32, pub u32);
+impl Display for Short { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { padded(f, |f| { write!(f, "{}", self.0)?; if self.1 > 0 { write!(f, "-{}", self.1)?; } Ok(()) }, || self.0.to_string().len() + if self.1 > 0 { 1 + self.1.to_string().len() } else { 0 }) } }
+pub struct Scene<'a> { words: &'a [String], at: usize }
+pub trait Acts { fn act<'s: 'a, 'a>(&'s self, on: &mut Scene<'a>, with: &'a str) -> Option<&'a str>; }
+impl<F: for<'s, 'a> Fn(&'s mut Scene<'a>, &'a str) -> Option<&'a str>> Acts for F { fn act<'s: 'a, 'a>(&'s self, on: &mut Scene<'a>, with: &'a str) -> Option<&'a str> { on.at += 1; (*self)(on, with) } }
+fn longer_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { let l = s.words.iter().find(|x| x.len() > w.len())?; s.at += 10; Some(l) }
+fn no_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { if s.at > 1 { None } else { Some(w) } }
+pub fn acted(all: &[Box<dyn Acts>], words: &[String], w: &str) -> (Vec<Option<String>>, usize) { let mut s = Scene { words, at: 0 }; let l = all.iter().map(|a| a.act(&mut s, w).map(String::from)).collect(); (l, s.at) }
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -210,5 +219,7 @@ mod tests {
         p.ending_in(vec![".html", ".md"]); assert_eq!(p.ends.len(), 2); p.ending_with(vec!["b.txt".into()]); assert_eq!(p.shown(), "b.txt None two=two: 2"); p.ending(Vec::<String>::new()); assert!(p.ends.is_empty()); p.ending(Some(Text::from("tml"))); p.start("x").unwrap(); assert_eq!(p.start(String::from("y")), Err("again".into())); p.add("half", |n: i64| n / 2); p.add(format!("sooner{}", 1), sooner);
         assert_eq!(p.shown(), "a.html Some(\"x\") half=added: 0 sooner1=added: 2, not 1 two=two: 2"); let q = p.ends.clone(); drop(p); assert_eq!(q, ["tml"]);
     }
+    #[test] fn wide_enough() { assert_eq!(format!("{} {:6} {:2}", Short(1, 20), Short(1, 20), Short(100, 0)), "1-20 1-20.. 100"); }
+    #[test] fn scenes() { let l: Vec<Box<dyn Acts>> = vec![Box::new(longer_word), Box::new(no_word)]; assert_eq!(acted(&l, &["a".into(), "bcd".into()], "xy"), (vec![Some("bcd".into()), None], 12)); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

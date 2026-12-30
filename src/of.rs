@@ -24,6 +24,10 @@ pub unsafe fn see_at(p: *const (), sh: bool, vt: &'static Vt) -> V { match vt.se
 #[inline(never)]
 pub unsafe fn make_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
     if let Some(f) = vt.make { return f(p, v, vt); }
+    make_plain(p, v, vt)
+}
+/// If the type has no way of its own, or that did not help.
+pub unsafe fn make_plain(p: *mut (), v: V, vt: &'static Vt) -> bool {
     let name = vt.rust();
     if vt.size == 0 && matches!(v, V::Unit) && name.contains("marker::PhantomData<") && !name.starts_with('(') { return true; }
     if let Some(k) = boxed_dyn(name) { return box_at(p, &k, v, vt); }
@@ -100,6 +104,9 @@ pub fn fits_at(v: &V, by_ref: bool, vt: &'static Vt) -> bool {
         if let Some(l) = vt.tup { return tup_of(v.clone(), l.len()).map_or(false, |f| f.iter().zip(l).all(|(v, x)| fits_at(v, by_ref, x.1))); }
         return map_ok(v);
     }
+    fits_plain(v, by_ref, vt)
+}
+pub fn fits_plain(v: &V, by_ref: bool, vt: &'static Vt) -> bool {
     let name = vt.rust();
     fits_as(v, vt, by_ref) || is_fn(v, vt) || matches!(v, V::D(d) if d.tid == ERROR) && reg().errors.iter().any(|e| e.0 == vt.id) || !by_ref && boxed_dyn(name).map_or(false, |k| boxes(&k)) || lent_dyn(name).map_or(false, |n| dyn_ok(n, v))
 }

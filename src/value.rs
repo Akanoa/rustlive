@@ -1098,7 +1098,7 @@ pub fn written_back(a: &mut [V]) {
     }
     // One that the interpreter has made may be waiting in that list, too: `l.push(x); l[0].cmp(&l[1])`.
     if a.len() < 2 || !a.iter().any(|v| match v { V::Ext(x) => x.whole(), v => same_one(v) != 0 }) { return; }
-    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, V::D(d) => d.f.borrow().iter().for_each(sync), V::A(a) => if let Some(x) = a.v.place() { if !x.whole() { x.sync(); } } else { let l = a.v.borrow(); if l.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { l.iter().for_each(sync) } } V::M(m) => if let Some(x) = m.m.place() { if !x.whole() { x.sync(); } } else { m.m.borrow().iter().for_each(|(k, v)| { sync(&k.0); sync(v) }) }, _ => {} } }
+    fn sync(v: &V) { match v { V::Ext(x) => if !x.whole() { x.sync(); }, /* What changes when one of them is written may be this very list. */ V::D(d) => { let n = d.f.borrow().len(); for i in 0..n { let v = d.f.borrow().get(i).cloned(); if let Some(v) = v { sync(&v); } } } V::A(a) => if let Some(x) = a.v.place() { if !x.whole() { x.sync(); } } else if a.v.first().map_or(false, |v| !matches!(v, V::Int(..) | V::F(_) | V::Bool(_) | V::Char(_) | V::Str(_))) { for i in 0..a.v.len() { if let Some(v) = a.v.get(i) { sync(&v); } } } V::M(m) => if let Some(x) = m.m.place() { if !x.whole() { x.sync(); } } else { let l: Vec<(V, V)> = m.m.borrow().iter().map(|(k, v)| (k.0.clone(), v.clone())).collect(); for (k, v) in &l { sync(k); sync(v); } }, _ => {} } }
     a.iter().for_each(sync);
     if went_any() { for v in a { *v = here(v.clone()); } }
 }

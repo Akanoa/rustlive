@@ -410,6 +410,18 @@ fn by_default(callee: String) -> String {
     format!("<{t}>{}", &callee[i..])
 }
 /// `parse::<Alias>(text)`: nothing that it is given says which one it is, so it is only for the places where rustc said so.
+/// `impl<F: for<'a> Fn(&'a str)>` and `fn call<'a>`: here they are in one list, where a name can only be used once.
+fn apart(g: &syn::Generics) -> syn::Generics {
+    use syn::visit_mut::{self, VisitMut};
+    struct R(Vec<String>); impl VisitMut for R { fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) { if self.0.contains(&l.ident.to_string()) { *l = syn::Lifetime::new(&format!("'{}__", l.ident), l.span()); } } }
+    let names = |l: &syn::BoundLifetimes| l.lifetimes.iter().filter_map(|p| if let GenericParam::Lifetime(l) = p { Some(l.lifetime.ident.to_string()) } else { None }).collect::<Vec<_>>();
+    struct A<'a>(&'a dyn Fn(&syn::BoundLifetimes) -> Vec<String>);
+    impl VisitMut for A<'_> {
+        fn visit_trait_bound_mut(&mut self, b: &mut syn::TraitBound) { visit_mut::visit_trait_bound_mut(self, b); if let Some(l) = &b.lifetimes { let mut r = R((self.0)(l)); visit_mut::visit_trait_bound_mut(&mut r, b); } }
+        fn visit_predicate_type_mut(&mut self, b: &mut syn::PredicateType) { visit_mut::visit_predicate_type_mut(self, b); if let Some(l) = &b.lifetimes { let mut r = R((self.0)(l)); visit_mut::visit_predicate_type_mut(&mut r, b); } }
+    }
+    let mut g = g.clone(); A(&names).visit_generics_mut(&mut g); g
+}
 /// Not an operator, or what a loop or a `?` calls by itself.
 fn ident_like(path: &str) -> bool { !path.contains(" as std::ops::") && !matches!(last_seg(path), "into_iter" | "next" | "from_residual" | "branch" | "eq" | "ne" | "partial_cmp" | "lt" | "le" | "gt" | "ge" | "from") }
 fn only_there(code: &str) -> String { code.replacen(", full: \"\",", ", full: \"!\",", 1) }
@@ -1141,7 +1153,7 @@ impl Gen {
         for f in self.p.fns.iter().filter(|f| self.p.mods.contains(&f.module) && f.of_trait.is_none() && f.sig.asyncness.is_none()) {
             for (name, bounds) in crate::prog::bounds(f) {
                 // `seq.sort_by(f)` with an `F: FnMut(&T, &T) -> Ordering`: nobody sees a call of it, and we do the sorting.
-                if bounds.iter().any(|b| matches!(&**b, "Fn" | "FnMut" | "FnOnce")) { if let Some(l) = self.calls_of(f, &name) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } } }
+                if bounds.iter().any(|b| matches!(&**b, "Fn" | "FnMut" | "FnOnce")) { if let Some(l) = self.calls_of(f, &name).filter(|_| !self.locals.borrow().get(&f.key).map_or(false, |l| l.iter().any(|l| l.id.starts_with("method call! ") && l.id.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == ours(&name))))) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } } }
                 let file = format!("src/{}", f.file.strip_prefix(&self.root).unwrap_or(&f.file).display()).replace('\\', "/"); let at = extent(f).0; let g: HashSet<String> = [name.clone()].into();
                 if bounds.iter().any(|b| b == "Iterator" || b == "DoubleEndedIterator" || b == "ExactSizeIterator") { self.goes_over(&file, at, &name, false, &g, &mut seen); }
                 if bounds.iter().any(|b| b == "IntoIterator") { let into = format!("<{name} as std::iter::IntoIterator>::into_iter"); let of = format!("<{name} as std::iter::IntoIterator>::IntoIter");
@@ -1352,7 +1364,7 @@ impl Gen {
         let tie = ret_borrows(&ret); let (pre, e) = arg(&me, 0, For::Call)?;
         // `Fn(&'a T)`: that is one of the arguments, and lives longer than the call.
         let line = |how: For, more: &str| -> Option<Line> { let (rest, given, fits) = args_of(&ps, how)?;
-        Some(Line { id: format!("method call! {tr} {name}{more}"), code: format!("r.method(Shim {{ name: \"call!\", args: {:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[{}{fits}], call: {} }});", txt(&me), ps.len() + 1, fit(&me)?, native(&format!("{}{pre}{rest}Some({})", begin(tie), tied(&ret, &format!("({e})({given})"), tie)))), alt: None }) };
+        Some(Line { id: format!("method call! {tr} {name}{more}"), code: format!("r.method(Shim {{ name: \"call!\", args: {:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[{}{fits}], call: {} }});", txt(&me), ps.len() + 1, fit(&me)?, native(&format!("{}{pre}{rest}Some({})", begin(tie), tied(&ret, &with_formatter([&me].into_iter().chain(&ps), format!("({e})({given})")), tie)))), alt: None }) };
         let mut l = line(if tie { For::Result } else { For::Call }, "")?; if txt(&p.inputs).contains('\'') { l.alt = line(For::Ever, " +keep").map(Box::new); } Some(l)
     }
     /// `sum::<Vec<T>>(l)` in `total<T>`: if `sum` runs interpreted as well, these are its wrappers. For a closure of ours in
@@ -2062,6 +2074,7 @@ impl Gen {
         self.shim(&c, &n, &format!("fn {}", f.key), false)
     }
     /// The wrappers of `local` for one function: a function with the same type parameters.
+    /// The function that says which wrappers a generic one has, for its types.
     fn local_fn(&self, f: &FnE, bad: &HashSet<String>, reg: &mut String) -> String {
         // Whoever calls it says which types those are, even if it does nothing with them.
         if bad.contains(&format!("locals {}", f.key)) || self.plain(f) || self.loose(f).is_none() || f.sig.asyncness.is_some() { return String::new(); }
@@ -2075,8 +2088,8 @@ impl Gen {
             if names.len() > had { if let Some(n) = names.last() { lack.retain(|x| x != n); } }
         }
         let with: HashMap<String, TokenStream> = crate::prog::type_params(f).iter().map(|t| (t.clone(), quote::format_ident!("{}", ours(t)).to_token_stream())).collect();
-        let (g, ig) = (&f.sig.generics, f.imp.as_ref().map(|i| &i.2));
-        let of = f.of_trait.as_ref().map(|t| &t.1); let ig = ig.or(of);
+        let own = apart(&f.sig.generics); let theirs = f.imp.as_ref().map(|i| &i.2).or(f.of_trait.as_ref().map(|t| &t.1)).map(apart);
+        let (g, ig) = (&own, theirs.as_ref());
         let mut all: Vec<&GenericParam> = ig.iter().flat_map(|g| &g.params).chain(&g.params).collect();
         all.sort_by_key(|p| !matches!(p, GenericParam::Lifetime(_)));
         let params = all.iter().map(|p| { let mut p = (*p).clone(); if let GenericParam::Type(t) = &mut p { t.default = None; t.eq_token = None; } renamed(p.to_token_stream(), &with).to_string() }).collect::<Vec<_>>().join(", ");

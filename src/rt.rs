@@ -224,7 +224,10 @@ pub(crate) fn fits_as(v: &V, vt: &Vt, by_ref: bool) -> bool {
 thread_local!(static MISS: RefCell<String> = const { RefCell::new(String::new()) });
 /// Remembers the innermost value that could not be converted, for the message.
 pub fn note_miss(v: &V, x: &str) {
-    MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { let mut s = glance(|| format!("{:?}", crate::eval::Dbg(v, &current()))); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; } *m = format!(" ({x} from {s})"); } });
+    if !MISS.with(|m| m.borrow().is_empty()) { return; }
+    // Its `Debug` may be one that we run.
+    let mut s = glance(|| format!("{:?}", crate::eval::Dbg(v, &current()))); if s.len() > 60 { s = s.chars().take(60).collect::<String>() + "..."; }
+    MISS.with(|m| *m.borrow_mut() = format!(" ({x} from {s})"));
 }
 /// If nobody has said more.
 fn note_was(s: &str) { MISS.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { *m = format!(": {s}"); } }) }

@@ -171,9 +171,9 @@ fn wide_in<D: ?Sized>(v: &V) -> Option<*const D> {
     t!(&D, &mut D, Box<D>, std::rc::Rc<D>, std::sync::Arc<D>); None
 }
 #[cfg(feature = "live")]
-unsafe fn wide_make<D: ?Sized>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<&D>(p, v, vt, |v| wide_in::<D>(&v).map(|p| &*p)) }
+unsafe fn wide_make<D: ?Sized>(p: *mut (), v: V, vt: Table) -> bool { if !is_a(&v, vt) { if let Some(d) = wide_in::<D>(&v) { (p as *mut *const D).write(d); return true; } } crate::of::make_plain(p, v, vt) }
 #[cfg(feature = "live")]
-fn wide_fits<D: ?Sized>(v: &V, _: bool, vt: Table) -> bool { is_a(v, vt) || is_a(v, <Box<D> as Known>::VT) || is_a(v, <&mut D as Known>::VT) || is_a(v, <std::rc::Rc<D> as Known>::VT) || is_a(v, <std::sync::Arc<D> as Known>::VT) }
+fn wide_fits<D: ?Sized>(v: &V, by_ref: bool, vt: Table) -> bool { crate::of::fits_plain(v, by_ref, vt) || is_a(v, <Box<D> as Known>::VT) || is_a(v, <&mut D as Known>::VT) || is_a(v, <std::rc::Rc<D> as Known>::VT) || is_a(v, <std::sync::Arc<D> as Known>::VT) }
 #[cfg(feature = "live")]
 impl<'a, D: ?Sized> Shape for &'a D {
     default const TABLE: Table = &Vt { by: None, make: Some(wide_make::<D>), fits: Some(wide_fits::<D>), ..*<Self as Known>::VT };
