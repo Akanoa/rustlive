@@ -1560,11 +1560,11 @@ impl Gen {
         // `Bytes::from(&'static [u8])`: only if rustc does not take it for less.
         else if c.params.iter().any(|p| p.starts_with('&') && !p.contains("mut ")) { all.push((&callee, true)); }
         // `from_function(filters::upper)` is one for that very function, which may ask more of it than one of ours has: that it is `Send`, say.
-        let named = id.starts_with("fn ") && c.params.iter().any(|p| self.item(p).is_some()); let l: Vec<(&str, bool, bool)> = all.iter().filter(|_| named).map(|x| (x.0, x.1, true)).chain(all.iter().map(|x| (x.0, x.1, false))).collect();
+        let named = id.starts_with("fn ") && c.params.iter().any(|p| self.item(p, n).is_some()); let l: Vec<(&str, bool, bool)> = all.iter().filter(|_| named).map(|x| (x.0, x.1, true)).chain(all.iter().map(|x| (x.0, x.1, false))).collect();
         l.into_iter().rev().fold(None, |alt, (f, keep, items)| match self.shim_as(c, n, id, method, f, keep, items) { Some(mut l) => { l.alt = alt.map(Box::new); Some(l) } None if keep || f.contains("std::iter::") || f.contains("rt::Dyn") => alt, None => None })
     }
     /// `fn(u8) -> u8 {double}`: the key of a function of ours, and its path.
-    fn item(&self, p: &str) -> Option<(String, String)> { fn_item(p)?; let at = p[p.rfind(" {")? + 2..].strip_suffix('}')?; let k = self.own_key(at)?; Some((k, format!("crate::{at}"))) }
+    fn item(&self, p: &str, n: &Names) -> Option<(String, String)> { fn_item(p)?; let at = p[p.rfind(" {")? + 2..].strip_suffix('}')?; let k = self.own_key(at)?; Some((k, clean(at, n, true).map(|s| by_default(no_lifetimes(&s))).unwrap_or_else(|| format!("crate::{at}")))) }
     fn shim_as(&self, c: &Call, n: &Names, id: &str, method: bool, callee: &str, keep: bool, itself: bool) -> Option<Line> {
         // Where `T` has a name, lifetimes have none: `'static` would ask too much of it.
         let free = any_open();
@@ -1594,7 +1594,7 @@ impl Gen {
                 }
             }
             let named = fn_item(&c.params[i]);
-            if let Some((k, at)) = Some(()).filter(|_| itself).and_then(|_| self.item(&c.params[i])) { pre += "::rustlive::or_no!(c.next()); "; fits.push(format!("rt::Fit::Item({k:?})")); e.push(at); continue; }
+            if let Some((k, at)) = Some(()).filter(|_| itself).and_then(|_| self.item(&c.params[i], n)) { pre += "::rustlive::or_no!(c.next()); "; fits.push(format!("rt::Fit::Item({k:?})")); e.push(at); continue; }
             if c.params[i].starts_with("{closure@") || named.is_some() {
                 // Compiled code calls back into the interpreter.
                 let (ps, r) = match &named { Some(n) => n, None => self.clos.get(&c.params[i])? };
@@ -1618,7 +1618,10 @@ impl Gen {
         let b = begin(tie || chain); let body = if wait { format!("rt::fut(async move {{ {b}{pre}Some({run}) }})") } else { format!("{b}{pre}Some({run})") };
         let fits = format!("&[{}]", fits.join(", "));
         // One of our own, which is generic as well: this is it, for this `T`.
-        if let Some(k) = id.strip_prefix("fn ") { let id = if itself { let l: Vec<String> = c.params.iter().filter_map(|p| self.item(p)).map(|x| x.0).collect(); format!("gen {k} {callee}{} for {}", if keep { " +keep" } else { "" }, l.join(" ")) } else { format!("gen {k} {callee}{}", if keep { " +keep" } else { "" }) }; let full = if itself { "!" } else { "" }; return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: {full:?}, n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), fits, native(&body)), id, alt: None }); }
+        if let Some(k) = id.strip_prefix("fn ") {
+            // `Pair::new`, without the `::<u64>` that is not allowed where it says `impl Into<..>`: there may be more than one of these.
+            let short = if c.path.ends_with('>') && !callee.ends_with('>') { format!(" of {}", params.iter().map(|p| tight(&txt(p))).collect::<Vec<_>>().join(", ")) } else { String::new() };
+            let id = if itself { let l: Vec<String> = c.params.iter().filter_map(|p| self.item(p, n)).map(|x| x.0).collect(); format!("gen {k} {callee}{} for {}", if keep { " +keep" } else { "" }, l.join(" ")) } else { format!("gen {k} {callee}{}", if keep { " +keep" } else { "" }) } + &short; let full = if itself { "!" } else { "" }; return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: {full:?}, n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), fits, native(&body)), id, alt: None }); }
         let (reg, name) = if callee == "call!" { ("method", callee.to_string()) } else if method { ("method", last_seg(&c.path).to_string()) } else { ("stat", self.outside(&c.file, (c.line, c.col), id)) };
         let rn = match &ret { Type::Reference(r) => ty_name(&r.elem), t if matches!(ty_name(t).as_str(), "Result" | "Option") => args(t).first().map_or(String::new(), ty_name), t => ty_name(t) };
         let loose = callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{'));
@@ -2128,7 +2131,18 @@ impl Gen {
             struct L<'a>(&'a [String], Vec<(String, String)>); impl<'a> syn::visit::Visit<'a> for L<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if let Some(l) = r.lifetime.as_ref().filter(|l| self.0.contains(&l.to_string())) { let l = l.to_string(); for i in crate::prog::idents(r.elem.to_token_stream()) { self.1.push((i, l.clone())); } } syn::visit::visit_type_reference(self, r); } }
             let known: Vec<String> = ig.iter().chain([&g]).flat_map(|g| g.lifetimes().map(|l| l.lifetime.to_string())).collect(); let mut l = L(&known, vec![]);
             for g in ig.iter().chain([&g]) { syn::visit::Visit::visit_generics(&mut l, g); } for (t, _) in &free { syn::visit::Visit::visit_type_impl_trait(&mut l, t); }
-            let of = crate::prog::type_params(f); let mut l: Vec<String> = l.1.into_iter().filter(|x| of.contains(&x.0) && x.0 != "Self").map(|x| format!("{}: {}", ours(&x.0), x.1)).collect(); l.sort(); l.dedup(); if !bounds.is_empty() { l.insert(0, bounds); } l.join(", ")
+            let of = crate::prog::type_params(f); let mut l: Vec<String> = l.1.into_iter().filter(|x| of.contains(&x.0) && x.0 != "Self").map(|x| format!("{}: {}", ours(&x.0), x.1)).collect(); 
+            // `State<'t, 'e>`, a `struct State<'t, 'e: 't>`: the same.
+            struct W<'a>(&'a Gen, &'a str, &'a [String], Vec<String>); impl<'a> syn::visit::Visit<'a> for W<'_> { fn visit_type(&mut self, t: &'a Type) {
+                if let Type::Path(p) = t { if let (Some(syn::PathArguments::AngleBracketed(a)), Some(i)) = (p.path.segments.last().map(|s| &s.arguments), self.0.p.said(&self.0.p.full_names(self.1, t))) {
+                    let g = match &self.0.p.types[i as usize].src { Some(Item::Struct(s)) => Some(&s.generics), Some(Item::Enum(s)) => Some(&s.generics), _ => None };
+                    let given: Vec<String> = a.args.iter().filter_map(|a| if let syn::GenericArgument::Lifetime(l) = a { Some(l.to_string()) } else { None }).collect();
+                    if let Some(g) = g { let names: Vec<String> = g.lifetimes().map(|l| l.lifetime.to_string()).collect(); if names.len() == given.len() { for l in g.lifetimes() { for b in &l.bounds { let at = |n: String| names.iter().position(|x| *x == n).map(|i| &given[i]).filter(|l| self.2.contains(l)); if let (Some(x), Some(y)) = (at(l.lifetime.to_string()), at(b.to_string())) { self.3.push(format!("{x}: {y}")); } } } } }
+                } }
+                syn::visit::visit_type(self, t);
+            } }
+            let mut w = W(self, &f.module, &known, vec![]); if let Some(i) = &f.imp { syn::visit::Visit::visit_type(&mut w, &i.0); } syn::visit::Visit::visit_signature(&mut w, &f.sig); for g in ig.iter().chain([&g]) { syn::visit::Visit::visit_generics(&mut w, g); } l.extend(w.3);
+            l.sort(); l.dedup(); if !bounds.is_empty() { l.insert(0, bounds); } l.join(", ")
         };
         names.sort(); names.dedup(); lack.retain(|x| !names.contains(x)); lack.sort(); lack.dedup();
         let _ = write!(reg, "r.local({:?}, &{names:?}, &{lack:?});", f.key);

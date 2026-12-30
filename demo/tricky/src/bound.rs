@@ -163,6 +163,38 @@ fn longer_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { let l = s
 fn no_word<'a>(s: &mut Scene<'a>, w: &'a str) -> Option<&'a str> { if s.at > 1 { None } else { Some(w) } }
 pub fn acted(all: &[Box<dyn Acts>], words: &[String], w: &str) -> (Vec<Option<String>>, usize) { let mut s = Scene { words, at: 0 }; let l = all.iter().map(|a| a.act(&mut s, w).map(String::from)).collect(); (l, s.at) }
 pub struct Code(pub Vec<u8>);
+fn sized<T: std::fmt::Display>(n: usize, t: &T) -> usize { n + t.to_string().len() }
+fn given<T: std::fmt::Display>(f: impl FnOnce(usize, &T) -> usize, t: &T) -> usize { f(3, t) * 10 }
+pub fn given_name<T: std::fmt::Display>(t: &T) -> usize { given(sized, t) }
+#[derive(Debug, PartialEq, Clone)] pub struct Amount { whole: u64, half: bool }
+impl From<u64> for Amount { fn from(whole: u64) -> Self { Amount { whole, half: false } } }
+#[derive(Debug, PartialEq)] pub struct Power { of: String, by: Amount }
+impl Power { pub fn new(of: &str, by: impl Into<Amount>) -> Self { Power { of: of.into(), by: by.into() } } }
+pub fn powers(l: std::collections::BTreeMap<String, Amount>) -> Vec<Power> { l.into_iter().map(|(k, a)| Power::new(&k, a)).collect() }
+pub fn first_power(k: &str) -> Power { Power::new(k, 1) }
+/// Comparing one of these asks for the order of its parts, which is not that of the variants.
+#[derive(Clone, Debug)] pub enum Count { Few(u8), Many(Vec<u8>) }
+impl Count { fn len(&self) -> usize { match self { Count::Few(n) => *n as usize, Count::Many(l) => l.len() } } pub fn over(&self, o: &Count) -> bool { if self < o { return false; } !(self == o) } }
+impl PartialEq for Count { fn eq(&self, o: &Count) -> bool { self.len() == o.len() } }
+impl PartialOrd for Count { fn partial_cmp(&self, o: &Count) -> Option<std::cmp::Ordering> { self.len().partial_cmp(&o.len()) } }
+#[derive(Clone, Debug)] pub struct Share(Count, Count);
+impl PartialEq for Share { fn eq(&self, o: &Share) -> bool { !self.0.over(&o.0) && !o.0.over(&self.0) && !self.1.over(&o.1) && !o.1.over(&self.1) } }
+impl From<u8> for Share { fn from(n: u8) -> Share { Share(Count::Many(vec![0; n as usize]), Count::Many(vec![0])) } }
+pub fn is_two(s: &Share) -> bool { s.0.len() > 100 || s == &2.into() }
+#[derive(Debug, PartialEq)] pub struct Portion { of: String, by: Share }
+impl Portion { pub fn new(of: String, by: impl Into<Share>) -> Self { Portion { of, by: by.into() } } }
+pub fn portions(l: std::collections::HashMap<String, Share>) -> Vec<Portion> { let mut l: Vec<_> = l.into_iter().map(|(k, a)| Portion::new(k, a)).collect(); l.sort_by(|a, b| a.of.cmp(&b.of)); l }
+pub fn portion(n: u8) -> Portion { Portion::new("n".into(), n) }
+#[derive(Clone, Debug)] pub struct Label { front: std::borrow::Cow<'static, str>, name: std::borrow::Cow<'static, str>, of: std::collections::HashMap<String, Share> }
+impl Label { pub fn new(n: String) -> Label { let of = [(n.clone(), 1.into())].into(); Label { front: std::borrow::Cow::Borrowed(""), name: n.to_string().into(), of } } }
+#[derive(Clone, Debug)] pub struct Boxed { label: Label, by: Share, exact: bool }
+impl Boxed { pub fn new(label: Label, by: impl Into<Share>) -> Boxed { Boxed { label, by: by.into(), exact: true } } }
+#[derive(Clone, Debug)] pub struct Shelf { items: Vec<Boxed> }
+#[derive(Clone, Debug)] pub struct Told2 { value: String, exact: bool }
+impl Shelf { pub fn format<T: std::fmt::Display>(&self, empty: &str, sep: &T) -> Result<Told2, String> { if self.items.is_empty() { return Err(empty.into()); } Ok(Told2 { exact: self.items.iter().all(|b| b.exact), value: self.items.iter().map(|b| format!("{}{}{}{sep}", b.label.front, b.label.name, b.by.0.len() + b.label.of.len())).collect() }) }
+    pub fn all<T: std::fmt::Display>(l: std::collections::HashMap<String, Share>, sep: &T) -> Result<String, String> { let mut v: Vec<_> = l.into_iter().map(|(k, a)| Boxed::new(Label::new(k), a)).collect(); v.sort_by(|a, b| a.label.name.cmp(&b.label.name)); Ok(Self { items: v }.format("none", sep)?.value) } }
+pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
+impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
 impl<'t> Runs<'t> {
     pub fn within<R>(&mut self, code: &'t Code, by: &'t str, f: impl FnOnce(&mut Runs<'t>) -> R) -> R { let had = std::mem::replace(&mut self.code, code); let name = std::mem::replace(&mut self.name, Some(by)); let was = std::mem::replace(&mut self.by, by); let r = f(self); self.code = had; self.name = name; self.by = was; r }
@@ -274,5 +306,11 @@ mod tests {
     #[test] fn modulo() { let (c, l, t) = around(6); assert_eq!((c.0, l, t), (4, vec![false, true, true], 110)); assert_eq!((counted::<5>(0), counted::<6>(2)), ((0, 1), (2, 1))); }
     #[test] fn heard_all() { assert_eq!(noted("a !bc", 9).unwrap(), "a|BC|!bc|end|x Some(\"x\") [3, 5] t5"); assert_eq!(noted("a b", 1), Err("only 1 of \"a b\"".into())); }
     #[test] fn heard_many() { let n: usize = std::env::var("HEARD").ok().and_then(|n| n.parse().ok()).unwrap_or(300); let s = vec!["w"; n].join(" "); let r = noted(&s, usize::MAX).unwrap(); assert!(r.starts_with("w|w|w") && r.ends_with(&format!("[{n}, {}] t{}", n + 2, n + 2)), "{}", &r[r.len() - 40..]); }
+    #[test] fn in_an_env() { let (a, b) = (Runs2("a"), Runs2("bc")); let mut e = Env2 { of: &a, n: 0 }; assert_eq!(e.inside(&b, |e| e.of.0.len() + e.inside(&a, |e| e.n * 10)), 22); assert_eq!((e.of.0, e.n), ("a", 2)); }
+    #[test] fn a_function_by_name() { struct Two(u8); impl std::fmt::Display for Two { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{0}{0}", self.0) } } assert_eq!((given_name(&"abc"), given_name(&Two(17))), (60, 70)); }
+    #[test] fn into_two_ways() { let half = Amount { whole: 1, half: true }; assert_eq!(powers([("m".to_string(), half.clone())].into()), [Power { of: "m".into(), by: half }]); assert_eq!(first_power("s").by.whole, 1); }
+    #[test] fn compared_inside() { assert!(is_two(&Share(Count::Few(2), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(3), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(1), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(2), Count::Few(9)))); }
+    #[test] fn out_of_a_map() { let l: std::collections::HashMap<String, Share> = [("b".to_string(), Share(Count::Many(vec![7; 3]), Count::Few(1))), ("a".to_string(), Share(Count::Few(1), Count::Many(vec![8; 2])))].into(); let l = portions(l); assert_eq!(format!("{l:?}"), r#"[Portion { of: "a", by: Share(Few(1), Many([8, 8])) }, Portion { of: "b", by: Share(Many([7, 7, 7]), Few(1)) }]"#); assert_eq!(portion(2).by.0.len(), 2); }
+    #[test] fn on_a_shelf() { let l = |n: u8| (0..n).map(|i| (format!("k{i}"), Share(Count::Many(vec![7; i as usize + 1]), Count::Few(1)))).collect::<std::collections::HashMap<_, _>>(); for (n, r) in [(3, Ok("k02;k13;k24;")), (1, Ok("k02;")), (2, Ok("k02;k13;")), (0, Err("none"))] { assert_eq!(Shelf::all(l(n), &';').as_deref().map_err(|e| &**e), r); } assert_eq!(Boxed::new(Label::new("a".into()), 1).by.0.len(), 1); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

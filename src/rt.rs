@@ -487,8 +487,10 @@ impl Me {
 }
 thread_local!(static CUR: Cell<usize> = const { Cell::new(0) });
 /// While this lives, "the program" is that of this crate.
-struct Within(usize);
-fn within(i: usize) -> Within { Within(CUR.with(|c| c.replace(i))) }
+/// Every way from compiled code into the interpreter goes through this. Whoever called that compiled code may have been in the
+/// middle of comparing or copying something, and what holds for that does not hold in here.
+struct Within(usize, #[allow(dead_code)] crate::value::Calm);
+fn within(i: usize) -> Within { Within(CUR.with(|c| c.replace(i)), crate::value::Calm::new()) }
 impl Drop for Within { fn drop(&mut self) { CUR.with(|c| c.set(self.0)) } }
 pub fn cur() -> usize { CUR.with(|c| c.get()) }
 fn app() -> &'static Unit { APPS.read().unwrap()[cur()] }
@@ -788,10 +790,11 @@ fn start() -> Live {
         for i in 0..p.fns.len() { let f = &p.fns[i]; if p.is_test(&f.module) || skip.split(',').any(|s| s == f.key || s == full(&f.key)) { continue; } match check(&p, i, &reg) { Ok(()) => { f.live.set(true); yes += 1; } Err(e) => no.push(format!("{}: {e}", f.key)) } }
         if std::env::var_os("LIVE_LOG").is_some() { say(format!("{yes} functions interpreted, {} stay compiled:\n  {}", no.len(), no.join("\n  "))); }
     }
-    // LIVE=only:some::function pretends that this one was edited.
+    // LIVE=only:some::function pretends that this one was edited, or these: `only:one,two`.
     if let Some(k) = std::env::var("LIVE").ok().and_then(|v| v.strip_prefix("only:").map(String::from)) {
-        let k = if s.name.is_empty() { k } else { p.fns.iter().map(|f| f.key.clone()).find(|x| full(x) == k).unwrap_or_default() };
+        for k in k.split(',').map(String::from) { let k = if s.name.is_empty() { k } else { p.fns.iter().map(|f| f.key.clone()).find(|x| full(x) == k).unwrap_or_default() };
         if let Some(&i) = p.fnames.get(&k) { match check(&p, i as usize, &reg) { Ok(()) => p.fns[i as usize].live.set(true), Err(e) => { eprintln!("[live] {k}: refused: {e}"); if let Some(f) = std::env::var_os("LIVE_ERRORS") { let _ = std::fs::write(f, format!("refused: {e}")); } std::process::exit(9); } } }
+        }
     }
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);

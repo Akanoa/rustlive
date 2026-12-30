@@ -533,7 +533,7 @@ impl Ext {
         m.own.set(false);
         if p != m.ptr.get() { m.part.set(true); MOVED.with(|m| m.borrow_mut().insert(p as usize, self.vt.size)); }
         // The first field is where all of it is, and the others are still in there.
-        else if Rc::strong_count(m) > 1 { m.part.set(true); }
+        else if self.vt.id != m.vt.id && Rc::strong_count(m) > 1 { m.part.set(true); }
         // Others still point into it: leave the memory where it is.
         if p == m.ptr.get() && Rc::strong_count(m) == 1 { Got::Boxed(p) } else { Got::Read(p) }
     }
@@ -1145,6 +1145,11 @@ pub fn glance<X>(f: impl FnOnce() -> X) -> X { let was = UNSEEN.with(|u| u.get()
 /// Did that happen where nobody looked?
 #[inline]
 pub fn odd() -> Option<&'static str> { if UNSEEN.with(|u| u.replace(false)) { return Some("printing a value that the interpreter cannot see"); } let o = ODD.with(|o| o.get()); if !o.0 && !o.1 { return None; } ODD.with(|o| o.set((false, false, false))); Some(if o.0 { "comparing values of a type that does it in its own way" } else { "cloning values of a type that does it in its own way" }) }
+
+/// Nothing of what is asked for further down on the stack is while this is alive. What went unnoticed is still told.
+pub struct Calm { sorts: bool, same: bool, odd: (bool, bool, bool), unseen: bool, old: bool, _copy: crate::of::Copying }
+impl Calm { pub fn new() -> Calm { Calm { sorts: SORTS.with(|s| s.replace(false)), same: SAME.with(|s| s.replace(false)), odd: ODD.with(|o| o.replace((false, false, false))), unseen: UNSEEN.with(|u| u.replace(false)), old: OLD.with(|o| o.replace(false)), _copy: crate::of::Copying::new(false) } } }
+impl Drop for Calm { fn drop(&mut self) { SORTS.with(|s| s.set(self.sorts)); SAME.with(|s| s.set(self.same)); ODD.with(|o| { let (n, w) = (o.get(), self.odd); o.set((n.0 || w.0, n.1 || w.1, w.2)); }); UNSEEN.with(|u| u.set(u.get() || self.unseen)); OLD.with(|o| o.set(self.old)); } }
 
 /// Structural comparison, i.e. what `#[derive(PartialOrd)]` gives.
 pub fn cmp_v(a: &V, b: &V) -> Ordering {
