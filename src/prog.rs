@@ -1189,7 +1189,7 @@ impl Prog {
         if of.is_empty() { return self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()); }
         let types = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
         let fits = |i: &u32| {
-            let f = &self.fns[*i as usize]; let Some(imp) = &f.imp else { return false }; let open: Vec<String> = imp.2.type_params().map(|p| p.ident.to_string()).collect();
+            let f = &self.fns[*i as usize]; let Some(imp) = &f.imp else { return false }; let open: Vec<String> = imp.2.type_params().map(|p| p.ident.to_string()).chain(imp.2.const_params().map(|p| p.ident.to_string())).collect();
             let eq = |a: &Type, b: &Type| alike(&self.unfold(&f.module, a), b, &open);
             whole.map_or(true, |w| eq(&imp.0, w)) && { let (a, b) = (types(imp.1.as_ref().unwrap().segments.last().unwrap()), types(trait_)); a.is_empty() || b.is_empty() || a.iter().zip(&b).all(|(a, b)| matches!(a, Type::Path(p) if p.path.is_ident("Self")) || eq(a, b)) }
         };

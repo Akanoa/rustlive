@@ -486,7 +486,7 @@ impl Open { fn new(l: HashSet<String>) -> Open { OPEN.with(|o| *o.borrow_mut() =
 impl Drop for Open { fn drop(&mut self) { OPEN.with(|o| o.borrow_mut().clear()); LARGE.with(|o| o.borrow_mut().clear()); } }
 thread_local!(static LARGE: std::cell::RefCell<HashSet<String>> = Default::default());
 /// A pointer to a `T: ?Sized`. The pointer has a size, so that is what we take.
-fn large(t: &Type) -> bool { matches!(t, Type::Reference(r) if LARGE.with(|o| { let o = o.borrow(); !o.is_empty() && matches!(&*r.elem, Type::Path(p) if p.path.get_ident().map_or(false, |i| o.contains(&i.to_string()))) })) }
+fn large(t: &Type) -> bool { matches!(t, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.segments.len() > 1 && p.path.segments.last().map_or(false, |s| s.arguments.is_empty() && (s.ident == "Output" || s.ident == "Target")) && open(&r.elem))) || matches!(t, Type::Reference(r) if LARGE.with(|o| { let o = o.borrow(); !o.is_empty() && matches!(&*r.elem, Type::Path(p) if p.path.get_ident().map_or(false, |i| o.contains(&i.to_string()))) })) }
 /// Then only the compiled code will know what this type is, and finds out by itself: `any.rs`.
 fn open(t: &impl ToTokens) -> bool { OPEN.with(|o| { let o = o.borrow(); mentions(t, &o) || o.iter().any(|n| n.starts_with('\'')) && { let s = t.to_token_stream().to_string(); s.split('\'').skip(1).any(|w| o.contains(&format!("'{}", w.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap()))) } }) }
 /// A map with a hasher of its own. Its shape is that of all maps, and rustc knows the rest.
@@ -912,6 +912,8 @@ impl Gen {
         } } };
         for s in calls.iter_mut().flat_map(|c| c.params.iter_mut().chain([&mut c.path, &mut c.ret])).chain(vars.iter_mut().map(|v| &mut v.ty)) { around(s); }
         for (ps, r) in clos.values_mut() { for s in ps.iter_mut().chain([r]) { around(s); } }
+        // `a != b` is `!(a == b)`, and that may be a function of the app.
+        for c in calls.iter_mut() { if c.path.starts_with('<') && c.path.ends_with(">::ne") && c.path.contains(" as std::cmp::PartialEq") { let n = c.path.len() - 2; let t = behind(&c.path[1..]).split(['<', ' ']).next().unwrap_or("").to_string(); if p.fnames.keys().any(|k| k.strip_suffix("::eq").map_or(false, |k| k == t || k.strip_prefix("lib::").or(k.strip_prefix("main::")) == Some(&t))) { c.path.replace_range(n.., "eq"); } } }
         // A name for each `impl Trait` that a function takes, here and in what rustc said.
         for x in &p.fns {
             let l: Vec<(String, String)> = crate::prog::impl_params(x).into_iter().flat_map(|(t, n)| {
@@ -1005,6 +1007,9 @@ impl Gen {
             // Whatever `I` is, to go over it takes its `next`.
             if c.path.contains(" as std::iter::Iterator>::") && fname != "next" && self.vague(c, &n.generics) {
                 for p in &c.params { self.goes_over(&c.file, (c.line, c.col), behind(p).trim_start_matches("mut "), p.starts_with('&'), &n.generics, &mut seen); }
+                // `.flat_map(|op| self.changes(op))`: what the closure gives, too.
+                let inner = match fname { "flat_map" => c.path.rfind("::flat_map::<").and_then(|i| split(&c.path[i + 13..c.path.len() - 1], ',').first().map(|t| t.trim().to_string())), "flatten" => c.params.first().and_then(|p| self.item_of(p)), _ => None };
+                if let Some(t) = inner { self.goes_over(&c.file, (c.line, c.col), &t, true, &n.generics, &mut seen); }
             }
             if fname == "from_residual" { if let Some(l) = self.attempt(c, &n) { if seen.insert(l.id.clone()) { out.push(l); } } continue; }
             // `l.iter().flat_map(|c| escape_default(*c))`: an iterator of somebody else in one of ours, which will ask it for the next one.
@@ -1525,7 +1530,7 @@ impl Gen {
     fn is_app(&self, p: &str) -> bool { let h = p.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap(); self.top.contains(h) && !p.starts_with('<') }
     /// The `next` of an iterator that only compiled code has.
     fn next_of(t: &Type) -> Line {
-        Line { id: format!("next {}", txt(&t)), code: format!("r.method(Shim {{ name: \"next\", args: {:?}, ret: \"\", full: \"\", n: 1, loose: false, fits: {}, call: {} }});", format!("&mut {}", txt(&t)), format!("&[rt::Fit::Is({}, true)]", table(&t)), native(&format!("{}let mut a0 = ::rustlive::or_no!(c.at::<{}>({MUT})); let r = ::std::iter::Iterator::next(&mut *a0); let _l = c.lend(); Some(::rustlive::any::Shape::to_v(r))", begin(true), fixed(&t)))), alt: None }
+        Line { id: format!("next {}", txt(&t)), code: format!("r.method(Shim {{ name: \"next\", args: {:?}, ret: \"\", full: \"\", n: 1, loose: false, fits: {}, call: {} }});", format!("&mut {}", txt(&t)), format!("&[rt::Fit::Is({}, true)]", table(&t)), native(&format!("{}let mut a0 = ::rustlive::or_no!(c.at::<{}>({MUT})); let r = ::std::iter::Iterator::next(&mut *a0); let _l = c.lend(); Some(::rustlive::any::Shape::to_v(r))", begin(true), name(&t)))), alt: None }
     }
     /// The interpreter has its own version of what takes a closure here: iterator adaptors,
     /// and theirs have no name, or a thread.
@@ -1897,7 +1902,8 @@ impl Gen {
         let mut t = t.clone(); syn::visit_mut::VisitMut::visit_type_mut(&mut A(&i.3, 0), &mut t); let t = &t;
         // `Self::Error` is `<T as TryFrom<X>>::Error`.
         let me = &i.0;
-        let of = i.1.as_ref().map_or(quote::quote!(<#me>), |t| quote::quote!(<#me as #t>));
+        // `Self::Output` in an `impl IndexMut` is that of `Index`.
+        let of = i.1.as_ref().map_or(quote::quote!(<#me>), |t| { let mut t = t.clone(); if let Some(l) = t.segments.last_mut() { match &*l.ident.to_string() { "IndexMut" => l.ident = quote::format_ident!("Index"), "DerefMut" => l.ident = quote::format_ident!("Deref"), _ => {} } } let t = match t.segments.last().map(|l| l.ident.to_string()).as_deref() { Some("Index" | "Deref") if t.segments.len() == 1 => { let l = t.segments.last().unwrap(); quote::quote!(::std::ops::#l) } _ => t.to_token_stream() }; quote::quote!(<#me as #t>) });
         syn::parse2(go(t.to_token_stream(), &me.to_token_stream(), &of)).unwrap_or_else(|_| t.clone())
     }
     fn ret(s: &Signature) -> Type { match &s.output { ReturnType::Default => syn::parse_quote!(()), ReturnType::Type(_, t) => (**t).clone() } }
@@ -2142,6 +2148,12 @@ impl Gen {
         if let Some(how) = f.key.split("::fmt@").nth(1) {
             let (k, _) = (&f.key, how);
             let b = f.sig.inputs.iter().nth(1).and_then(|a| if let FnArg::Typed(t) = a { if let syn::Pat::Ident(i) = &*t.pat { Some(i.ident.to_string()) } else { None } } else { None })?;
+            // `impl<T: Display> Display for Change<T>`: nobody says that the `T` lives forever, and it has its own wrappers.
+            let of = crate::prog::type_params(f);
+            if !of.is_empty() {
+                let with = if self.has_locals(f, bad) { format!(".with(__live_here::{}::<{}>)", local_name(&f.key), of.join(", ")) } else { String::new() };
+                return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}){sized} {{ use ::rustlive::{{rt, value::names::*}}; let mut e__ = rt::begin(&crate::__live::ME, {k:?}){with}; e__.give(rt::Of::lend(&*self, true)); e__.give(::rustlive::lent!(unsafe {{ &mut *({b} as *mut ::std::fmt::Formatter<'_> as *mut ::std::fmt::Formatter<'static>) }}, false)); return e__.end(|v| Some(rt::told(&v))); }}"), alt: None });
+            }
             return Some(Line { id: format!("entry {k}"), code: format!("if crate::__live::on({k:?}){sized} {{ use ::rustlive::{{rt, value::names::*}}; let mut e__ = rt::begin(&crate::__live::ME, {k:?}); e__.give({}); e__.give(::rustlive::lent!(unsafe {{ &mut *({b} as *mut ::std::fmt::Formatter<'_> as *mut ::std::fmt::Formatter<'static>) }}, false)); return e__.end(|v| Some(rt::told(&v))); }}", see(&f.imp.as_ref()?.0, &format!("unsafe {{ &*rt::erase::<_, {}>(self as *const _) }}", fixed(&f.imp.as_ref()?.0)), "true")), alt: None });
         }
         if !self.known(f) { return None; }

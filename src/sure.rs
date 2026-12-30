@@ -431,7 +431,7 @@ impl Facts {
     fn plain(&self, n: &Node) -> bool { !(self.calls.is_empty() && self.vars.is_empty()) && !self.calls.get(&n.at).map_or(false, |l| l.iter().any(|s| s.end == n.end && matches!(last(&s.path).split('@').next(), Some("deref" | "deref_mut")))) }
     fn at(&self, n: &Node) -> Option<Rc<Site>> {
         let l = self.calls.get(&n.at)?;
-        match n.kind { 'm' | 'p' | 'v' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && last(&s.path) == n.name), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
+        match n.kind { 'm' | 'p' | 'v' => l.iter().find(|s| last(&s.path) == last(&n.name)), 'o' => l.iter().find(|s| s.end == n.end && { let p = last(&s.path).split(['@', '#']).next().unwrap(); p == n.name || n.name == "index" && p == "index_mut" || n.name == "ne" && p == "eq" }), 'd' => l.iter().find(|s| s.end == n.end && s.kind == 'f' && last(&s.path) == if s.ret.starts_with("&mut ") { "deref_mut" } else { "deref" }), '?' => l.iter().find(|s| last(&s.path) == "from_residual"), 'e' => l.iter().find(|s| s.end == n.end && s.kind == 'g' && matches!(last(&s.path), "next" | "into_iter")).or_else(|| l.iter().find(|s| s.end == n.end && last(&s.path) == "into_iter" && s.ret.contains("::IterMut<"))), _ => None }.cloned()
     }
 }
 struct Cx<'a> {

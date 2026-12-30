@@ -171,6 +171,35 @@ impl<'t> Runs<'t> {
 }
 pub fn ranged<T: std::str::FromStr>(s: &str) -> Option<std::ops::Range<T>> { let (a, b) = s.split_once("..")?; Some(a.parse().ok()?..b.parse().ok()?) }
 pub fn both_ends<T: std::str::FromStr>(s: &str) -> Result<(std::ops::Range<T>, std::ops::RangeInclusive<T>), String> { match (ranged(s), ranged(s)) { (Some(a), Some(r)) => { let _ = vec![0u8; 64]; Ok((a, r.start..=r.end)) } _ => Err("no".into()) } }
+pub trait Piece { fn weight(&self) -> usize; }
+impl Piece for str { fn weight(&self) -> usize { self.len() } } impl Piece for [u8] { fn weight(&self) -> usize { self.len() * 10 } }
+pub enum Side<'a, T: Piece + ?Sized> { Lent(&'a [&'a T]), Own(Vec<Box<T>>) }
+impl<T: Piece + ?Sized> Side<'_, T> { fn get(&self, i: usize) -> Option<&T> { match self { Side::Lent(l) => l.get(i).copied(), Side::Own(l) => l.get(i).map(|x| &**x) } } pub fn len(&self) -> usize { match self { Side::Lent(l) => l.len(), Side::Own(l) => l.len() } } }
+impl<T: Piece + ?Sized> std::ops::Index<usize> for Side<'_, T> { type Output = T; fn index(&self, i: usize) -> &T { self.get(i).expect("not there") } }
+pub struct Parts<'d, T: Piece + ?Sized> { from: &'d Side<'d, T>, at: usize, end: usize }
+impl<'d, T: Piece + ?Sized> Iterator for Parts<'d, T> { type Item = (usize, &'d T); fn next(&mut self) -> Option<Self::Item> { if self.at >= self.end { return None; } self.at += 1; self.from.get(self.at - 1).map(|t| (self.at, t)) } }
+pub struct Whole2<'d, T: Piece + ?Sized> { side: Side<'d, T>, cuts: Vec<usize> }
+impl<'d, T: Piece + ?Sized> Whole2<'d, T> {
+    fn part(&self, k: usize) -> Parts<'_, T> { let at = if k == 0 { 0 } else { self.cuts[k - 1] }; Parts { from: &self.side, at, end: self.cuts[k] } }
+    pub fn all(&self) -> impl Iterator<Item = (usize, &T)> + '_ { (0..self.cuts.len()).flat_map(|k| self.part(k)) }
+    pub fn heavy(&self) -> usize { weigh(&self.side, self.side.len(), |t: &T| t.weight()) + self.all().map(|(n, t)| n * t.weight()).sum::<usize>() }
+}
+fn weigh<S: std::ops::Index<usize> + ?Sized>(s: &S, n: usize, f: impl Fn(&S::Output) -> usize) -> usize { let mut w = 0; for i in 0..n { w += f(&s[i]); } w }
+pub struct Delta<'a, T: ToOwned + ?Sized> { was: Option<&'a T>, now: Option<&'a T>, note: Vec<T::Owned> } 
+impl<T: Display + ToOwned + ?Sized> Display for Delta<'_, T> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { if let Some(w) = self.was { write!(f, "-{w}")?; } if let Some(n) = &self.now { write!(f, "+{:>3}", n)?; } write!(f, " ({})", self.note.len()) } }
+impl<T: fmt::Debug + ToOwned + ?Sized> fmt::Debug for Delta<'_, T> { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.debug_struct("Delta").field("was", &self.was).field("n", &self.note.len()).finish() } }
+#[derive(Debug, PartialEq)] pub struct Shifted<T> { l: Vec<T>, by: isize }
+impl<T> std::ops::Index<isize> for Shifted<T> { type Output = T; fn index(&self, i: isize) -> &Self::Output { &self.l[(i + self.by) as usize] } }
+impl<T> std::ops::IndexMut<isize> for Shifted<T> { fn index_mut(&mut self, i: isize) -> &mut Self::Output { let at = (i + self.by) as usize; &mut self.l[at] } }
+pub fn shift(l: Vec<u32>) -> Shifted<u32> { let mut s = Shifted { by: l.len() as isize / 2, l }; s[-1] += s[0]; s[1] = 7; s }
+#[derive(Clone, Copy, Debug)] pub struct Mod<T, const P: u64>(T);
+impl<T: Copy + Into<u64> + TryFrom<u64>, const P: u64> std::ops::Add for Mod<T, P> { type Output = Self; fn add(self, o: Self) -> Self { let n = (self.0.into() + o.0.into()) % P; Mod(T::try_from(n).ok().unwrap()) } }
+impl<T: Copy + Into<u64> + TryFrom<u64>, const P: u64> std::ops::Neg for Mod<T, P> { type Output = Self; fn neg(self) -> Self { Mod(T::try_from((P - self.0.into()) % P).ok().unwrap()) } }
+impl<T: Copy + Into<u64>, const P: u64> PartialEq for Mod<T, P> { fn eq(&self, o: &Self) -> bool { self.0.into() % P == o.0.into() % P } }
+impl<T: Copy + Into<u64> + TryFrom<u64>, const P: u64> std::ops::AddAssign for Mod<T, P> { fn add_assign(&mut self, o: Self) { *self = *self + o; } }
+pub struct Every<const P: u64>(u64); impl<const P: u64> Iterator for Every<P> { type Item = Mod<u64, P>; fn next(&mut self) -> Option<Mod<u64, P>> { if self.0 >= P { return None; } self.0 += 1; Some(Mod(self.0 - 1)) } }
+pub fn around(n: u8) -> (Mod<u8, 7>, Vec<bool>, u64) { let mut a = Mod::<u8, 7>(n); let b = a + Mod(5); a += b; let c = -a; let mut t = 0; for x in Every::<5>(0) { t += x.0; if x == Mod(8) { t += 100; } } (c, vec![a == b, a + c == Mod(0), b != a], t) }
+pub fn counted<const Q: u64>(from: u64) -> (u64, usize) { let mut t = Mod::<u64, Q>(0); for x in Every::<Q>(from) { t += x; } (t.0, Every::<Q>(from).filter(|x| *x == -*x).count()) }
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -232,5 +261,8 @@ mod tests {
     #[test] fn scenes() { let l: Vec<Box<dyn Acts>> = vec![Box::new(longer_word), Box::new(no_word)]; assert_eq!(acted(&l, &["a".into(), "bcd".into()], "xy"), (vec![Some("bcd".into()), None], 12)); }
     #[test] fn replaced() { let (a, b) = (Code(vec![1]), Code(vec![1, 2])); let mut r = Runs { code: &a, name: None, by: "-", out: vec![] }; r.note(); assert_eq!(r.within(&b, "b", |r| r.note() + r.within(&a, "a", |r| r.note())), 3); r.note(); let mut c = &b; r.turned(&mut c); r.note(); assert_eq!(c.0.len(), 1); assert_eq!(r.out, ["-None1", "bSome(\"b\")2", "aSome(\"a\")1", "-None1", "-None2"]); }
     #[test] fn ranges() { assert_eq!(both_ends::<String>("a..z"), Ok(("a".to_string().."z".into(), "a".to_string()..="z".into()))); assert_eq!(both_ends::<f32>("0.5..2"), Ok((0.5..2.0, 0.5..=2.0))); let r = both_ends::<String>("bc..d").unwrap(); let r = (r.0.clone(), r); assert_eq!(r.0.start + &r.1.0.end + r.1.1.end(), "bcdd"); }
+    #[test] fn sides() { let w = Whole2 { side: Side::Lent(&["a", "bcd", "ef"]), cuts: vec![1, 3] }; assert_eq!(w.all().collect::<Vec<_>>(), [(1, "a"), (2, "bcd"), (3, "ef")]); assert_eq!(w.heavy(), 6 + 13); let w = Whole2::<[u8]> { side: Side::Own(vec![Box::new([1, 2]), Box::new([])]), cuts: vec![0, 2] }; assert_eq!((w.heavy(), w.all().count()), (40, 2)); }
+    #[test] fn deltas() { let d = Delta { was: Some("a"), now: Some("b"), note: vec!["n".into()] }; assert_eq!((d.to_string(), format!("{d:?}")), ("-a+  b (1)".into(), "Delta { was: Some(\"a\"), n: 1 }".into())); let d = Delta { was: None, now: Some(&5u8), note: vec![] }; assert_eq!(format!("{d}{d:?}"), "+  5 (0)Delta { was: None, n: 0 }"); assert_eq!(shift(vec![1, 2, 3]), Shifted { l: vec![3, 2, 7], by: 1 }); }
+    #[test] fn modulo() { let (c, l, t) = around(6); assert_eq!((c.0, l, t), (4, vec![false, true, true], 110)); assert_eq!((counted::<5>(0), counted::<6>(2)), ((0, 1), (2, 1))); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

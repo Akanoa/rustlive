@@ -119,7 +119,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** What `Self::Output` is, in an `impl`. */ assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -160,7 +160,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f);
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
@@ -191,7 +191,7 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     Code { small, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -512,7 +512,9 @@ impl<'p> Lw<'p> {
                 let b = bx(self.raw(&f.base));
                 N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }))
             }
-            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = bx(self.raw(&i.expr)); N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
+            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = bx(self.raw(&i.expr));
+                if let Some((n, who)) = self.operator_of(crate::sure::brackets(i)) { return N::Method(b, crate::eval::M::Other, n, vec![self.e(&i.index, None)], None, who); }
+                N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
             Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x], None), None => N::Deref(bx(x), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u)))) } }
             _ => self.e(e, None),
         }
@@ -527,7 +529,7 @@ impl<'p> Lw<'p> {
                 if let Expr::Path(p) = on { if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { l.byref.set(true); } }
                 Pl::Deref(bx(self.raw(expr)), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u))))
             }
-            e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n => Pl::Temp(bx(n)) },
+            e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n @ N::Method(..) if matches!(e, Expr::Index(_)) => Pl::Deref(bx(n), true), n => Pl::Temp(bx(n)) },
             e => Pl::Temp(bx(self.e(e, None))),
         }
     }
@@ -561,6 +563,7 @@ impl<'p> Lw<'p> {
             Expr::Unary(u) => match u.op {
                 UnOp::Deref(_) => N::Copy(bx(self.raw(x))),
                 UnOp::Not(_) | UnOp::Neg(_) if self.known.get(&(crate::sure::start(u), crate::sure::finish(u))).map_or(false, |s| s.kind == 'g') => self.only(if let UnOp::Not(_) = u.op { "!" } else { "-" }, (crate::sure::start(u), crate::sure::finish(u))).unwrap(),
+                UnOp::Not(_) | UnOp::Neg(_) if self.operator_of((crate::sure::start(u), crate::sure::finish(u))).is_some() => { let (n, who) = self.operator_of((crate::sure::start(u), crate::sure::finish(u))).unwrap(); N::Method(bx(self.e(&u.expr, None)), crate::eval::M::Other, n, vec![], None, who) }
                 UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
                 UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
                 _ => N::Unsupported("operator".into()),
@@ -660,6 +663,10 @@ impl<'p> Lw<'p> {
             BitAndAssign(_) => (Op::And, asg(())), BitOrAssign(_) => (Op::Or, asg(())), BitXorAssign(_) => (Op::Xor, asg(())), ShlAssign(_) => (Op::Shl, asg(())), ShrAssign(_) => (Op::Shr, asg(())),
             _ => return N::Unsupported("operator".into()),
         };
+        if !matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) { if let Some((n, who)) = self.operator_of((crate::sure::start(b), crate::sure::finish(b))) {
+            let same = matches!(op, Op::Eq | Op::Ne); let l = if same || assign.is_some() { self.raw(&b.left) } else { self.e(&b.left, None) }; let r = if same { self.raw(&b.right) } else { self.e(&b.right, None) };
+            let no = op == Op::Ne && &*n == "eq"; let n = N::Method(bx(l), crate::eval::M::Other, n, vec![r], None, who); return if no { N::Not(bx(n)) } else { n };
+        } }
         if assign.is_some() {
             let r = bx(self.e(&b.right, None));
             // Its number has no address here.
@@ -741,6 +748,8 @@ impl<'p> Lw<'p> {
         self.assoc.as_ref()?.3.iter().find(|x| p.path.segments[1].ident == x.0).map(|x| x.1.clone())
     }
     fn path(&mut self, p: &Path) -> N {
+        // `const P: usize` of this function, whatever else has that name.
+        if let Some(i) = p.get_ident() { let i = i.to_string(); if self.numbers.contains(&i) && self.find(&i).is_none() { return N::Host(Rc::from(self.p.outside(self.module, &[i])), vec![], None); } }
         // It is nothing at all, and `make_at` knows how to make one of that.
         if p.segments.last().map_or(false, |l| l.ident == "PhantomData") { return N::Const(V::Unit); }
         let mut s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -941,6 +950,15 @@ impl<'p> Lw<'p> {
             _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, h.cloned().map(Rc::new), Who::any()) }
             _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
         }
+    }
+    /// `s[0]` or `a + b`, if a generic function of ours does that: there may be a compiled version for these very types, and
+    /// that is the one that the check has relied on.
+    fn operator_of(&self, at: ((usize, usize), (usize, usize))) -> Option<(Rc<str>, Who)> {
+        let s = self.known.get(&at).filter(|s| s.which.is_some())?;
+        // `Mod<u64, Q>`, with a `Q` of this function: it has a wrapper for that.
+        if s.kind == '?' { let t = s.path.strip_prefix('<')?; let t = t[..t.find(['<', ' '])?].trim_start_matches('&'); if s.exact().is_none() || !self.p.tnames.contains_key(t) { return None; } return Some((Rc::from(crate::sure::last(&s.path)), Who { to: To::Bound, which: s.exact().cloned(), ..Who::any() })); }
+        if !matches!(s.kind, 'f' | 'F') { return None; } let f = *self.p.fnames.get(&s.path)?;
+        crate::prog::is_generic(&self.p.fns[f as usize]).then(|| (Rc::from(crate::sure::last(&s.path).split(['@', '#']).next().unwrap()), Who { to: To::Ours(f), which: s.which.clone(), ..Who::any() }))
     }
     /// Which function rustc said is called here.
     /// Nobody knows whose it is, but there may be a wrapper for this very place.

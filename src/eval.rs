@@ -1040,7 +1040,10 @@ impl In {
         let t = self.type_name(v);
         // `impl Neg for Point` and `impl Neg for &Point`: for a `T` nobody says which, and they do the same.
         let own = |p: &Prog| { let mut l = p.every(&t, m).into_iter().filter(|i| p.fns[*i as usize].imp.as_ref().map_or(false, |x| x.1.is_some() && !matches!(x.0, syn::Type::Reference(_)))); match (l.next(), l.next()) { (Some(f), None) => Some(f), _ => None } };
-        match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { None }) { Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
+        match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { None }) {
+            // `old[i]` with an `old: Old`: the function that we are in has it for the type that this is, and only that one knows its `T`.
+            Some(f) if self.live && self.host.bound(m) && crate::prog::is_generic(&self.p.fns[f as usize]) => { let h = self.host.clone(); let mut a = args.clone(); let me = a.remove(0); match h.method_bound(self, &me, m, &mut a, None) { Some(r) => r, None => self.call(f, args) } }
+            Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
     }
     fn cast(&mut self, v: V, t: &str) -> R {
         // `n as _`: some number, and nothing says which.
