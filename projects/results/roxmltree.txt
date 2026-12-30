@@ -1,5 +1,6 @@
 # 162 right, 11 refused, 1 slow
-# all at once: 312 right
+# all at once: 311 right, 1 slow
+slow all at once: api@tests/api.rs deeply_nested_elements
 right char::is_xml_char
 right char::is_xml_name
 right char::is_xml_name_start

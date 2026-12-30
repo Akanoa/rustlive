@@ -1,4 +1,4 @@
-# 288 right, 93 refused, 8 slow
+# 292 right, 93 refused, 4 slow
 # all at once: 486 right
 right de::CommaSeparated::has_element
 right de::CommaSeparated::new
@@ -27,7 +27,7 @@ refused de::Deserializer::deserialize_u64
 refused de::Deserializer::deserialize_u8
 right de::Deserializer::deserialize_unit
 right de::Deserializer::deserialize_unit_struct
-slow de::Deserializer::end
+right de::Deserializer::end
 right de::Deserializer::extensions
 right de::Deserializer::from_bytes
 right de::Deserializer::from_bytes_with_options
@@ -90,7 +90,7 @@ right de::value::ValueVisitor::visit_byte_buf
 right de::value::ValueVisitor::visit_bytes
 right de::value::ValueVisitor::visit_char
 right de::value::ValueVisitor::visit_f32
-right de::value::ValueVisitor::visit_f64
+slow de::value::ValueVisitor::visit_f64
 right de::value::ValueVisitor::visit_i16
 right de::value::ValueVisitor::visit_i32
 right de::value::ValueVisitor::visit_i64
@@ -98,7 +98,7 @@ right de::value::ValueVisitor::visit_i8
 right de::value::ValueVisitor::visit_map
 right de::value::ValueVisitor::visit_newtype_struct
 right de::value::ValueVisitor::visit_none
-right de::value::ValueVisitor::visit_seq
+slow de::value::ValueVisitor::visit_seq
 right de::value::ValueVisitor::visit_some
 right de::value::ValueVisitor::visit_str
 right de::value::ValueVisitor::visit_string
@@ -150,23 +150,23 @@ right parse::Parser.byte_string::expected_byte_string_found_base64
 right parse::Parser.check_struct_type::check_struct_type_inner
 right parse::Parser::advance_bytes
 refused parse::Parser::any_number
-slow parse::Parser::attribute
+right parse::Parser::attribute
 right parse::Parser::bool
 right parse::Parser::byte_literal
 right parse::Parser::byte_string
 right parse::Parser::byte_string_no_base64
 right parse::Parser::char
 right parse::Parser::check_any_number_start
-slow parse::Parser::check_char
+right parse::Parser::check_char
 right parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
 right parse::Parser::check_str
 right parse::Parser::check_string_literal_start
 right parse::Parser::check_struct_type
-slow parse::Parser::comma
+right parse::Parser::comma
 right parse::Parser::consume_all
-slow parse::Parser::consume_char
-slow parse::Parser::consume_ident
+right parse::Parser::consume_char
+right parse::Parser::consume_ident
 right parse::Parser::consume_str
 refused parse::Parser::consume_string_continuation
 right parse::Parser::consume_struct_name
@@ -204,8 +204,8 @@ right parse::Parser::src
 right parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
-slow parse::find_double_dot
-right parse::is_ident_first_char
+right parse::find_double_dot
+slow parse::is_ident_first_char
 right parse::is_ident_raw_char
 right ser::Compound::end
 right ser::Compound::end#2

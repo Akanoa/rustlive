@@ -1,4 +1,4 @@
-# 534 right, 229 refused, 2 slow
+# 535 right, 229 refused, 1 slow
 # all at once: 237 right, 1 slow
 right ()::check
 right ()::from_values
@@ -482,7 +482,7 @@ refused value::Value::check
 refused value::Value::cmp
 right value::Value::default
 right value::Value::downcast_object
-slow value::Value::downcast_object_ref
+right value::Value::downcast_object_ref
 refused value::Value::eq
 right value::Value::fmt@Debug
 refused value::Value::fmt@Display

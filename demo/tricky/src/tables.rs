@@ -142,6 +142,14 @@ pub fn all(n: &str) -> String { let a = Alias { name: n, to: Path(vec!["x".into(
 pub fn more() -> [String; 3] { let mut m = More::default(); m.m.insert(1, 5u32); let mut p = More::<Option<Path>>::default(); p.l.push(In(None)); p.l.push(In(Some(Path(vec![])))); [m.to_string(), More { l: vec![In("a")], m: BTreeMap::new() }.to_string(), p.to_string()]  }
 }
 
+// ---- check.sh edits this one: `at` is a `usize` then, too, and one less than 0 is nothing ----
+fn before(l: &[u32]) -> Option<usize> {
+    let mut at = 0;
+    for x in l { if *x > 2 || at == l.len() { break; } at += 1; }
+    let one = 1;
+    at.checked_sub(one).filter(|i| *i < l.len())
+}
+
 // ---- a method of std that only one type here has a wrapper for ----
 // Nobody calls this one: valgrind loses the error of a program that is not there.
 pub fn starts(program: &str) -> std::io::Result<u32> { Ok(std::process::Command::new(program).spawn()?.id()) }
@@ -168,6 +176,7 @@ mod tests {
     #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
     #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
     #[test] fn t_ways() { assert_eq!(ways::all("n"), "alias n := x::y; alias n -> y; alias n -> y; alias n := x::y; [alias n -> y][alias n -> y]"); }
+    #[test] fn t_before() { assert_eq!((before(&[]), before(&[1, 2, 3]), before(&[7])), (None, Some(1), None)); }
     #[test] fn t_helped() { assert_eq!(helped(2), 6); }
     #[test] fn t_ways_deep() { assert_eq!(ways::more(), ["1 numbers", "1 texts", "2 paths"]); }
     #[test] fn t_far() { use places::moved::far; assert_eq!((far(1), far(2), far(3)), ((true, 3), (true, 4), (true, 5))); }

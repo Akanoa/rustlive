@@ -1,5 +1,5 @@
-# 258 right, 145 refused, 5 slow
-# all at once: 160 right, 2 slow
+# 259 right, 145 refused, 4 slow
+# all at once: 158 right, 4 slow
 right String::as_diffable_str
 right String::into_diff_input
 refused Vec::get
@@ -158,7 +158,7 @@ right algorithms::utils::ContentHasher::compress
 right algorithms::utils::ContentHasher::default
 right algorithms::utils::ContentHasher::finish
 right algorithms::utils::ContentHasher::new
-slow algorithms::utils::ContentHasher::sip_round
+right algorithms::utils::ContentHasher::sip_round
 right algorithms::utils::ContentHasher::write
 right algorithms::utils::ContentHasher::write_u32
 right algorithms::utils::ContentHasher::write_u64
@@ -190,8 +190,10 @@ refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_ha
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_mix
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_two_blocks
 refused algorithms::utils::test_stable_hash_resists_affine_block_family::weak_write_u64
+slow all at once: similar@src/lib.rs algorithms::compact::test_gap_buffer_matches_vector_compaction
 slow all at once: similar@src/lib.rs algorithms::histogram::test_left_nested_anchors_do_not_grow_the_stack
 slow all at once: similar@src/lib.rs algorithms::histogram::test_scattered_changes_do_not_grow_the_stack
+slow all at once: similar@src/lib.rs edit_script::tests::test_random_invariants
 refused common::capture_diff
 refused common::capture_diff_deadline
 refused common::capture_diff_slices

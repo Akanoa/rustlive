@@ -72,9 +72,9 @@ right json::value::ScopedJson::context_path
 right json::value::ScopedJson::from@Value
 right json::value::ScopedJson::is_missing
 refused json::value::ScopedJson::render
+refused json::value::Value::is_truthy
 refused json::value::Value::render
 right json::value::as_string
-refused json::value::serde_json.value.Value::is_truthy
 right json::value::to_json
 right local_vars::LocalVars::get
 right local_vars::LocalVars::put

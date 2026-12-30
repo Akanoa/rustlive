@@ -1,4 +1,4 @@
-# 393 right, 63 refused, 13 slow
+# 406 right, 63 refused
 # all at once: 809 right
 right String::as_bytes
 right String::is_char_boundary
@@ -30,10 +30,10 @@ right analyze::Info::is_literal_get_casei
 right analyze::Info::push_literal
 right analyze::Info::push_literal_chars
 right analyze::Info::start_group
-slow analyze::analyze
+right analyze::analyze
 right analyze::can_compile_as_anchored
 right analyze::collect_groups
-slow analyze::literal_const_size
+right analyze::literal_const_size
 right byte_set::ByteSet::contains
 right byte_set::ByteSet::insert
 right byte_set::ByteSet::intersection
@@ -65,7 +65,7 @@ right bytes::MatchBytes::end
 right bytes::MatchBytes::new
 right bytes::MatchBytes::start
 right bytes::Range::from@lib::Match
-slow compile::CompileOptions::default
+right compile::CompileOptions::default
 right compile::Compiler::can_compile_repeat_nonbacktracking
 right compile::Compiler::capture_slot
 right compile::Compiler::compile_call
@@ -108,12 +108,12 @@ refused compile::class_seq_matcher_from_hirs
 refused compile::class_seq_matcher_from_hirs::collect
 right compile::compile
 right compile::compile_inner
-slow compile::compile_inner_from_hir
+right compile::compile_inner_from_hir
 right compile::elem_first_ranges
 right compile::elem_nullable
 right compile::lookbehind_alt_as_delegate
 refused compile::options_to_rabuilder
-slow compile::options_to_raconfig
+right compile::options_to_raconfig
 right compile::populate_group_info_map
 right compile::ranges_overlap
 right compile::reads_own_captures
@@ -178,7 +178,7 @@ right lib::Expr::is_leaf_node
 right lib::Expr::parse_tree
 right lib::Expr::parse_tree_with_flags
 right lib::Expr::to_str
-slow lib::ExprChildrenIter::next
+right lib::ExprChildrenIter::next
 right lib::ExprChildrenIterMut::next
 right lib::HardRegexRuntimeOptions::default
 right lib::Match::as_str
@@ -288,7 +288,7 @@ right optimize::build_concat_repeat_triplet
 right optimize::build_repeated_concat
 right optimize::can_simplify
 right optimize::check_concat_repeat_triplet
-slow optimize::check_repeated_concat
+right optimize::check_repeated_concat
 right optimize::compose_repeat
 right optimize::downgrade_to_optional
 right optimize::is_backref_or_subroutine_atom
@@ -296,9 +296,9 @@ right optimize::is_bounded_repeat
 right optimize::is_self_absorbing
 right optimize::is_simple_seek_merge_atom
 right optimize::is_unbounded_repeat
-slow optimize::merge_adjacent_backref_subroutine_runs
+right optimize::merge_adjacent_backref_subroutine_runs
 right optimize::merge_adjacent_seek_repeat_runs
-slow optimize::optimize
+right optimize::optimize
 right optimize::optimize_ambiguous_concat_repeats
 right optimize::optimize_keepout
 right optimize::optimize_merge_adjacent_atoms
@@ -307,7 +307,7 @@ right optimize::optimize_trailing_lookahead
 right optimize::quantifier_kind
 right optimize::repeat_parts_for_merge
 right optimize::rewrite_concat_repeat_windows
-slow optimize::try_merge_adjacent_repeat_pair
+right optimize::try_merge_adjacent_repeat_pair
 right optimize::try_merge_adjacent_seek_repeat
 right parse::ClassRange::after_char
 right parse::ClassRange::after_non_char
@@ -330,7 +330,7 @@ right parse::Parser::parse_control_char
 right parse::Parser::parse_delimited_backref
 right parse::Parser::parse_delimited_subroutine_call
 right parse::Parser::parse_escape
-slow parse::Parser::parse_flags
+right parse::Parser::parse_flags
 right parse::Parser::parse_group
 right parse::Parser::parse_hex
 right parse::Parser::parse_numbered_backref
@@ -340,7 +340,7 @@ right parse::Parser::parse_oniguruma_digit_escape
 right parse::Parser::parse_piece
 right parse::Parser::parse_quantifier
 right parse::Parser::parse_re
-slow parse::Parser::parse_repeat
+right parse::Parser::parse_repeat
 right parse::Parser::parse_unrestricted_subroutine_call
 right parse::Parser::parse_with_flags
 right parse::Parser::parse_word_boundary_brace
@@ -359,7 +359,7 @@ right parse::make_literal_case_insensitive
 right parse::parse_id
 right parse::parse_unicode_posix_bracket
 right parse::parse_unrestricted_name
-slow parse::parse_usize
+right parse::parse_usize
 right parse::remap_unicode_property_if_necessary
 refused regexset::RegexSet::match_pattern_at_input_position
 refused regexset::RegexSet::matches

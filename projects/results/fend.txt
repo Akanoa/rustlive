@@ -3,7 +3,7 @@
 refused String::deserialize
 right Vec::serialize
 refused Vec::serialize#2
-slow all at once: fend_core@src/lib.rs units::builtin::tests::test_all_units
+slow all at once: integration_tests@tests/integration_tests.rs test_mean
 refused ast::Bop::deserialize
 right ast::Bop::fmt@Display
 refused ast::Bop::serialize

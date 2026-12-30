@@ -1,9 +1,8 @@
-# 959 right, 188 refused, 11 slow
-# all at once: 2494 right, 5 slow
+# 960 right, 188 refused, 10 slow
+# all at once: 2494 right, 4 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
-slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_sine_frequency_range
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_unharmonic_sines
@@ -1070,7 +1069,7 @@ right sorting::odd_even_sort::odd_even_sort
 right sorting::pancake_sort::pancake_sort
 right sorting::pigeonhole_sort::pigeonhole_sort
 right sorting::quick_sort::_quick_sort
-slow sorting::quick_sort::partition
+right sorting::quick_sort::partition
 right sorting::quick_sort::quick_sort
 slow sorting::quick_sort_3_ways::_quick_sort_3_ways
 slow sorting::quick_sort_3_ways::quick_sort_3_ways

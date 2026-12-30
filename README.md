@@ -117,7 +117,7 @@ The first look is the one that counts. These five were new, and nothing had been
 | Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
 | Too slow for the time limit | 2 |
 
-What failed there is fixed. These are 21 projects now, at commit 74044df:
+What failed there is fixed. These are 21 projects now, at commit bc03f5b:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -134,15 +134,15 @@ What failed there is fixed. These are 21 projects now, at commit 74044df:
 | roxmltree | 174 | 162 | 11 | 1 |
 | handlebars | 220 | 187 | 33 | 0 |
 | tera | 433 | 308 | 125 | 0 |
-| fancy-regex | 469 | 393 | 63 | 13 |
-| ron | 389 | 288 | 93 | 8 |
+| fancy-regex | 469 | 406 | 63 | 0 |
+| ron | 389 | 292 | 93 | 4 |
 | fend | 534 | 258 | 276 | 0 |
-| similar | 408 | 258 | 145 | 5 |
-| minijinja | 765 | 534 | 229 | 2 |
-| algorithms | 1,158 | 959 | 188 | 11 |
+| similar | 408 | 259 | 145 | 4 |
+| minijinja | 765 | 535 | 229 | 1 |
+| algorithms | 1,158 | 960 | 188 | 10 |
 | exercism | 371 | 357 | 9 | 5 |
 | zero2prod | 69 | 52 | 17 | 0 |
-| **all** | **6,056** | **4,620** | **1,391** | **45** |
+| **all** | **6,056** | **4,640** | **1,391** | **25** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -151,15 +151,15 @@ each function. What each function did is in `projects/results`, and every pull r
 compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,421 tests, 8,407 are right,
-14 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,420 tests, 8,403 are right,
+17 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project.
+times in each project. Of 300 edits, all give the same as with cargo, and 170 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
