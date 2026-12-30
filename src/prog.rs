@@ -270,6 +270,9 @@ pub struct Prog {
     pub dead: std::collections::HashSet<String>,
     /// Real modules, as opposed to function bodies.
     pub mods: std::collections::HashSet<String>,
+    /// Which names of others were written out, see `spell_out`.
+    spelled: RefCell<HashMap<String, bool>>,
+    fars: RefCell<HashMap<Vec<String>, Option<String>>>,
     /// Methods defined by several `impl`s of a type, say for different traits.
     pub multi: HashMap<String, u32>,
     pub alias_items: HashMap<String, ItemType>,
@@ -493,7 +496,8 @@ impl Prog {
     pub fn is_dead(&self, module: &str) -> bool { self.dead.iter().any(|d| module == d || module.strip_prefix(d.as_str()).map_or(false, |r| r.starts_with("::"))) }
     fn spell_out(&self, module: &str, file: &mut File) {
         // `use serde_json::Value as Json`, if `serde_json` is another crate, and we have no `Value`.
-        let theirs = |p: &[String]| !matches!(p[0].as_str(), "crate" | "self" | "super") && !self.mods.iter().any(|m| m.rsplit("::").next() == Some(&p[0])) && !self.uses.get(module).map_or(false, |u| u.contains_key(&p[0])) && !self.tsimple.contains_key(p.last().unwrap()) && !self.trait_mods.contains_key(p.last().unwrap());
+        // Once and for all: when the file is read again, more is known, and nothing may have another name then.
+        let theirs = |p: &[String]| *self.spelled.borrow_mut().entry(format!("{module} {}", p.join("::"))).or_insert_with(|| !matches!(p[0].as_str(), "crate" | "self" | "super") && !self.mods.iter().any(|m| m.rsplit("::").next() == Some(&p[0])) && !self.uses.get(module).map_or(false, |u| u.contains_key(&p[0])) && !self.tsimple.contains_key(p.last().unwrap()) && !self.trait_mods.contains_key(p.last().unwrap()));
         spell_out(file, &theirs);
     }
     pub fn load(&mut self, module: &str, mut file: File) { if self.is_dead(module) { return; } self.cfgs.prune(&mut file, true); self.spell_out(module, &mut file); self.mods.insert(module.into()); for i in file.items { self.item(module, i); } }
@@ -608,7 +612,11 @@ impl Prog {
         let Type::Path(p) = t else { return None };
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         if s.len() < 2 || matches!(s[0].as_str(), "crate" | "self" | "super") || self.mods.iter().any(|m| m.split("::").next() == Some(&s[0])) { return None; }
-        // Only matters if we have one of that name.
+        if let Some(x) = self.fars.borrow().get(&s) { return x.clone(); }
+        let x = self.far_as(&s); self.fars.borrow_mut().insert(s, x.clone()); x
+    }
+    /// Only matters if we have one of that name, and what it is called stays as it was the first time.
+    fn far_as(&self, s: &[String]) -> Option<String> {
         self.tsimple.get(s.last().unwrap()).filter(|l| l.iter().any(|i| self.mods.is_empty() || !self.types[*i as usize].key.contains('.') && self.types[*i as usize].key.contains("::"))).map(|_| s.join("."))
     }
     pub fn type_id(&mut self, module: &str, name: &str) -> u32 {
