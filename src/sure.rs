@@ -422,7 +422,7 @@ impl Facts {
     pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt" && s.kind != 'w') }
     pub fn vague(&self, p: &Prog, own: bool) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F' && !s.told(own)).filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
-    pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').flat_map(|s| s.params.first().filter(|p| p.contains("collections::BTree")).into_iter().chain(Some(&s.ret).filter(|r| r.contains("collections::")))).filter_map(|p| parse(p)).collect() }
+    pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').flat_map(|s| s.params.first().filter(|p| p.contains("collections::BTree")).into_iter().chain(Some(&s.ret).filter(|r| r.contains("collections::") && s.path.contains("Iterator>::collect::<")))).filter_map(|p| parse(p)).collect() }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.
     pub fn on_own(&self, own: bool) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && !s.told(own) && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.

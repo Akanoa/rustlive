@@ -129,7 +129,9 @@ impl In {
         // Another `Option`, with references to what is in this one.
         if let (M::as_ref | M::as_mut | M::as_deref | M::as_deref_mut, V::D(d)) = (m, &r0) { if d.tid == OPTION || d.tid == RESULT { let f = d.f.borrow().iter().enumerate().map(|(i, x)| if matches!(m, M::as_mut) && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), i as u32) } else { x.clone() }).collect(); return Ok(data(d.tid, d.var.get(), f)); } }
         let same = a.is_empty() && (matches!(m, M::as_ref | M::as_mut | M::borrow | M::borrow_mut) || matches!(&**name, "deref" | "deref_mut")) && !matches!(&r0, V::S(_) | V::Str(_)) && match &me { V::Ext(x) => x.open().is_some(), _ => true };
-        if host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, if placed { &at } else { &me }, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
+        // `(0..n).rfind(..)`: nobody has that range, and what is left of it is of no use.
+        let gone = !placed && matches!(&r0, V::Range(_)) && matches!(m, M::find | M::rfind | M::find_map | M::position | M::rposition | M::any | M::all | M::nth | M::next | M::try_fold | M::try_for_each);
+        if !gone && host.knows(name) { for _ in 0..3 { if let Some(v) = host.method(self, if placed { &at } else { &me }, name, &mut a, said) { match v { Err(e) if same && matches!(&*e, Ctl::Unsupported(_)) => if !matches!(m, M::Other) { break } else { return Ok(me) }, v => return v } } if !only || !host.missing(&format!(".{name}() of {}", self.type_name(&me))) { break; } } }
         if let V::Ext(x) = &me { match m {
             // Of a `&[X]`, that is a list and not another reference to this one.
             M::to_owned if x.vt.row.is_some() && x.vt.rust().starts_with('&') => return self.cloned(&r0),

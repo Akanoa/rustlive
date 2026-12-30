@@ -944,6 +944,8 @@ fn callback_in(i: *mut In, f: &Kept, a: &mut dyn FnMut() -> Vec<V>, back: &mut d
     let mut r = called(i, &f.0, a);
     // What it changed is in memory before compiled code looks at it again.
     settle("closure", &lent, Some(&mut r));
+    // Who made it is not there any more to do that for what the closure has.
+    if unsafe { (*i).id } != f.2 && !ACTIVE.with(|c| c.borrow().iter().any(|x| unsafe { (*x.1).id } == f.2)) { let mut l = vec![]; taken_along(&f.0, &mut l); if let Err(e) = write_all(&l) { finish("closure", Err(e)); } }
     let l = looked(std::slice::from_ref(&r)); let ok = back(r); given(l);
     if !ok { panic!("rustlive: a closure returned a value of the wrong type") }
 }
@@ -1013,6 +1015,10 @@ fn settle(key: &str, lent: &[V], r: Option<&mut V>) {
     for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.forget(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
     went_by();
 }
+/// The same for what goes on when the call is over: memory gets what was changed since the last time.
+fn write_all(l: &[V]) -> R<()> { for v in l { if let V::Ext(x) = v { if x.flush().is_none() { return un(format!("writing a changed {} back{}", x.vt.rust(), missed())); } } } Ok(()) }
+/// What a closure took with it.
+fn taken_along(f: &V, l: &mut Vec<V>) { if let V::Clo(c) = f { if let Some(e) = &c.env { for v in e.borrow().iter() { match v { V::Ext(x) if !x.shared => l.push(v.clone()), V::Clo(_) => taken_along(v, l), _ => {} } } } } }
 /// The interpreter's result does not convert to what compiled code expects.
 fn wrong(key: &str) -> ! { wrong_as(key, false) }
 fn wrong_as(key: &str, had: bool) -> ! { finish_as(key, un(format!("the value it returned has an unexpected type{}", missed())), had); unreachable!() }
@@ -1052,7 +1058,7 @@ impl Entry {
         self.local = None; self.local = Some(Local::new(Some(r))); self
     }
     /// The same for a result that is an iterator: it goes on when this call is over.
-    pub fn end_iter<X>(mut self, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; match Lazy::new(self.key, { let a = std::mem::take(&mut self.args); self.run(a) }, from) { Some(x) => x, None => wrong(self.key) } }
+    pub fn end_iter<X>(mut self, from: fn(V) -> Option<X>) -> Lazy<X> { self.lazy = true; let a = std::mem::take(&mut self.args); let v = self.run(a); match Lazy::of(self.key, v, from, std::mem::take(&mut self.args)) { Some(x) => x, None => wrong(self.key) } }
     /// One argument more.
     #[inline(never)] pub fn give(&mut self, v: V) { self.args.push(v) }
 pub fn done<X>(self) -> X { let x: Option<X> = crate::made!(|p| { self.end_in(&mut |v| make_at(p, v, crate::of::table::<X>())); true }); match x { Some(x) => x, None => unreachable!() } }
@@ -1116,38 +1122,40 @@ pub fn done<X>(self) -> X { let x: Option<X> = crate::made!(|p| { self.end_in(&m
         } } }
         drop(i);
         if self.lazy && aliased() && r.is_ok() { settle_aliases(&[]); }
-        if self.lazy { for v in &lent { if let V::Ext(x) = v { x.flush(); } } } else { settle(key, &lent, r.as_mut().ok()); }
+        if self.lazy { if r.is_ok() { if let Err(e) = write_all(&lent) { r = Err(e); } self.args = lent.into_iter().filter(|v| matches!(v, V::Ext(x) if !x.shared)).collect(); } } else { settle(key, &lent, r.as_mut().ok()); }
         finish_as(key, r, self.had)
     }
 }
 /// An iterator of the interpreter, for compiled code that goes through it.
-pub struct Lazy<X> { key: &'static str, me: usize, now: RefCell<(In, It)>, from: fn(V) -> Option<X>, on: std::thread::ThreadId }
+pub struct Lazy<X> { key: &'static str, me: usize, now: RefCell<(In, It)>, from: fn(V) -> Option<X>, on: std::thread::ThreadId, /** The wrappers of the function that made it, for the types that it had. */ regs: Option<Rc<Reg>>, /** What that function was lent. It is changed whenever this goes on, and whoever has it wants to see that. */ lent: Vec<V> }
 // Compiled code may ask for an iterator that can move to another thread. It works on this one.
 unsafe impl<X> Send for Lazy<X> {}
 unsafe impl<X> Sync for Lazy<X> {}
 impl<X> Lazy<X> {
-    pub fn new(key: &'static str, v: V, from: fn(V) -> Option<X>) -> Option<Lazy<X>> {
+    pub fn new(key: &'static str, v: V, from: fn(V) -> Option<X>) -> Option<Lazy<X>> { Self::of(key, v, from, vec![]) }
+    fn of(key: &'static str, v: V, from: fn(V) -> Option<X>, lent: Vec<V>) -> Option<Lazy<X>> {
         let mut i = In::new(current(), Rc::new(Auto::default())); i.live = true;
         let it = i.to_it(v, false).ok()?;
-        Some(Lazy { key, me: cur(), now: RefCell::new((i, it)), from, on: std::thread::current().id() })
+        Some(Lazy { key, me: cur(), now: RefCell::new((i, it)), from, on: std::thread::current().id(), regs: local(), lent })
     }
     fn with<Y>(&self, f: impl FnOnce(&mut In, &mut It) -> R<Y>) -> Y {
-        let _in = within(self.me);
+        let _in = within(self.me); let _regs = Local::new(self.regs.clone());
         if self.on != std::thread::current().id() { finish(self.key, un("an iterator that moved to another thread")); }
         let mut now = self.now.borrow_mut(); let (i, it) = &mut *now;
         let run = || { let _l = lend_to(None); f(i, it) };
         let r = if room() { run() } else { roomy(run).expect("a stack") };
+        let r = r.and_then(|x| write_all(&self.lent).map(|_| x));
         match r { Ok(x) => x, Err(e) => { drop(now); finish(self.key, Err(e)); unreachable!() } }
     }
     /// All that is left, to look at it from the other end.
     fn rest<Y>(&self, f: impl FnOnce(&mut VecDeque<V>) -> Y) -> Y { self.with(|i, it| { if !matches!(it, It::Own(_)) { *it = It::Own(i.drain(it)?.into()); } let It::Own(l) = it else { unreachable!() }; Ok(f(l)) }) }
-    fn give(&self, v: Option<V>) -> Option<X> { let v = { let i = &self.now.borrow().0; i.strip(v?) }; let _in = within(self.me); match (self.from)(v) { Some(x) => Some(x), None => wrong(self.key) } }
+    fn give(&self, v: Option<V>) -> Option<X> { let v = { let i = &self.now.borrow().0; i.strip(v?) }; let _in = within(self.me); let _regs = Local::new(self.regs.clone()); match (self.from)(v) { Some(x) => Some(x), None => wrong(self.key) } }
 }
 impl<X> Iterator for Lazy<X> { type Item = X; fn next(&mut self) -> Option<X> { let v = self.with(|i, it| i.next(it)); self.give(v) } fn size_hint(&self) -> (usize, Option<usize>) { self.with(|_, it| Ok(In::hint(it))) } }
 impl<X> DoubleEndedIterator for Lazy<X> { fn next_back(&mut self) -> Option<X> { let v = self.rest(|l| l.pop_back()); self.give(v) } }
 impl<X> ExactSizeIterator for Lazy<X> { fn len(&self) -> usize { self.rest(|l| l.len()) } }
 impl<X> std::iter::FusedIterator for Lazy<X> {}
-impl<X> Clone for Lazy<X> { fn clone(&self) -> Self { let n = self.now.borrow(); let mut i = In::new(n.0.p.clone(), n.0.host.clone()); i.live = true; Lazy { key: self.key, me: self.me, now: RefCell::new((i, n.1.dup())), from: self.from, on: self.on } } }
+impl<X> Clone for Lazy<X> { fn clone(&self) -> Self { let n = self.now.borrow(); let mut i = In::new(n.0.p.clone(), n.0.host.clone()); i.live = true; Lazy { key: self.key, me: self.me, now: RefCell::new((i, n.1.dup())), from: self.from, on: self.on, regs: self.regs.clone(), lent: self.lent.clone() } } }
 /// What a function returns whose result is `impl Iterator`: what the compiled version makes, or ours.
 #[derive(Clone)]
 pub enum Either<A, B> { A(A), B(B) }

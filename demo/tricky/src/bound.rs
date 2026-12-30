@@ -128,6 +128,26 @@ impl Named { pub fn new<F: Works<A>, A>(name: &'static str, f: F) -> Named { Nam
 fn twofold(n: i64) -> i64 { n * 2 }
 fn sooner(a: i64, b: i64) -> bool { a < b }
 pub fn all_named() -> Vec<Named> { vec![Named::new("twofold", twofold), Named::new("sooner", sooner)] }
+use std::borrow::Borrow;
+pub struct Mix<'a> { key: &'a [u8], at: usize }
+impl<'a> Mix<'a> {
+    pub fn new<K: AsRef<[u8]> + ?Sized>(key: &'a K) -> Mix<'a> { Mix { key: key.as_ref(), at: 0 } }
+    pub fn mixed<'b, D>(&'b mut self, data: D) -> impl Iterator<Item = u8> + 'b where D: IntoIterator + 'b, D::Item: Borrow<u8>, D::IntoIter: 'b { data.into_iter().map(move |d| { let k = self.key[self.at % self.key.len()]; self.at += 1; d.borrow() ^ k }) }
+}
+impl Mix<'_> { pub fn plain(&mut self, data: Vec<u8>) -> impl Iterator<Item = u8> + '_ { data.into_iter().map(move |d| { let k = self.key[self.at % self.key.len()]; self.at += 1; d ^ k }) } }
+impl Mix<'_> { pub fn steps(&mut self, by: usize) -> Box<dyn FnMut() -> usize + '_> { Box::new(move || { self.at += by; self.at }) } }
+pub trait Input { fn edge(&self, i: usize) -> bool; fn size(&self) -> usize; }
+impl Input for str { fn edge(&self, i: usize) -> bool { self.is_char_boundary(i) } fn size(&self) -> usize { self.len() } }
+impl Input for [u8] { fn edge(&self, i: usize) -> bool { self.get(i).map_or(true, |b| b & 0xC0 != 0x80) } fn size(&self) -> usize { self.len() } }
+fn long_at<S: Input + ?Sized>(s: &S, i: usize) -> usize { (i + 1..=s.size()).find(|&k| s.edge(k)).map_or(1, |k| k - i) }
+pub fn before<S: Input + ?Sized>(s: &S, i: usize) -> usize { (i.saturating_sub(4)..i).rfind(|&p| s.edge(p)).filter(|&p| p + long_at(s, p) == i).unwrap_or(i - 1) }
+type Test<T> = Box<dyn Fn(&T) -> bool>;
+pub struct Fizz<T>(Vec<(Test<T>, String)>);
+impl<T: Display> Fizz<T> {
+    pub fn with<F: Fn(&T) -> bool + 'static, S: ToString>(mut self, f: F, s: S) -> Self { self.0.push((Box::new(f), s.to_string())); self }
+    pub fn apply<I: Iterator<Item = T>>(self, i: I) -> impl Iterator<Item = String> { i.map(move |x| { let s: String = self.0.iter().filter(|m| (m.0)(&x)).map(|m| m.1.as_str()).collect(); if s.is_empty() { x.to_string() } else { s } }) }
+}
+pub fn swapped(s: &str, n: usize) -> String { let mut l = s.match_indices(',').enumerate().peekable(); if l.peek().is_none() { return "-".into(); } let (mut out, mut last) = (String::new(), 0); for (i, (at, _)) in l { if n > 0 && i >= n { break; } out.push_str(&s[last..at]); out.push(';'); last = at + 1; } out.push_str(&s[last..]); out }
 pub struct Row { pub n: usize, pub l: Vec<u8> }
 impl Row { fn next(&mut self) { self.l.push(b','); } pub fn field<T: AsRef<[u8]>>(&mut self, t: T) -> usize { if self.n > 0 { self.next(); } let mut t = t.as_ref(); while !t.is_empty() { self.l.push(t[0]); t = &t[1..]; } self.n += 1; self.n } }
 pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
@@ -166,5 +186,12 @@ mod tests {
     #[test] fn sung() { let mut c = Choir::default(); c.add("tit", Bird("ti".into())).add(String::from("n"), |n| format!("<{n}>")); assert_eq!(c.share(std::rc::Rc::new(Bird("o".into()))), 1); assert_eq!(c.sing(), "tit ti. ti!: ti!ti!, n <1>. <1>: <2>, ooo."); }
     #[test] fn sorted_with() { let mut l = vec!["b", "a", "c"]; assert!(safely(&mut l, |a, b| b.cmp(a))); assert_eq!(l, ["c", "b", "a"]); assert!(!safely(&mut l, |_, _| panic!("no order"))); assert_eq!(chosen(&[1, 2, 3], |n| (*n > 1).then(|| n * 10), || 0), 20); assert_eq!(chosen(&["a"], |s| s.strip_prefix("b"), || "none"), "none"); }
     #[test] fn by_name() { let l = all_named(); assert_eq!(l.iter().map(|n| n.run(&[4])).collect::<Vec<_>>(), ["twofold: 8", "sooner: 2, not 1"]); assert_eq!(l[1].run(&[4, 5]), "sooner: 1"); }
+    #[test] fn later() {
+        let mut m = Mix::new("ab"); assert_eq!(m.mixed(&[1u8, 2, 3]).collect::<Vec<_>>(), [96, 96, 98]); assert_eq!(m.mixed(vec![1u8, 2]).map(|b| b as u32).sum::<u32>(), 99 + 99); assert_eq!(Mix::new(&[1u8]).mixed(vec![1u8, 2].iter().rev()).last(), Some(0));
+        let f = Fizz(vec![]).with(|n: &i32| n % 3 == 0, "fizz").with(|n| n % 5 == 0, "buzz"); assert_eq!(f.apply(4..7).collect::<Vec<_>>(), ["4", "buzz", "fizz"]); let f = Fizz(vec![]).with(|n: &u64| *n > 2, '+'); assert_eq!(f.apply(std::iter::successors(Some(1u64), |n| (*n < 5).then(|| n * 2)).skip(1)).collect::<String>(), "2++");
+        assert_eq!((swapped("a,b,c", 1), swapped("a,b,c", 0), swapped("a", 0)), ("a;b,c".into(), "a;b;c".into(), "-".into()));
+    }
+    #[test] fn later_plain() { let mut m = Mix::new("ab"); assert_eq!(m.plain(vec![1, 2, 3]).collect::<Vec<_>>(), [96, 96, 98]); assert_eq!(m.at, 3); m.plain(vec![1, 2]).next(); assert_eq!(m.at, 4); { let mut f = m.steps(2); f(); assert_eq!(f(), 8); } assert_eq!(m.at, 8); }
+    #[test] fn edges() { assert_eq!((before("aéb", 3), before("aéb", 1), before("aéb".as_bytes(), 3), before(&[0x80u8, 0x80][..], 2)), (1, 0, 1, 1)); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

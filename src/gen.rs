@@ -716,6 +716,8 @@ fn we_make(p: &str) -> bool {
     // As good as what it is made of.
     let of = if i < p.len() { split(&p[i + 1..p.len() - 1], ',') } else { vec![] };
     crate::lower::has_method("iter_method", &name.replace("cloned", "copied").replace("peekable", "peekable")) && of.iter().filter(|a| a.contains("::") && !a.starts_with(['&', '{', '(']) && (a.contains("iter") || a.contains("Iter") || a.starts_with("std::str::") || a.starts_with("std::ops::"))).all(|a| we_make(a))
+        // `Enumerate<Matches>`, with a `Matches` of the app: that may have come out of compiled code as a whole.
+        && !of.first().map_or(false, |a| a.starts_with(|c: char| c.is_alphabetic()) && a.len() > 2 && !a.starts_with("std::") && !a.starts_with("dyn ") && !a.starts_with("impl ") && !matches!(name.as_str(), "map" | "filter" | "filter_map" | "flat_map" | "take_while" | "skip_while" | "map_while" | "scan" | "inspect"))
 }
 /// Types the interpreter has its own version of.
 fn plain(t: &str, types: &HashSet<String>) -> bool {
@@ -1449,8 +1451,10 @@ impl Gen {
         self.may_be_large(f);
         let n = self.names(generics);
         // `list.iter().map(|x| ..).sum::<T>()`: the iterator is ours, and only the `T` can add up what comes out of it.
+        // `(0..n).rfind(|i| ..)`
+        let back = c.path.contains(" as std::iter::DoubleEndedIterator>::") && !matches!(fname, "next_back" | "nth_back") && crate::lower::has_method("iter_method", fname);
         let made = c.path.contains(" as std::iter::Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::", "std::vec::", "std::str::", "std::ops::"].iter().any(|s| p.starts_with(s)));
-        let over = c.path.contains(" as std::iter::Iterator>::") && fname != "next" && crate::lower::has_method("iter_method", fname);
+        let over = back || c.path.contains(" as std::iter::Iterator>::") && fname != "next" && crate::lower::has_method("iter_method", fname);
         let mut l = if over && matches!(fname, "sum" | "product" | "collect" | "min" | "max") && c.params.len() == 1 { if !Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.gathers(c, &n, fname)? } else { if over { return None; } if made && Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.shim(c, &n, &id, method)? };
         // `g::<T>` in here is another one than `g::<T>` in there.
         let told = Self::told(c);
