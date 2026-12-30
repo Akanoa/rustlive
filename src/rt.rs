@@ -1481,7 +1481,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             N::Call(f, _, w) if !hands(*f as usize) && (g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && !crate::sure::version(w.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key))) => {}
             N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !met(seen, *f as usize, theirs(*f as usize).own) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             // `opt(double)`: a function as a value is not a call of it.
-            N::Host(path, a, _) => { let path = by_name(path); let n = last_two(named(path).0); if !has(path, g) && !(own_frame && own_has(n)) || missing(n) || a.is_empty() && !path.starts_with("static ") && g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(path) { bad = Some(format!("uses `{}`{NEW}", said(path))); } }
+            N::Host(path, a, h) => { let path = by_name(path); let n = last_two(named(path).0); if !has(path, g) && !(own_frame && own_has(n)) || missing(n) && !crate::sure::plain(h.as_deref()) || a.is_empty() && !path.starts_with("static ") && g.statics.get(n).map_or(false, |l| l.iter().all(|s| s.n > 0)) && !g.consts.contains_key(n) && !g.known.contains(path) { bad = Some(format!("uses `{}`{NEW}", said(path))); } }
             N::Method(_, _, name, ..) if name.contains('@') => {}
             // `impl<T: Named + ?Sized> Named for Box<T>`: what is in the box may be a `dyn Named`, and then
             // nothing here can tell it from the box.

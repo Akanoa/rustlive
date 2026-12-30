@@ -693,7 +693,10 @@ impl In {
                 V::Unit
             }
             N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
-            N::Index(b, i) => { let b = self.evd(b)?; let i = self.evd(i)?; let b = if went_any() { self.d(b) } else { b }; return self.index(b, i); }
+            N::Index(b, i) => { let me = self.ev(b)?; let b = self.d(me.clone()); let i = self.evd(i)?; let b = if went_any() { self.d(b) } else { b };
+                // One of ours that is in the memory of the app: it goes there as it is.
+                if let (V::D(d), V::Ext(_)) = (&b, &me) { if self.deref_fn(d.tid).is_none() && self.p.method(&self.p.types[d.tid as usize].key, "index").is_some() { return self.user(&b, "index", vec![me, i]); } }
+                return self.index(b, i); }
             N::Part(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
                 let (V::A(a), V::Range(r)) = (&b, &i) else { return if let V::Range(_) = &i { un("a `&mut` to a part of something that is not a list") } else { self.index(b, i) } };
@@ -1042,7 +1045,7 @@ impl In {
         let own = |p: &Prog| { let mut l = p.every(&t, m).into_iter().filter(|i| p.fns[*i as usize].imp.as_ref().map_or(false, |x| x.1.is_some() && !matches!(x.0, syn::Type::Reference(_)))); match (l.next(), l.next()) { (Some(f), None) => Some(f), _ => None } };
         match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { None }) {
             // `old[i]` with an `old: Old`: the function that we are in has it for the type that this is, and only that one knows its `T`.
-            Some(f) if self.live && self.host.bound(m) && crate::prog::is_generic(&self.p.fns[f as usize]) => { let h = self.host.clone(); let mut a = args.clone(); let me = a.remove(0); match h.method_bound(self, &me, m, &mut a, None) { Some(r) => r, None => self.call(f, args) } }
+            Some(f) if self.live && self.host.bound(m) && crate::prog::is_generic(&self.p.fns[f as usize]) => { let h = self.host.clone(); let mut a = args.clone(); let me = a.remove(0); match h.method_bound(self, &me, m, &mut a, None) { Some(Err(e)) if matches!(&*e, Ctl::Unsupported(s) if s.starts_with("these arguments for ")) => self.call(f, args), Some(r) => r, None => self.call(f, args) } }
             Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
     }
     fn cast(&mut self, v: V, t: &str) -> R {

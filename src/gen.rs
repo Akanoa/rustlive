@@ -1461,7 +1461,7 @@ impl Gen {
         let of = |t: &str| t.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| generics.contains(*w)).map(String::from).collect::<HashSet<_>>();
         let out = of(&c.ret); if out.is_empty() { return false; }
         // An empty one is the same for every `T`.
-        if c.params.is_empty() && ["std::vec::Vec<", "std::option::Option<", "std::collections::", "std::marker::PhantomData<", "std::iter::Empty<"].iter().any(|s| c.ret.starts_with(s)) { return false; }
+        if (c.params.is_empty() || last_seg(&c.path) == "with_capacity") && ["std::vec::Vec<", "std::option::Option<", "std::collections::", "std::marker::PhantomData<", "std::iter::Empty<"].iter().any(|s| c.ret.starts_with(s)) { return false; }
         // The closure says it: `.map(|x| ..)`.
         if c.params.iter().any(|p| p.starts_with("{closure@") || fn_item(p).is_some()) { return false; }
         !out.is_subset(&c.params.iter().flat_map(|p| of(p)).collect())
@@ -2380,7 +2380,8 @@ impl Gen {
     fn no_way(&self, f: &FnE, from: &str, to: &str, bad: &HashSet<String>) -> Option<String> {
         if to == "*" { return Some(format!("use of a `{from}`")); }
         if to == "128" { return Some("calculations with 128 bits".into()); }
-        let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect()));
+        // `&dyn Fn(&str) + Send` is how rustc writes a `&(dyn Fn(&str) + Send)`.
+        let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).or_else(|e| { let s = no_lifetimes(from); let Some(i) = s.find("dyn ").filter(|i| !s[..*i].contains(['<', '('])) else { return Err(e) }; syn::parse_str::<Type>(&format!("{}({})", &s[..i], &s[i..])) }).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect()));
         // It has its own way for that.
         if to.contains("dyn ") && vague() { if let Some(l) = self.widened(f, from, to) { if self.has_locals(f, bad) && self.locals.borrow().get(&f.key).map_or(false, |x| x.iter().any(|x| x.id == l.id)) && !bad.contains(&format!("local {} {}", f.key, l.id)) { return None; } } }
         if to == "()" {
@@ -2406,7 +2407,8 @@ impl Gen {
         let n = self.names(HashSet::new());
         let t = |s: &str| clean(s, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok());
         let (Some(a), Some(b)) = (t(from), t(to)) else { return no };
-        if vague() { return no; }
+        let of: HashSet<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
+        if mentions(&a, &of) { return no; }
         let ways = self.ways.borrow(); let bare = |t: &Type| { let t = txt(t); t.replace(' ', "").split('<').next().unwrap().trim_start_matches("crate::").to_string() };
         if let (Type::Reference(x), Type::Reference(_)) = (&a, &b) { return if tr == "Error" || ways.contains(&format!("coerce & {tr} {}", fixed(&x.elem))) || ways.contains(&format!("dyn {tr} {}", bare(&x.elem))) { None } else { no }; }
         let w = args(&a).into_iter().next()?; let key = box_key(&b);
