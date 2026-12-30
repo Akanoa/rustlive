@@ -24,7 +24,7 @@ impl Site {
     pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| &**w != "!") && (own || self.kind == 'f') }
 }
 #[derive(Default)]
-pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
+pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
 pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>> }
 
@@ -58,6 +58,7 @@ impl Book {
         if let Some((a, b)) = self.at.get(key) { for l in self.text[*a..*b].lines() {
             if let Some((at, s)) = l.strip_prefix("c\t").and_then(site) { f.calls.entry(at).or_default().push(Rc::new(s)); }
             if let Some(l) = l.strip_prefix("d\t") { f.lost.push(l.into()); }
+            if let Some(l) = l.strip_prefix("o\t") { f.theirs.push(l.into()); }
             if let Some(l) = l.strip_prefix("v\t") { let mut p = l.splitn(4, '\t'); if let (Some(l), Some(c), Some(n), Some(t)) = (p.next(), p.next(), p.next(), p.next()) { f.vars.push((n.into(), (l.parse().unwrap_or(0), c.parse().unwrap_or(0)), t.into())); } }
         } }
         f.vars.sort_by_key(|v| v.1);

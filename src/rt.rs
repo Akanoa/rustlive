@@ -1363,7 +1363,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Vec<usize>, ours: bool) ->
     }
     if let Some(b) = &p.book { for t in b.facts(&p.fns[id].key).trees() { odd_keys(p, &t)?; } }
     if p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).writes_dyn()) { return Err("writes into something behind a `dyn`".into()); }
-    if let Some(w) = p.book.as_ref().and_then(|b| b.facts(&p.fns[id].key).lost.first().cloned()) { return Err(format!("makes {w}")); }
+    if let Some(w) = p.book.as_ref().and_then(|b| { let f = b.facts(&p.fns[id].key); f.lost.first().or_else(|| f.theirs.first().filter(|_| own_frame)).cloned() }) { return Err(format!("makes {w}")); }
     // Whoever calls it knows which closure that is, and it is not one of ours.
     if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { struct F(bool); impl<'a> syn::visit::Visit<'a> for F { fn visit_type_impl_trait(&mut self, t: &'a syn::TypeImplTrait) { self.0 |= t.bounds.iter().any(|b| if let syn::TypeParamBound::Trait(b) = b { b.path.segments.last().map_or(false, |s| matches!(s.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce")) } else { false }); } } let mut f = F(false); syn::visit::Visit::visit_type(&mut f, t); if f.0 { return Err("returns a closure".into()); } }
     // What a generic function does with its `T` needs wrappers of its own.
