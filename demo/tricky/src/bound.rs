@@ -1,0 +1,97 @@
+//! What a generic function does with its types, and nobody but its caller knows them.
+use std::collections::BTreeMap;
+use std::fmt::{self, Display, Write};
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
+use std::ops::{Add, Sub};
+use std::str::FromStr;
+
+pub trait Unit { const NAME: &'static str; const MOST: u32; type Word: Copy + Into<u64>; fn least() -> u32; fn one() -> Self where Self: Sized;
+    fn all() -> Vec<u32> { (Self::least()..Self::MOST + 1).collect() }
+    fn last() -> u32 { Self::all().into_iter().last().unwrap_or(0) }
+    fn title(&self) -> String { format!("{} to {} {}", Self::least(), Self::last(), Self::NAME) }
+}
+#[derive(Debug, PartialEq, Clone, Copy, Default)] pub struct Hour(pub u32);
+#[derive(Debug, PartialEq, Clone, Copy, Default)] pub struct Day(pub u32);
+impl Unit for Hour { const NAME: &'static str = "hours"; const MOST: u32 = 3; type Word = u8; fn least() -> u32 { 0 } fn one() -> Hour { Hour(1) } }
+impl Unit for Day { const NAME: &'static str = "days"; const MOST: u32 = 5; type Word = u16; fn least() -> u32 { 1 } fn one() -> Day { Day(1) } fn last() -> u32 { 28 } }
+impl FromStr for Hour { type Err = String; fn from_str(s: &str) -> Result<Hour, String> { s.trim_end_matches('h').parse().map(Hour).map_err(|e: std::num::ParseIntError| e.to_string()) } }
+impl FromStr for Day { type Err = u8; fn from_str(s: &str) -> Result<Day, u8> { s.trim_end_matches('d').parse().map(Day).map_err(|_| 7) } }
+impl From<Hour> for u32 { fn from(h: Hour) -> u32 { h.0 * 3600 } }
+
+pub fn both<A: Default, B: Default>() -> (B, A) { (B::default(), A::default()) }
+pub fn read<A: FromStr, B: FromStr>(s: &str, t: &str) -> (Option<A>, Option<B>) { let b = t.parse::<B>().ok(); (s.parse().ok(), b) }
+pub fn mean<U: Unit>() -> String { format!("{} {} {}", U::NAME, U::MOST, U::least()) }
+pub fn wide<U: Unit>(w: U::Word) -> u64 { let n: u64 = w.into(); n * U::MOST as u64 }
+pub fn turned<A, B: From<A>>(l: Vec<A>) -> Vec<B> { l.into_iter().map(|a| a.into()).collect() }
+pub fn total<S: std::iter::Sum<u32>>(l: &[u32]) -> S { l.iter().map(|n| n + 1).sum() }
+pub fn gathered<B: FromIterator<char>>(s: &str) -> B { s.chars().filter(|c| c.is_alphabetic()).collect() }
+pub fn apart<T: Copy + Sub<Output = T> + Add<Output = T>>(a: T, b: T) -> (T, T) { (a - b, a + b) }
+
+pub fn each<F: FnMut(&str) -> usize>(l: &[&str], mut f: F) -> Vec<usize> { let mut out = vec![]; for s in l { out.push(f(s)); } out }
+pub fn once<F>(f: F) -> String where F: FnOnce(u8, &str) -> String { let s = f(3, "x"); s + "!" }
+pub fn either(f: impl Fn(i32) -> i32, g: &dyn Fn(i32) -> i32, n: i32) -> i32 { if n > 2 { f(n) } else { g(n) } }
+pub struct Rule<F> { pub name: String, pub test: F }
+impl<F: Fn(u32) -> bool> Rule<F> { pub fn new(name: &str, test: F) -> Rule<F> { Rule { name: name.to_string(), test } } pub fn says(&self, n: u32) -> String { if (self.test)(n) { format!("{n} is {}", self.name) } else { format!("{n} is not {}", self.name) } } }
+
+pub fn longest<I: Iterator<Item = String>>(l: I) -> Option<String> { let mut best: Option<String> = None; for s in l { if best.as_ref().map_or(true, |b| b.len() < s.len()) { best = Some(s); } } best }
+pub fn joined<I>(l: I, by: &str) -> String where I: IntoIterator, I::Item: AsRef<str> { let mut out = String::new(); for (i, s) in l.into_iter().enumerate() { if i > 0 { out.push_str(by); } out.push_str(s.as_ref()); } out }
+pub struct Words<I: Iterator<Item = char>> { of: std::iter::Peekable<I>, seen: usize }
+impl<I: Iterator<Item = char>> Words<I> {
+    pub fn new(i: I) -> Self { Words { of: i.peekable(), seen: 0 } }
+    pub fn word(&mut self) -> Option<String> { while self.of.peek().map_or(false, |c| *c == ' ') { self.of.next(); } let mut out = String::new(); while let Some(c) = self.of.peek().copied() { if c == ' ' { break; } out.push(c); self.of.next(); self.seen += 1; } if out.is_empty() { None } else { Some(out) } }
+    pub fn few(&mut self, n: usize) -> String { self.of.by_ref().take(n).collect() }
+}
+impl<I: Iterator<Item = char>> Iterator for Words<I> { type Item = String; fn next(&mut self) -> Option<String> { self.word() } }
+
+pub struct Name(pub String);
+impl Hash for Name { fn hash<H: Hasher>(&self, h: &mut H) { self.0.to_lowercase().hash(h); h.write_u8(9); } }
+fn number<T: Hash>(t: &T) -> u64 { let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() }
+
+pub fn told(out: &mut dyn Write, n: i32) -> fmt::Result { out.write_str("n is ")?; write!(out, "{n}")?; if n > 9 { out.write_char('!')?; } Ok(()) }
+pub fn twice(out: &mut dyn Write, n: i32) -> fmt::Result { told(out, n)?; told(out, n + 1) }
+pub struct Pen<'a> { to: &'a mut dyn Write, deep: usize }
+impl<'a> Pen<'a> { pub fn new(to: &'a mut dyn Write) -> Pen<'a> { Pen { to, deep: 1 } } pub fn line(&mut self, s: &str) -> fmt::Result { for _ in 0..self.deep { self.to.write_char(' ')?; } writeln!(self.to, "{s}")?; self.deep += 1; Ok(()) } }
+pub fn add_to(f: &mut dyn FnMut(i32), n: i32) { for i in 0..n { f(i); } }
+pub fn first_two(l: &mut dyn Iterator<Item = u32>) -> u32 { l.next().unwrap_or(0) * 10 + l.next().unwrap_or(0) }
+
+pub struct Table<K = u8, V = String> { l: Vec<(K, V)>, _of: PhantomData<fn() -> K> }
+impl<K: Ord + Clone, V: Clone> Table<K, V> {
+    pub fn new() -> Self { Table { l: Vec::new(), _of: PhantomData } }
+    pub fn with<Q: Into<V>>(mut self, k: K, v: Q) -> Self { self.l.push((k, v.into())); self }
+    pub fn tree(&self) -> BTreeMap<K, V> { self.l.iter().cloned().collect() }
+    pub fn mapped<U, F: Fn(&V) -> U>(&self, f: F) -> Table<K, U> { Table { l: self.l.iter().map(|(k, v)| (k.clone(), f(v))).collect(), _of: PhantomData } }
+}
+pub trait Shape { type Item; fn many(&self) -> Vec<Self::Item>; }
+impl Shape for Hour { type Item = char; fn many(&self) -> Vec<char> { vec!['h'; self.0 as usize] } }
+pub struct Wrap<Item, S>(pub S, pub Item);
+impl<Item: Clone, S: Shape<Item = Item>> Wrap<Item, S> { pub fn more<T: From<u8>>(&self, n: u8) -> (Vec<Item>, T) { let mut l = self.0.many(); l.push(self.1.clone()); (l, T::from(n)) } }
+pub fn shown<T: ?Sized + Display>(t: &T) -> String { format!("<{t}>") }
+pub fn length<T: AsRef<[u8]>>(t: T) -> usize { let b = t.as_ref(); b.len() + b.iter().filter(|b| **b == b'a').count() }
+pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
+pub trait Whole { type As; fn part(self) -> Self::As; }
+impl Whole for f64 { type As = i32; fn part(self) -> i32 { (self * 10.0) as Self::As } }
+pub fn nested<T: Unit + Copy + Default + Into<u32>>(l: &[T]) -> (u32, T) { fn sum<A: Copy + Into<u32>>(l: &[A]) -> u32 { l.iter().map(|a| (*a).into()).sum() } (sum(l), T::default()) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn made() { assert_eq!(both::<u8, String>(), (String::new(), 0)); assert_eq!(both::<Vec<u8>, Option<i64>>(), (None, vec![])); }
+    #[test] fn parsed() { assert_eq!(read::<Hour, Day>("4h", "6d"), (Some(Hour(4)), Some(Day(6)))); assert_eq!(read::<u8, f64>("300", "2.5"), (None, Some(2.5))); }
+    #[test] fn constants() { assert_eq!(mean::<Hour>() + &mean::<Day>(), "hours 3 0days 5 1"); assert_eq!((wide::<Hour>(200), wide::<Day>(300)), (600, 1500)); }
+    #[test] fn defaults() { assert_eq!((Hour::all(), Day::all()), (vec![0, 1, 2, 3], vec![1, 2, 3, 4, 5])); assert_eq!((Hour(1).title(), Day(1).title()), ("0 to 3 hours".into(), "1 to 28 days".into())); }
+    #[test] fn into() { assert_eq!(turned::<Hour, u32>(vec![Hour(1), Hour(2)]), [3600, 7200]); assert_eq!(turned::<&str, String>(vec!["a"]), ["a".to_string()]); }
+    #[test] fn added() { assert_eq!(total::<u32>(&[1, 2]), 5); assert_eq!(gathered::<String>("a1b"), "ab"); assert_eq!(gathered::<Vec<char>>("a1b"), ['a', 'b']); assert_eq!(gathered::<std::collections::BTreeSet<char>>("baab").len(), 2); }
+    #[test] fn signs() { assert_eq!(apart(7u8, 2), (5, 9)); assert_eq!(apart(std::time::Duration::from_secs(3), std::time::Duration::from_secs(1)), (std::time::Duration::from_secs(2), std::time::Duration::from_secs(4))); }
+    #[test] fn called() { let mut n = 0; assert_eq!(each(&["a", "bcd"], |s| { n += s.len(); n }), [1, 4]); assert_eq!(n, 4); let s = String::from("moved"); assert_eq!(once(move |n, x| format!("{s}{n}{x}")), "moved3x!"); assert_eq!((either(|n| n * 2, &|n| n - 1, 5), either(|n| n * 2, &|n| n - 1, 1)), (10, 0)); }
+    #[test] fn in_fields() { let r = Rule::new("even", |n| n % 2 == 0); assert_eq!((r.says(4), r.says(5)), ("4 is even".into(), "5 is not even".into())); }
+    #[test] fn gone_over() { assert_eq!(longest(["ab", "abc", "b"].iter().map(|s| s.to_string())).unwrap(), "abc"); assert_eq!(longest(std::iter::empty()), None); assert_eq!(joined(["a", "b"], "-"), "a-b"); assert_eq!(joined(&vec!["x".to_string(), "y".to_string()], ""), "xy"); assert_eq!(joined("p q".split(' '), "+"), "p+q"); }
+    #[test] fn peeked() { let mut w = Words::new("one two  three".chars()); assert_eq!((w.word(), w.few(3), w.seen), (Some("one".into()), " tw".into(), 3)); assert_eq!(w.collect::<Vec<_>>(), ["o", "three"]); }
+    #[test] fn hashed() { assert_eq!(number(&Name("Ab".into())), number(&Name("aB".into()))); assert_ne!(number(&Name("Ab".into())), number(&Name("b".into()))); let mut h = std::collections::hash_map::DefaultHasher::new(); "ab".to_string().hash(&mut h); h.write_u8(9); assert_eq!(number(&Name("AB".into())), h.finish()); }
+    #[test] fn written() { let mut s = String::from("> "); twice(&mut s, 9).unwrap(); assert_eq!(s, "> n is 9n is 10!"); let mut p = Pen::new(&mut s); p.line("a").unwrap(); p.line("b").unwrap(); assert!(s.ends_with("! a\n  b\n"), "{s}"); let mut out = String::new(); sink(&mut out, "x").unwrap(); sink(&mut out as &mut dyn Write, "y").unwrap(); assert_eq!(out, "x.y."); }
+    #[test] fn lent() { let mut l = vec![]; add_to(&mut |i| l.push(i * i), 4); assert_eq!(l, [0, 1, 4, 9]); let mut i = [4u32, 2, 7].into_iter(); assert_eq!((first_two(&mut i), i.next()), (42, Some(7))); assert_eq!(first_two(&mut (1..9).filter(|n| n % 3 == 0)), 36); }
+    #[test] fn tables() { let t = Table::new().with(2, "b").with(1, "a"); assert_eq!(t.tree().into_iter().collect::<Vec<_>>(), [(1, "a".to_string()), (2, "b".to_string())]); let t = Table::<char, u64>::new().with('x', 3u32).with('a', 4u8).mapped(|n| n * 2); assert_eq!(t.tree().values().sum::<u64>(), 14); let u: Table = Table::new(); assert_eq!(u.tree().len(), 0); }
+    #[test] fn same_names() { assert_eq!(Wrap(Hour(2), 'x').more::<u64>(7), (vec!['h', 'h', 'x'], 7u64)); assert_eq!(Wrap(Hour(0), 'x').more::<char>(65), (vec!['x'], 'A')); }
+    #[test] fn no_size() { assert_eq!((shown("a"), shown(&5), shown(&"b" as &dyn Display)), ("<a>".into(), "<5>".into(), "<b>".into())); assert_eq!((length("aab"), length(vec![1u8]), length([b'a']), length(String::from("ab").as_mut_str())), (5, 1, 2, 3)); }
+    #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
+}

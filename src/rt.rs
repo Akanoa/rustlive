@@ -1253,7 +1253,13 @@ impl Host for Auto {
         if let Some(l) = local().filter(|_| !crate::sure::plain(h)) { if let Some(r) = self.call_in(&l, i, path, a, h) { return Some(r); } }
         self.call_in(&reg(), i, path, a, h)
     }
-    fn bound_for(&self, name: &str, r: &V) -> bool { local().map_or(false, |l| l.methods.get(name).and_then(|l| l.first()).map_or(false, |s| match s.fits.first() { Some(Fit::Is(t, by_ref)) => fits_at(r, *by_ref, t), _ => true })) }
+    fn bound_for(&self, i: &mut In, name: &str, r: &V) -> bool {
+        let Some(l) = local() else { return false }; let Some(s) = l.methods.get(name).and_then(|l| l.first()) else { return false };
+        let ok = |v: &V| match s.fits.first() { Some(Fit::Is(t, by_ref)) => fits_at(v, *by_ref, t), Some(Fit::By(f)) => f(v), _ => true };
+        // The same that `method_in` does with it.
+        let v = if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) };
+        ok(&v) || matches!(v, V::Ext(_)) && through(&v).map_or(false, |v| ok(&v))
+    }
     fn bound(&self, name: &str) -> bool { local().map_or(false, |r| r.methods.contains_key(name)) }
     fn method_bound(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> { local().and_then(|l| self.method_in(&l, i, r, name, a, h)) }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1322,7 +1328,6 @@ fn has(path: &str, g: &Reg) -> bool {
 /// that needs new compiled code asks for a rebuild instead of failing halfway.
 const NEW: &str = ", which no compiled code calls yet";
 fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> {
-    if let Some(w) = crate::prog::asks_type(&p.fns[id]) { return Err(format!("is generic and {w}")); }
     if lends_plain(&p.fns[id].sig) { return Err("gives a `&mut` to a plain value, which the interpreter has no address for".into()); }
     check_in(p, id, g, &mut vec![]) }
 fn lends_plain(s: &syn::Signature) -> bool {

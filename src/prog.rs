@@ -153,23 +153,6 @@ pub fn whole_again(p: &Pat) -> Option<proc_macro2::TokenStream> {
         _ => return None,
     })
 }
-/// A generic function is interpreted without knowing what `T` is. That is enough if it only
-/// passes such values on, or calls their methods. If not, this says what it asks for.
-pub fn asks_type(f: &FnE) -> Option<String> {
-    if std::env::var_os("RL_ASK").is_some() { return None; }
-    let (s, imp) = (&f.sig, f.imp.as_ref().map(|i| &i.2));
-    let l = type_params(f);
-    if l.is_empty() && !quote::quote!(#s).to_string().contains("impl ") { return None; }
-    let (g, w, args) = (&s.generics, &s.generics.where_clause, &s.inputs);
-    let (ig, iw) = (imp, imp.and_then(|g| g.where_clause.as_ref()));
-    for i in idents(quote::quote!(#g #w #args #ig #iw)) { if matches!(i.as_str(), "Hasher" | "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce" | "Future" | "IntoFuture" | "Stream" | "Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator") { return Some(format!("takes a value with `{i}`")); } }
-    let body = &f.body; let body = idents(quote::quote!(#body));
-    if let Some(i) = body.iter().find(|i| l.contains(i)) { return Some(format!("uses its type parameter `{i}`")); }
-    // The result can only be of the right type if we know which.
-    let ret = &s.output;
-    if idents(quote::quote!(#ret)).iter().any(|i| l.contains(i)) { if let Some(i) = body.iter().find(|i| matches!(i.as_str(), "parse" | "into" | "try_into" | "default" | "collect" | "sum" | "product" | "from" | "try_from" | "from_iter" | "from_str" | "deserialize" | "transmute")) { return Some(format!("makes a value of an unknown type with `{i}`")); } }
-    None
-}
 /// Tells versions of a function apart. `more`: of what comes along with it.
 pub fn finger(sig: &Signature, body: &Block, more: u64) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (quote::quote!(#sig #body).to_string(), more).hash(&mut h); h.finish() }
 /// The items of a module inside of this file, `a::b` or nothing for the file's own.

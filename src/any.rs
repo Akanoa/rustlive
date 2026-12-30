@@ -38,6 +38,21 @@ impl<X> Shape for X {
     fn fits(v: &V, by_ref: bool) -> bool { fits_at(v, by_ref, X::TABLE) }
     fn arg(v: V, mutable: bool) -> Option<Arg<X>> { Arg::of(arg_in(v, mutable, X::TABLE)) }
 }
+/// What a `&T` points to, with a `T: ?Sized`.
+#[cfg(feature = "live")]
+pub trait Behind { fn at(c: &mut crate::rt::Args, how: u32) -> Option<*mut Self>; fn fits(v: &V) -> bool; fn fits_mut(v: &V) -> bool; }
+#[cfg(feature = "live")]
+impl<X: ?Sized> Behind for X {
+    default fn at(c: &mut crate::rt::Args, how: u32) -> Option<*mut X> { if how & crate::of::MUT != 0 { c.get::<&mut X>().map(|x| x as *mut X) } else { c.get::<&X>().map(|x| x as *const X as *mut X) } }
+    default fn fits(v: &V) -> bool { <&X as Shape>::fits(v, false) }
+    default fn fits_mut(v: &V) -> bool { <&mut X as Shape>::fits(v, false) }
+}
+#[cfg(feature = "live")]
+impl<X> Behind for X {
+    fn at(c: &mut crate::rt::Args, how: u32) -> Option<*mut X> { c.at::<X>(how).map(|mut a| a.long_mut() as *mut X) }
+    fn fits(v: &V) -> bool { <X as Shape>::fits(v, true) }
+    fn fits_mut(v: &V) -> bool { <X as Shape>::fits(v, true) }
+}
 /// `self` in a default method of a trait. It need not have a size there.
 pub trait Any { fn known(&self) -> bool; fn me(&self) -> V; fn me_mut(&mut self) -> V; }
 impl<X: ?Sized> Any for X { default fn known(&self) -> bool { needs("a default method of a trait was edited, and is used by a type without a size"); false } default fn me(&self) -> V { nobody() } default fn me_mut(&mut self) -> V { nobody() } }

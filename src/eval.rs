@@ -50,7 +50,7 @@ pub trait Host {
     /// The same, but only for the type parameters at hand.
     fn bound(&self, _name: &str) -> bool { false }
     /// Is there a wrapper under this name here, and is it for such a value?
-    fn bound_for(&self, _name: &str, _r: &V) -> bool { false }
+    fn bound_for(&self, _me: &mut In, _name: &str, _r: &V) -> bool { false }
     fn method_bound(&self, _i: &mut In, _r: &V, _name: &str, _a: &mut Vec<V>, _h: Option<&syn::Type>) -> Option<R> { None }
     /// There is no wrapper for this. Try to get one; `true` means look again.
     fn missing(&self, _what: &str) -> bool { false }

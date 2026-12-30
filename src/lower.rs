@@ -852,7 +852,9 @@ impl<'p> Lw<'p> {
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
-        if let Some(w) = site.as_ref().and_then(|s| s.exact()) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{}", self.p.outside(self.module, &s))), a, h.cloned().map(Rc::new)); }
+        // `iter::repeat(x)` is ours, whatever `x` is.
+        let at = if site.as_ref().map_or(false, |s| s.exact().is_some()) { self.p.outside(self.module, &s) } else { String::new() };
+        if let Some(w) = site.as_ref().and_then(|s| s.exact().filter(|_| s.only() || !at.split('\n').next().and_then(|n| n.rsplit_once("::")).map_or(false, |(a, b)| has_static(a, b)))) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{at}")), a, h.cloned().map(Rc::new)); }
         if kind == 'w' && (s.len() < 2 || !has_static(&s[s.len() - 2], &s[s.len() - 1])) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
         // `ser::Serializer::serialize_f32(self.ser, v)`: what that looks like here is not what rustc took.
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
@@ -929,6 +931,8 @@ impl<'p> Lw<'p> {
         }
     }
     /// Which function rustc said is called here.
+    /// Nobody knows whose it is, but there may be a wrapper for this very place.
+    fn at_place(&self, place: (usize, usize)) -> Who { Who { which: self.known.get(&(place, (0, 0))).and_then(|s| s.exact().cloned()), ..Who::any() } }
     fn whose(&self, place: (usize, usize)) -> To {
         let Some(s) = self.known.get(&(place, (0, 0))) else { return To::Any };
         if s.only() { return To::Here; }
@@ -979,7 +983,7 @@ impl<'p> Lw<'p> {
         // `cow.as_ref()` as a `&str`: a text is a text.
         if a.is_empty() && matches!(name.as_str(), "as_ref" | "borrow") && self.known.get(&(place, (0, 0))).map_or(false, |s| (s.path.ends_with("AsRef<str>>::as_ref") || s.path.ends_with("Borrow<str>>::borrow")) && ["<std::string::String as", "<str as", "<std::borrow::Cow<"].iter().any(|p| s.path.starts_with(p))) { return match self.derefs(crate::sure::start(m), crate::sure::finish(m)) { Some(f) => N::Call(f, vec![r], None), None => r }; }
         // `bytes()` of a trait of ours, for a type that has one in `std` as well.
-        if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, Who::any()); } }
+        if k != crate::eval::M::Other { if let Some(t) = self.known.get(&(place, (0, 0))).filter(|s| s.path.starts_with('<')).and_then(|s| { let (t, _) = s.path.split_once(" as ")?.1.rsplit_once(">::")?; let t = t.split('<').next().unwrap(); ["", "lib::", "main::"].iter().find_map(|r| self.p.trait_named(&format!("{r}{t}"), &name)) }) { return N::Method(bx(r), crate::eval::M::Other, Rc::from(format!("{name}@{t}")), a, None, self.at_place(place)); } }
         if name == "fmt" && a.len() == 1 {
             let of = self.known.get(&(place, (0, 0))).and_then(|s| Some(s.path.split_once(" as std::fmt::")?.1.split('>').next()?.to_string())).unwrap_or_else(|| if self.key.ends_with("fmt@Debug") { "Debug" } else { "Display" }.into());
             return N::Method(bx(r), k, if of == "Display" { Rc::from("fmt") } else { Rc::from(format!("fmt {of}")) }, a, hint, Who::any());
@@ -996,7 +1000,7 @@ impl<'p> Lw<'p> {
         let to = if to == To::Any && self.known.get(&(place, (0, 0))).map_or(false, |s| s.exact().is_some()) { To::Here } else { to };
         if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| { let p = s.params.first()?; /* What changes in there, the guard has to know. */ if crate::sure::lends(p) { return None; } crate::sure::head(p) }).map(Rc::from), which: self.known.get(&(place, (0, 0))).and_then(|s| s.which.clone()), plain: self.known.get(&(place, (0, 0))).map_or(false, |s| s.plain(&self.open)), ..Who::is(to) }); }
         // Two traits have it. Rust takes the one that can be seen from here.
-        if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
+        if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, self.at_place(place)); }
         N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who::any())
     }
 

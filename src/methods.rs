@@ -25,13 +25,20 @@ impl In {
         if let (M::len, V::Ext(x), true) = (m, &r, an.is_empty()) { if let Some(n) = crate::list::count(x) { return Ok(us(n)); } }
         // Rustc said which wrapper it is, and only for the `T` at hand.
         if let Some(w) = who.which.as_ref().filter(|w| w.starts_with('=')) { let mut a = self.args(an)?; let host = self.host.clone(); return host.method_bound(self, &r, w, &mut a, said).unwrap_or_else(|| un(format!("`{name}` for this type"))); }
-        let exact = who.which.as_ref().and_then(|w| w.strip_prefix('~')).map(|w| format!("={w}")).filter(|w| self.host.bound_for(w, &r));
+        let exact = who.which.as_ref().and_then(|w| w.strip_prefix('~')).map(|w| format!("={w}")).filter(|w| { let h = self.host.clone(); h.bound_for(self, w, &r) });
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
         // `me` stays where it is in memory; `r0` is what is in it.
         let r0 = if let V::Ext(_) = &me { self.d(me.clone()) } else { me.clone() };
         // A number is where it is, for a method of ours that changes it.
         let placed = crate::value::placed(&r) && !me.is_obj(); let at = if placed { r.clone() } else { me.clone() };
+        if let Some(w) = &exact {
+            let mut a = self.args(an)?; let host = self.host.clone();
+            if let Some(r) = host.method_bound(self, &r, w, &mut a, said) { return r; }
+            let (n, tr) = name.split_once('@').map_or((&**name, None), |x| (x.0, Some(x.1)));
+            let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
+            return match tr.and_then(|tr| self.p.method_of(&t, tr, n)).or_else(|| self.p.method(&t, n)) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, n, &mut a, said).unwrap_or_else(|| un(format!("`{n}` of a type parameter"))) };
+        }
         // Several traits have it, and this is the one that is meant.
         let own; let name = if let Some((n, tr)) = name.split_once('@') {
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
@@ -53,9 +60,9 @@ impl In {
         }
         // `x.name()` with an `x: T`. A `&Own` is an `Own` here, and has a `name` of its own for rustc:
         // only what was compiled for this `T` knows.
-        if exact.is_some() || matches!(who.to, To::Bound | To::Here) && self.host.bound(name) {
+        if matches!(who.to, To::Bound | To::Here) && self.host.bound(name) {
             let mut a = self.args(an)?; let host = self.host.clone();
-            if let Some(r) = host.method_bound(self, &r, exact.as_deref().unwrap_or(name), &mut a, said) { return r; }
+            if let Some(r) = host.method_bound(self, &r, name, &mut a, said) { return r; }
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
             return match self.p.method(&t, name) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, name, &mut a, said).unwrap_or_else(|| un(format!("`{name}` of a type parameter"))) };
         }
