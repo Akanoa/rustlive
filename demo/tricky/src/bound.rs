@@ -118,6 +118,16 @@ impl Choir {
     pub fn share<V: Voice + 'static>(&mut self, v: std::rc::Rc<V>) -> usize { self.shared.push(v); self.shared.len() }
     pub fn sing(&self) -> String { self.all.iter().map(|(n, v)| format!("{n}: {}", v.say(2))).chain(self.shared.iter().map(|v| heard(&**v, 3))).collect::<Vec<_>>().join(", ") }
 }
+pub fn safely<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(l: &mut [T], f: F) -> bool { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.sort_by(f))).is_ok() }
+pub fn chosen<'a, T, O>(l: &'a [T], f: impl Fn(&'a T) -> Option<O>, or: impl FnOnce() -> O) -> O { l.iter().find_map(f).unwrap_or_else(or) }
+pub struct Named { pub name: &'static str, run: std::sync::Arc<dyn Fn(&[i64]) -> Result<i64, String> + Send + Sync> }
+pub trait Works<A>: Send + Sync + 'static { fn work(&self, a: &[i64]) -> Result<i64, String>; }
+impl<F: Fn(i64) -> R + Send + Sync + 'static, R: Into<i64>> Works<(i64,)> for F { fn work(&self, a: &[i64]) -> Result<i64, String> { if let [a] = a { Ok(self(*a).into()) } else { Err(format!("1, not {}", a.len())) } } }
+impl<F: Fn(i64, i64) -> R + Send + Sync + 'static, R: Into<i64>> Works<(i64, i64)> for F { fn work(&self, a: &[i64]) -> Result<i64, String> { if let [a, b] = a { Ok(self(*a, *b).into()) } else { Err(format!("2, not {}", a.len())) } } }
+impl Named { pub fn new<F: Works<A>, A>(name: &'static str, f: F) -> Named { Named { name, run: std::sync::Arc::new(move |a| f.work(a)) } } pub fn run(&self, a: &[i64]) -> String { match (self.run)(a) { Ok(n) => format!("{}: {n}", self.name), Err(e) => format!("{}: {e}", self.name) } } }
+fn twofold(n: i64) -> i64 { n * 2 }
+fn sooner(a: i64, b: i64) -> bool { a < b }
+pub fn all_named() -> Vec<Named> { vec![Named::new("twofold", twofold), Named::new("sooner", sooner)] }
 pub struct Row { pub n: usize, pub l: Vec<u8> }
 impl Row { fn next(&mut self) { self.l.push(b','); } pub fn field<T: AsRef<[u8]>>(&mut self, t: T) -> usize { if self.n > 0 { self.next(); } let mut t = t.as_ref(); while !t.is_empty() { self.l.push(t[0]); t = &t[1..]; } self.n += 1; self.n } }
 pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
@@ -154,5 +164,7 @@ mod tests {
     #[test] fn caught() { let mut t = Told::default(); assert_eq!(t.one(|| format!("{}", thrice(3u8))), "9"); assert_eq!(t.one(|| thrice(12u32).to_string()), "PANIC 12 is too much"); assert_eq!(t.one(|| if thrice(true) == 3 { panic!("no") } else { String::new() }), "PANIC no"); assert_eq!(t.n, 3); }
     #[test] fn deeper() { let t = Tree::Many(vec![Tree::Leaf(1), Tree::Not(Box::new(Tree::Many(vec![Tree::Leaf(5)])))]); let n = std::cell::Cell::new(0); assert!(t.any_of(|t| { n.set(n.get() + 1); matches!(t, Tree::Leaf(5)) })); assert_eq!(n.get(), 5); assert!(!t.any_of(|t| matches!(t, Tree::Leaf(2)))); }
     #[test] fn sung() { let mut c = Choir::default(); c.add("tit", Bird("ti".into())).add(String::from("n"), |n| format!("<{n}>")); assert_eq!(c.share(std::rc::Rc::new(Bird("o".into()))), 1); assert_eq!(c.sing(), "tit ti. ti!: ti!ti!, n <1>. <1>: <2>, ooo."); }
+    #[test] fn sorted_with() { let mut l = vec!["b", "a", "c"]; assert!(safely(&mut l, |a, b| b.cmp(a))); assert_eq!(l, ["c", "b", "a"]); assert!(!safely(&mut l, |_, _| panic!("no order"))); assert_eq!(chosen(&[1, 2, 3], |n| (*n > 1).then(|| n * 10), || 0), 20); assert_eq!(chosen(&["a"], |s| s.strip_prefix("b"), || "none"), "none"); }
+    #[test] fn by_name() { let l = all_named(); assert_eq!(l.iter().map(|n| n.run(&[4])).collect::<Vec<_>>(), ["twofold: 8", "sooner: 2, not 1"]); assert_eq!(l[1].run(&[4, 5]), "sooner: 1"); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

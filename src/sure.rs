@@ -27,11 +27,13 @@ impl Site {
     pub fn exact(&self) -> Option<&Rc<str>> { self.which.as_ref().filter(|_| self.kind == '?') }
     pub fn only(&self) -> bool { self.exact().map_or(false, |w| w.starts_with('=')) }
     pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| !version(w).is_empty()) && (own || self.kind == 'f') }
+    /// One of its arguments is a closure. `fns`: the `F`s of this function that are one of ours.
+    fn gets(&self, fns: &[String]) -> bool { self.params.iter().any(|p| p.contains("{closure@") || !fns.is_empty() && p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| fns.iter().any(|f| f == w))) }
     /// If it runs interpreted from here, it has the wrappers for its own types.
     pub fn framed(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| frame(w).is_some()) && (own || self.kind == 'f') }
 }
 #[derive(Default)]
-pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
+pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, /** And what cannot be made with one of ours in it. */ pub closed: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
 pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>> }
 
@@ -66,6 +68,7 @@ impl Book {
             if let Some((at, s)) = l.strip_prefix("c\t").and_then(site) { f.calls.entry(at).or_default().push(Rc::new(s)); }
             if let Some(l) = l.strip_prefix("d\t") { f.lost.push(l.into()); }
             if let Some(l) = l.strip_prefix("o\t") { f.theirs.push(l.into()); }
+            if let Some(l) = l.strip_prefix("k\t") { f.closed.push(l.into()); }
             if let Some(l) = l.strip_prefix("v\t") { let mut p = l.splitn(4, '\t'); if let (Some(l), Some(c), Some(n), Some(t)) = (p.next(), p.next(), p.next(), p.next()) { f.vars.push((n.into(), (l.parse().unwrap_or(0), c.parse().unwrap_or(0)), t.into())); } }
         } }
         f.vars.sort_by_key(|v| v.1);
@@ -376,10 +379,12 @@ impl Facts {
     /// The types of its variables. Without a name: what it gives.
     pub fn types(&self) -> impl Iterator<Item = (&str, &str)> { self.vars.iter().map(|v| (v.0.as_str(), v.2.as_str())) }
     /// Has `key` the wrappers for its types, wherever it is called here? And does it get a closure of this function each time?
-    pub fn framed(&self, key: &str, own: bool) -> (bool, bool) {
+    pub fn framed(&self, key: &str, own: bool, fns: &[String]) -> (bool, bool) {
         let mut l = self.calls.values().flatten().filter(|s| matches!(s.kind, 'f' | 'F') && s.path == key).peekable(); if l.peek().is_none() { return (false, true); }
-        l.fold((true, true), |r, s| (r.0 && s.framed(own), r.1 && s.params.iter().any(|p| p.contains("{closure@") || p.contains("fn(") && p.contains(" {"))))
+        l.fold((true, true), |r, s| (r.0 && s.framed(own), r.1 && (s.gets(fns) || s.params.iter().any(|p| p.contains("fn(") && p.contains(" {")))))
     }
+    /// A closure of ours goes to `key` somewhere here. No compiled version of it can have that.
+    pub fn hands(&self, key: &str, fns: &[String]) -> bool { self.calls.values().flatten().any(|s| matches!(s.kind, 'f' | 'F') && s.path == key && s.gets(fns)) }
     /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.
     pub fn only_ours(&self, p: &Prog, key: &str, known: Vec<String>) -> bool {
         fn ours(t: &Type, p: &Prog, known: &[String]) -> bool {
@@ -417,7 +422,7 @@ impl Facts {
     pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt" && s.kind != 'w') }
     pub fn vague(&self, p: &Prog, own: bool) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F' && !s.told(own)).filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
-    pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').filter_map(|s| s.params.first()).filter(|p| p.contains("collections::BTree")).filter_map(|p| parse(p)).collect() }
+    pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').flat_map(|s| s.params.first().filter(|p| p.contains("collections::BTree")).into_iter().chain(Some(&s.ret).filter(|r| r.contains("collections::")))).filter_map(|p| parse(p)).collect() }
     /// Methods of ours of a type with a `T`. If the interpreter has made such a value, it has to run them.
     pub fn on_own(&self, own: bool) -> Vec<&str> { let mut l: Vec<&str> = self.calls.values().flatten().filter(|s| s.kind == 'f' && !s.told(own) && s.params.first().map_or(false, |p| p.contains('<') && !p.contains("std::") && !p.contains('{'))).map(|s| s.path.as_str()).collect(); l.sort(); l.dedup(); l }
     /// Functions of ours that are called there without a word of it: `next` in a loop, `deref`, `eq`.
@@ -492,6 +497,8 @@ impl Cx<'_> {
         struct S<'a, 'b>(&'a Cx<'b>, bool); impl<'a> visit::Visit<'a> for S<'_, '_> { fn visit_type(&mut self, t: &'a Type) { if matches!(t, Type::Path(_)) && self.0.p.said(t).is_some() || matches!(t, Type::Infer(_) | Type::ImplTrait(_) | Type::TraitObject(_)) { self.1 = true; } visit::visit_type(self, t); } }
         let Type::Path(p) = t else { return None };
         if self.p.said(t).is_some() { return None; }
+        // A macro made it, and nobody here has seen what is in it.
+        if let Some(i) = p.path.get_ident().filter(|_| p.qself.is_none()) { return (i != "Self" && i != "str" && i.to_string().starts_with(char::is_uppercase) && i != "_" && !matches!(&*i.to_string(), "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo") && !crate::prog::type_params(self.f).iter().any(|g| i == g.as_str())).then_some(false); }
         if p.qself.is_some() || p.path.segments.len() < 2 || matches!(p.path.segments.last().unwrap().ident.to_string().as_str(), "Range" | "RangeInclusive" | "RangeFrom" | "RangeTo") || crate::prog::type_params(self.f).iter().any(|g| p.path.segments[0].ident == g.as_str()) { return None; }
         let mut s = S(self, false); visit::Visit::visit_type(&mut s, t); Some(!s.1)
     }
@@ -565,11 +572,18 @@ impl Cx<'_> {
     /// The type of a field of ours.
     fn field(&self, t: &Type, m: &Member) -> Option<Type> {
         if let (Type::Tuple(t), Member::Unnamed(i)) = (behind(t), m) { return t.elems.iter().nth(i.index as usize).cloned(); }
-        let t = &self.p.types[self.own(&self.leads(t))? as usize];
+        let whole = self.leads(t); let t = &self.p.types[self.own(&whole)? as usize];
         let v = t.variants.first()?;
         let i = match m { Member::Named(n) => v.fields.iter().position(|f| *n == **f)?, Member::Unnamed(i) => i.index as usize };
-        if let Some(Item::Struct(s)) = &t.src { if s.generics.type_params().next().is_some() { return Some(parse_quote!(_)); } } else { return None; }
-        Some(self.p.full_names(&t.module, &self.p.unfold(&t.module, v.ftypes.get(i)?)))
+        let Some(Item::Struct(s)) = &t.src else { return None }; let full = |x: &Type| self.p.full_names(&t.module, &self.p.unfold(&t.module, x)); let x = v.ftypes.get(i)?;
+        let names: Vec<String> = s.generics.type_params().map(|g| g.ident.to_string()).collect(); if names.is_empty() { return Some(full(x)); }
+        // A `T` is what it is in this one.
+        let Type::Path(w) = &whole else { return Some(parse_quote!(_)) };
+        let given: Vec<Type> = match &w.path.segments.last()?.arguments { syn::PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let syn::GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] };
+        if given.len() != names.len() { return Some(parse_quote!(_)); }
+        let (mut there, mut back) = (HashMap::new(), HashMap::new());
+        for (k, (n, g)) in names.iter().zip(&given).enumerate() { let id = quote::format_ident!("GIVEN{k}__"); there.insert(n.clone(), id.to_token_stream()); back.insert(id.to_string(), g.to_token_stream()); }
+        Some(crate::prog::subst(&full(&crate::prog::subst(x, &there)), &back))
     }
     /// What a method gives, if we know who runs it.
     fn method(&self, t: &Type, name: &str, told: bool) -> std::result::Result<Option<Type>, String> {

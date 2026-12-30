@@ -42,7 +42,7 @@ pub trait Host {
     fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }
     /// Could this function be interpreted?
-    fn may(&self, _p: &Prog, _id: usize, _own: bool) -> bool { false }
+    fn may(&self, _p: &Prog, _id: usize, _own: bool) -> Result<(), String> { Err(String::new()) }
     /// Runs compiled code of the app, which may call a closure that it is given.
     fn give(&self, _i: &mut In, f: Native, a: Vec<V>) -> Option<V> { crate::rt::give(f, a) }
     /// Has a wrapper for a method of this name.
@@ -152,7 +152,7 @@ impl In {
             if aliased() { settle_aliases(&a); }
             if let Some(r) = h.instance(self, id, &key, &a, which.as_deref()) { if let Ok(r) = &r { self.back(back, r)?; } self.stack.truncate(nb); return r; }
             // It has something that only we can have. Nobody has checked if we can run it, unless it was edited.
-            if !edited && which.is_some() && !h.may(&self.p, id as usize, frame.is_some()) { return un(format!("passing these values to the compiled `{key}`{}", crate::rt::missed())); }
+            if !edited && which.is_some() { if let Err(e) = h.may(&self.p, id as usize, frame.is_some()) { return un(format!("passing these values to the compiled `{key}`{}, which {e}", crate::rt::missed())); } }
         }
         if generic { let _frame = self.host.frame(frame.as_deref()); return self.run(id, nb); }
         let f = &self.p.fns[id as usize];
@@ -164,7 +164,7 @@ impl In {
             let r = self.host.clone().give(self, n, a.clone()); if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { self.back(back, r)?; }
             // Compiled code cannot have what we made ourselves, a closure in a struct, say. If
             // nothing is gone yet, we can as well go on in there.
-            if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize, true) { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
+            if r.is_none() && a.iter().all(crate::rt::intact) && self.host.may(&self.p, id as usize, true).is_ok() { crate::rt::missed(); self.stack.extend(had); return self.run(id, nb); }
             return match r { Some(_) if lost() => un(format!("what the compiled `{}` changed", self.p.fns[id as usize].key)), Some(v) => Ok(v), None => un(format!("passing these values to the compiled `{}`{}", self.p.fns[id as usize].key, crate::rt::missed())) };
         } }
         self.run(id, nb)
