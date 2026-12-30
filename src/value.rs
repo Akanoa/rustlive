@@ -1135,6 +1135,11 @@ fn way(t: u32, what: u8) -> bool { t > ERROR && WAYS.with(|w| w.borrow().get(cra
 pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o.replace((false, false, false))); let x = f(); let now = ODD.with(|o| o.replace(was)); if now.0 || now.1 { None } else { Some(x) } }
 /// Keys of a map that is in their order, which is not ours.
 pub fn ranked(k: &V) { let k = if let V::Ext(x) = k { x.open() } else { Some(k.clone()) }; if let Some(V::D(d)) = k { if way(d.tid, crate::prog::ORD | crate::prog::NO_ORD) && !way(d.tid, crate::prog::FULL_ORD) { ODD.with(|o| o.set((true, o.get().1, true))); } } }
+/// Is this a key that a map of ours would not find, or not have in its place?
+pub fn own_key(k: &V, sorted: bool) -> bool {
+    if matches!(k, V::Int(..) | V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_)) { return false; }
+    plainly(|| { if sorted { ranked(k); } let k = K(k.clone()); let _ = k.cmp(&k); }).is_none()
+}
 /// The order of two values, if all of it is derived.
 pub fn ordered(a: &V, b: &V) -> Option<Ordering> { let was = ODD.with(|o| o.replace((false, false, false))); let x = cmp_v(a, b); let now = ODD.with(|o| o.replace(was)); if now == (false, false, false) { Some(x) } else { None } }
 thread_local!(static UNSEEN: Cell<bool> = const { Cell::new(false) });

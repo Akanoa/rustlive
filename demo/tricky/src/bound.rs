@@ -194,6 +194,14 @@ impl Boxed { pub fn new(label: Label, by: impl Into<Share>) -> Boxed { Boxed { l
 #[derive(Clone, Debug)] pub struct Told2 { value: String, exact: bool }
 impl Shelf { pub fn format<T: std::fmt::Display>(&self, empty: &str, sep: &T) -> Result<Told2, String> { if self.items.is_empty() { return Err(empty.into()); } Ok(Told2 { exact: self.items.iter().all(|b| b.exact), value: self.items.iter().map(|b| format!("{}{}{}{sep}", b.label.front, b.label.name, b.by.0.len() + b.label.of.len())).collect() }) }
     pub fn all<T: std::fmt::Display>(l: std::collections::HashMap<String, Share>, sep: &T) -> Result<String, String> { let mut v: Vec<_> = l.into_iter().map(|(k, a)| Boxed::new(Label::new(k), a)).collect(); v.sort_by(|a, b| a.label.name.cmp(&b.label.name)); Ok(Self { items: v }.format("none", sep)?.value) } }
+/// A key that is equal in its own way.
+#[derive(Clone, Debug)] pub enum Key2 { Num(u32), Text(String) }
+impl Key2 { fn text(&self) -> String { match self { Key2::Num(n) => n.to_string(), Key2::Text(t) => t.to_lowercase() } } }
+impl PartialEq for Key2 { fn eq(&self, o: &Key2) -> bool { self.text() == o.text() } } impl Eq for Key2 {}
+impl std::hash::Hash for Key2 { fn hash<H: std::hash::Hasher>(&self, h: &mut H) { self.text().hash(h) } }
+pub fn by_key(l: &[&str]) -> Result<std::collections::HashMap<Key2, usize>, String> { let mut m = std::collections::HashMap::new(); for t in l { if t.is_empty() { return Err("empty".into()); } *m.entry(t.parse().map_or_else(|_| Key2::Text(t.to_string()), Key2::Num)).or_insert(0) += 1; } Ok(m) }
+pub fn keyed<F: Fn(&[&str]) -> R, R>(f: F, l: &[&str]) -> R { f(l) }
+pub fn found(l: &[&str]) -> Result<(usize, Option<usize>), String> { let mut m = by_key(l)?; m.insert(Key2::Text("7".into()), 70); let n = m.get(&Key2::Text("AB".into())).copied(); Ok((m.len(), n)) }
 pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
 impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
@@ -313,5 +321,6 @@ mod tests {
     #[test] fn compared_inside() { assert!(is_two(&Share(Count::Few(2), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(3), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(1), Count::Few(1)))); assert!(!is_two(&Share(Count::Few(2), Count::Few(9)))); }
     #[test] fn out_of_a_map() { let l: std::collections::HashMap<String, Share> = [("b".to_string(), Share(Count::Many(vec![7; 3]), Count::Few(1))), ("a".to_string(), Share(Count::Few(1), Count::Many(vec![8; 2])))].into(); let l = portions(l); assert_eq!(format!("{l:?}"), r#"[Portion { of: "a", by: Share(Few(1), Many([8, 8])) }, Portion { of: "b", by: Share(Many([7, 7, 7]), Few(1)) }]"#); assert_eq!(portion(2).by.0.len(), 2); }
     #[test] fn on_a_shelf() { let l = |n: u8| (0..n).map(|i| (format!("k{i}"), Share(Count::Many(vec![7; i as usize + 1]), Count::Few(1)))).collect::<std::collections::HashMap<_, _>>(); for (n, r) in [(3, Ok("k02;k13;k24;")), (1, Ok("k02;")), (2, Ok("k02;k13;")), (0, Err("none"))] { assert_eq!(Shelf::all(l(n), &';').as_deref().map_err(|e| &**e), r); } assert_eq!(Boxed::new(Label::new("a".into()), 1).by.0.len(), 1); }
+    #[test] fn keys_of_their_own() { let l = ["ab", "Ab", "7", "07"]; let m = keyed(by_key, &l).unwrap(); assert_eq!((m.len(), m[&Key2::Text("aB".into())], m[&Key2::Text("7".into())]), (2, 2, 2)); assert!(keyed(by_key, &[""]).is_err()); assert_eq!(found(&l), Ok((2, Some(2)))); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

@@ -233,7 +233,8 @@ unsafe fn array_make(p: *mut (), v: V, vt: &'static Vt) -> bool {
     let Some(l) = list_of(v) else { return false }; let (r, n) = (vt.row.as_ref().unwrap(), vt.row.as_ref().unwrap().len(p)); if l.len() != n { return false; }
     all_at(l.into_iter().enumerate().map(|(i, v)| (r.at(p, i) as *mut (), r.e.vt, v)))
 }
-unsafe fn book_to(p: *mut (), vt: &'static Vt) -> V { let b = vt.book.as_ref().unwrap(); let l = b.empty(p); if b.sorted { tree_v(l, b.set) } else { map_v(l, b.set) } }
+/// What its keys are equal by, or their order, may be something that only compiled code knows. Then it stays a map of the app.
+unsafe fn book_to(p: *mut (), vt: &'static Vt) -> V { let b = vt.book.as_ref().unwrap(); let mut own = false; b.each(p, &mut |k, _| own = own || crate::value::own_key(&k, b.sorted)); if own { return Ext::moved(p, vt); } let l = b.empty(p); if b.sorted { tree_v(l, b.set) } else { map_v(l, b.set) } }
 unsafe fn book_make(p: *mut (), v: V, vt: &'static Vt) -> bool {
     if is_a(&v, vt) { return whole_at(p, &v, vt); }
     let b = vt.book.as_ref().unwrap();
