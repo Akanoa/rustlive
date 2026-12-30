@@ -74,7 +74,10 @@ def main():
     d, n, args = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 20, sys.argv[3:]
     if not os.path.isdir(d):
         sys.path.insert(0, os.path.join(ROOT, 'projects')); import run as projects
-        global SHAKY; SHAKY = [projects.tests(k, d) for k in ('timed', 'broken')]; d = projects.fetch(projects.projects()[d])
+        global SHAKY; SHAKY = [projects.tests(k, d) for k in ('timed', 'broken')]; at = projects.fetch(projects.projects()[d])
+        # With `insta`, a snapshot that is not right lets others fail that are compared at the same time.
+        if d == 'tera' and '--' not in args: args += ['--', '--test-threads=1']
+        d = at
     live, cargo = [RUSTLIVE, 'hybrid', '.', 'test', *args], ['cargo', 'test', *(args if any(a.startswith('--') for a in args) else ['--tests', *args])]
     files = [f for f in sorted(glob.glob(d + '/**/src/**/*.rs', recursive=True) if os.environ.get('ALL') else glob.glob(d + '/src/**/*.rs', recursive=True)) if not re.search(r'(^|/)(target|tests)/', os.path.relpath(f, d))]
     rnd, all_ = random.Random(SEED), []
