@@ -454,7 +454,11 @@ thread_local!(static OPEN: std::cell::RefCell<HashSet<String>> = Default::defaul
 /// Type parameters that have a name where the code will stand, while this is alive.
 struct Open;
 impl Open { fn new(l: HashSet<String>) -> Open { OPEN.with(|o| *o.borrow_mut() = l); Open } }
-impl Drop for Open { fn drop(&mut self) { OPEN.with(|o| o.borrow_mut().clear()); } }
+impl Drop for Open { fn drop(&mut self) { OPEN.with(|o| o.borrow_mut().clear()); LARGE.with(|o| o.borrow_mut().clear()); } }
+thread_local!(static LARGE: std::cell::RefCell<HashSet<String>> = Default::default());
+/// A pointer to a `T: ?Sized`. The pointer has a size, so that is what we take.
+fn large(t: &Type) -> bool { matches!(t, Type::Reference(r) if LARGE.with(|o| { let o = o.borrow(); !o.is_empty() && matches!(&*r.elem, Type::Path(p) if p.path.get_ident().map_or(false, |i| o.contains(&i.to_string()))) })) }
+fn pointer(t: &Type) -> String { let Type::Reference(r) = t else { return txt(t) }; format!("&{}{}", if r.mutability.is_some() { "mut " } else { "" }, txt(&r.elem)) }
 /// Then only the compiled code will know what this type is, and finds out by itself: `any.rs`.
 fn open(t: &impl ToTokens) -> bool { OPEN.with(|o| mentions(t, &o.borrow())) }
 /// A map with a hasher of its own. Its shape is that of all maps, and rustc knows the rest.
@@ -576,7 +580,7 @@ fn giveable(t: &Type) -> bool {
     let a = args(t);
     match t {
         Type::Paren(p) => return giveable(&p.elem), Type::Group(p) => return giveable(&p.elem),
-        Type::Reference(r) => return if r.mutability.is_none() && (matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") || dynamic(&r.elem)) { true } else { match &*r.elem { Type::Slice(s) => r.mutability.is_none() && giveable(&s.elem), e => matches!(e, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(e) && !matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr" | "CStr") && (!shape(e) || giveable(e)) } },
+        Type::Reference(r) => return if r.mutability.is_none() && matches!(ty_name(&r.elem).as_str(), "str" | "Path" | "OsStr") || dynamic(&r.elem) { true } else { match &*r.elem { Type::Slice(s) => r.mutability.is_none() && giveable(&s.elem), e => matches!(e, Type::Path(_) | Type::Tuple(_) | Type::Array(_)) && !boxed(e) && !matches!(ty_name(e).as_str(), "str" | "Path" | "OsStr" | "CStr") && (!shape(e) || giveable(e)) } },
         Type::Array(s) => return giveable(&s.elem), Type::Tuple(p) => return p.elems.iter().all(giveable), Type::BareFn(_) => return true,
         Type::Never(_) | Type::ImplTrait(_) | Type::TraitObject(_) | Type::Slice(_) => return false,
         _ => {}
@@ -617,6 +621,7 @@ fn fit_of(t: &Type, by_ref: bool) -> (String, bool) {
 fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> { told(t).then(|| { let (t, by_ref) = fit_of(t, by_ref); format!("rt::fits_at({v}, {by_ref}, {t})") }) }
 /// The same for an argument, as data.
 fn fit(t: &Type) -> Option<String> {
+    if large(t) { return Some(format!("rt::Fit::Is(<{} as ::rustlive::any::Shape>::TABLE, false)", pointer(t))); }
     if let Type::Reference(r) = t { if r.mutability.is_some() && dynamic(&r.elem) && !formatter(t) { return Some(format!("rt::Fit::By(rt::Args::is_dynamic::<{}>)", fixed(&r.elem))); } }
     if formatter(t) { return Some("rt::Fit::Fmt".into()); } if !told(t) { return None; }
     let (f, by_ref) = fit_of(t, false);
@@ -649,6 +654,7 @@ enum For { Call, Result, Ever }
 /// Gets argument `i` out of `c: rt::Args`, and the expression to pass.
 fn arg(t: &Type, i: usize, long: For) -> Option<(String, String)> {
     let own = |t: &Type| giveable(t).then(|| (format!("let a{i} = ::rustlive::or_no!(c.get::<{}>()); ", name(t)), format!("a{i}")));
+    if large(t) { return Some((format!("let a{i} = ::rustlive::or_no!(c.get::<{}>()); ", pointer(t)), format!("a{i}"))); }
     let Type::Reference(r) = t else { return own(t) };
     let e = &*r.elem;
     let mu = r.mutability.is_some();
@@ -1288,6 +1294,7 @@ impl Gen {
             else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && !as_trait(&c.path).map_or(false, |t| generics.contains(t.0) || t.0.starts_with('<')) && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
             else { if builtin(c, fname, method, &self.types) { return None; } id };
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
+        self.may_be_large(f);
         let n = self.names(generics);
         // `list.iter().map(|x| ..).sum::<T>()`: the iterator is ours, and only the `T` can add up what comes out of it.
         let made = c.path.contains(" as std::iter::Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::", "std::vec::", "std::str::", "std::ops::"].iter().any(|s| p.starts_with(s)));
@@ -1308,6 +1315,11 @@ impl Gen {
         let Some(t) = clean(p, &n, true).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { return };
         let mut l = Self::next_of(&t); l.id = l.id.replacen("next ", "method next ", 1);
         if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); }
+    }
+    fn may_be_large(&self, f: &FnE) {
+        let mut l: HashSet<String> = crate::prog::no_size(f).iter().map(|n| ours(n)).collect();
+        if f.of_trait.is_some() && !self.p.sized(f.key.rsplit_once("::").map_or("", |k| k.0)) && !txt(&f.sig.generics.where_clause).contains("Self : Sized") { l.insert(ours("Self")); }
+        LARGE.with(|o| *o.borrow_mut() = l);
     }
     /// `.sum::<T>()` of what comes out of an iterator, whoever made that.
     fn gathers(&self, c: &Call, n: &Names, fname: &str) -> Option<Line> {
@@ -1868,6 +1880,7 @@ impl Gen {
         let c = Call { file: vars.first()?.file.clone(), line: from.0, col: from.1, end: (0, 0), params, ret, path, wild: false };
         let generics = self.generics(&c.file, (c.line, c.col));
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
+        self.may_be_large(f);
         let n = self.names(generics);
         self.shim(&c, &n, &format!("fn {}", f.key), false)
     }

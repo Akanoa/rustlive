@@ -114,6 +114,16 @@ pub fn bounds(f: &FnE) -> Vec<(String, Vec<String>)> {
     }
     out.extend(impl_params(f).into_iter().map(|(t, n)| (n, names(&t.bounds)))); out
 }
+/// Those that may have no size.
+pub fn no_size(f: &FnE) -> Vec<String> {
+    let maybe = |b: &punctuated::Punctuated<TypeParamBound, Token![+]>| b.iter().any(|b| matches!(b, TypeParamBound::Trait(t) if matches!(t.modifier, TraitBoundModifier::Maybe(_))));
+    let mut out = vec![];
+    for g in f.imp.iter().map(|i| &i.2).chain(f.of_trait.iter().map(|t| &t.1)).chain([&f.sig.generics]) {
+        out.extend(g.type_params().filter(|t| maybe(&t.bounds)).map(|t| t.ident.to_string()));
+        for w in g.where_clause.iter().flat_map(|w| &w.predicates) { if let WherePredicate::Type(w) = w { if let Type::Path(p) = &w.bounded_ty { if let Some(i) = p.path.get_ident().filter(|_| maybe(&w.bounds)) { out.push(i.to_string()); } } } }
+    }
+    out.extend(impl_params(f).into_iter().filter(|(t, _)| maybe(&t.bounds)).map(|(_, n)| n)); out
+}
 /// Is there a `T: ?Sized` in it?
 pub fn unsized_params(f: &FnE) -> bool {
     let maybe = |b: &TypeParamBound| matches!(b, TypeParamBound::Trait(t) if matches!(t.modifier, TraitBoundModifier::Maybe(_)));
