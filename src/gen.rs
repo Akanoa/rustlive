@@ -617,6 +617,7 @@ fn fit_of(t: &Type, by_ref: bool) -> (String, bool) {
 fn fits(t: &Type, v: &str, by_ref: bool) -> Option<String> { told(t).then(|| { let (t, by_ref) = fit_of(t, by_ref); format!("rt::fits_at({v}, {by_ref}, {t})") }) }
 /// The same for an argument, as data.
 fn fit(t: &Type) -> Option<String> {
+    if let Type::Reference(r) = t { if r.mutability.is_some() && dynamic(&r.elem) && !formatter(t) { return Some(format!("rt::Fit::By(rt::Args::is_dynamic::<{}>)", fixed(&r.elem))); } }
     if formatter(t) { return Some("rt::Fit::Fmt".into()); } if !told(t) { return None; }
     let (f, by_ref) = fit_of(t, false);
     Some(if matches!(t, Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "Vec" && matches!(&*r.elem, Type::Path(_))) { format!("rt::Fit::Grows({f})") } else { format!("rt::Fit::Is({f}, {by_ref})") })
@@ -668,7 +669,8 @@ fn arg(t: &Type, i: usize, long: For) -> Option<(String, String)> {
         else if let Type::BareFn(_) = e { (format!("at::<{}>({})", name(e), how(MADE)), false) }
         else if shape(e) || boxed(e) || matches!(ty_name(e).as_str(), "Range" | "RangeInclusive") || ty_name(e) == "Cow" && args(e).first().map_or(false, |x| matches!(ty_name(x).as_str(), "str" | "Path" | "OsStr")) { if !giveable(e) { return None; } (format!("at::<{}>({})", name(e), how(MADE | moved(e))), false) }
         else if let Type::Reference(_) = e { (format!("at::<{}>({})", name(e), how(VAGUE)), false) }
-        else if let Type::TraitObject(_) | Type::ImplTrait(_) = e { return None }
+        else if dynamic(e) { (format!("dynamic::<{}>()", fixed(e)), false) }
+        else if let Type::ImplTrait(_) = e { return None }
         else { (format!("at::<{}>({})", name(e), how(0)), false) };
     Some((get(f), match long { For::Call => format!("&{m}*{}a{i}", if deref { "*" } else { "" }), _ => format!("{}a{i}.long{}(){}", if deref { "::core::ops::Deref::deref(" } else { "" }, if mu { "_mut" } else { "" }, if deref { ")" } else { "" }) }))
 }
@@ -792,8 +794,10 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
         if rest.starts_with("::") && n > 0 { out.push_str("::"); rest = &rest[2..]; } else { break; }
     }
     // `a\n // why\n .b()`, or the dot at the end of the line before. But not that of a comment.
-    let before = || src[..line - 1].iter().rev().map(|l| l.split("//").next().unwrap_or("").trim_end()).find(|l| !l.is_empty()).map_or(false, |l| l.ends_with('.'));
-    Some((out, l[..i].trim_end().ends_with('.') || l[..i].trim().is_empty() && before()))
+    let before = || src[..line - 1].iter().rev().map(|l| l.split("//").next().unwrap_or("").trim_end()).find(|l| !l.is_empty()).map_or(false, |l| l.ends_with('.') && !l.ends_with(".."));
+    // `0..last()` is not a method.
+    let dot = |l: &str| l.ends_with('.') && !l.ends_with("..");
+    Some((out, dot(l[..i].trim_end()) || l[..i].trim().is_empty() && before()))
 }
 
 /// Is there another way to write the wrapper that rustc took?
@@ -926,7 +930,9 @@ impl Gen {
             if fname == "write_fmt" {
                 let local = self.local(c, lines.get(c.file.as_str()).map_or(&[][..], |l| l));
                 if let Some((key, l)) = local { if seen.insert(format!("{key} {}", l.id)) { self.locals.borrow_mut().entry(key).or_default().push(l); } continue; }
-                if let Some(l) = self.written(c, &n) { if seen.insert(l.id.clone()) { out.push(l); } }
+                let l = self.written(c, &n);
+                if c.path.starts_with("<dyn ") { note(if l.is_some() { 'w' } else { 'g' }, l.as_ref().map_or("", |l| &l.id)); }
+                if let Some(l) = l { if seen.insert(l.id.clone()) { out.push(l); } }
                 continue;
             }
             let Some(src) = lines.get(c.file.as_str()) else { continue };
@@ -1129,6 +1135,17 @@ impl Gen {
             // An enum of ours is known to the interpreter, unless a derive macro made it.
             let made = k.path.rsplit_once("::").map_or(false, |x| ["", "lib::", "main::"].iter().all(|r| { let n = format!("{r}{}", x.0); !self.p.mods.contains(&n) && self.p.tnames.get(&n).map_or(true, |i| self.p.types[*i as usize].src.is_none()) }));
             let ours = self.is_app(&k.path) && !made;
+            let open = self.generics(&k.file, (k.line, k.col));
+            if k.path.starts_with('<') && k.path.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)) {
+                let file = self.file(&k.file);
+                let Some(f) = self.p.fns.iter().filter(|f| *f.file == file && extent(f).0 <= (k.line, k.col) && (k.line, k.col) <= extent(f).1).last().filter(|f| f.sig.asyncness.is_none() && !self.plain(f) && self.loose(f).is_some() && self.p.mods.contains(&f.module)) else { continue };
+                let _open = Open::new(open.iter().map(|g| crate::gen::ours(g)).collect()); let n = self.names(open);
+                let (Some(t), Some(p)) = (clean(&k.ty, &n, true).and_then(|t| syn::parse_str::<Type>(&t).ok()), clean(&k.path, &n, true)) else { continue };
+                let name = self.outside(&k.file, (k.line, k.col), &id);
+                let l = Line { id: format!("value {}", name.replace('\n', " ")), code: format!("r.value({name:?}, {});", value_of(&out_v(&t, &p))), alt: None };
+                if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); }
+                continue;
+            }
             // `Self::Red` means something else in every `impl`.
             let id = match id.strip_prefix("Self::") { Some(n) => { let file = self.file(&k.file); let Some(i) = self.p.fns.iter().find(|f| *f.file == file && extent(f).0 <= (k.line, k.col) && (k.line, k.col) <= extent(f).1).and_then(|f| f.imp.as_ref()) else { continue }; format!("{}::{n}", ty_name(&i.0)) } _ => id };
             if id.rsplit("::").next() != Some(last_seg(&k.path)) || ours { continue; }
@@ -1258,7 +1275,7 @@ impl Gen {
         if !self.vague(c, &generics) { return None; }
         let file = self.file(&c.file);
         let f = self.p.fns.iter().filter(|f| *f.file == file && extent(f).0 <= (c.line, c.col) && (c.line, c.col) <= extent(f).1).last()?;
-        if f.sig.asyncness.is_some() || f.of_trait.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
+        if f.sig.asyncness.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
         let fname = last_seg(&c.path);
         if fname == "write_fmt" { let _open = Open::new(generics.iter().map(|g| ours(g)).collect()); let n = self.names(generics); return Some((f.key.clone(), self.written(c, &n)?)); }
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
@@ -1267,16 +1284,18 @@ impl Gen {
         if !of_fn && id.rsplit("::").next() != Some(fname) { return None; }
         let id = if of_fn { id } else if self.is_app(&c.path) && !self.macro_made(&c.path) { format!("fn {}", self.own_generic(&c.path)?) }
             // `<&mut Serializer<W> as serde::Serializer>::serialize_f64`, which is ours as well.
-            else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
+            // What `T::name()` is, only the `T` says, even if the trait has one of its own.
+            else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && !as_trait(&c.path).map_or(false, |t| generics.contains(t.0) || t.0.starts_with('<')) && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
             else { if builtin(c, fname, method, &self.types) { return None; } id };
-        let asks = !of_fn && Self::asks(c, &generics);
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         let n = self.names(generics);
-        let mut l = self.shim(c, &n, &id, method)?;
+        // `list.iter().map(|x| ..).sum::<T>()`: the iterator is ours, and only the `T` can add up what comes out of it.
+        let made = c.path.contains(" as std::iter::Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::", "std::vec::", "std::str::", "std::ops::"].iter().any(|s| p.starts_with(s)));
+        let mut l = if made && matches!(fname, "sum" | "product" | "collect" | "min" | "max") && c.params.len() == 1 { self.gathers(c, &n, fname)? } else { if made && Self::asks(c, &self.generics(&c.file, (c.line, c.col))) { return None; } self.shim(c, &n, &id, method)? };
         // `g::<T>` in here is another one than `g::<T>` in there.
         let told = Self::told(c);
         let mut x = Some(&mut l); while let Some(l) = x { if l.id.starts_with("gen ") { l.code = l.code.replacen(&version(&l.id), &version(&format!("{} {}", f.key, l.id)), 1); if !told { l.code = only_there(&l.code); } } x = l.alt.as_deref_mut(); }
-        if asks { let mut x = Some(&mut l); while let Some(l) = x { let v = version(&format!("{} {}", f.key, l.id)); for k in ["method", "stat"] { if let Some(r) = l.code.strip_prefix(&format!("r.{k}(")) { l.code = format!("r.{k}_as(\"={v}\", {r}"); break; } } x = l.alt.as_deref_mut(); } }
+        if !of_fn { let mut x = Some(&mut l); while let Some(l) = x { let v = version(&format!("{} {}", f.key, l.id)); for k in ["method", "stat"] { if let Some(r) = l.code.strip_prefix(&format!("r.{k}(")) { l.code = format!("r.{k}_as(\"={v}\", {r}"); break; } } x = l.alt.as_deref_mut(); } }
         Some((f.key.clone(), l))
     }
     /// The `next` of something with a `T` in it that only compiled code has. `lent`: somebody else made it, whatever it is.
@@ -1289,6 +1308,12 @@ impl Gen {
         let Some(t) = clean(p, &n, true).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { return };
         let mut l = Self::next_of(&t); l.id = l.id.replacen("next ", "method next ", 1);
         if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); }
+    }
+    /// `.sum::<T>()` of what comes out of an iterator, whoever made that.
+    fn gathers(&self, c: &Call, n: &Names, fname: &str) -> Option<Line> {
+        let t = |s: &str| clean(s, n, true).and_then(|t| syn::parse_str::<Type>(&t).ok());
+        let (item, ret) = (t(&self.item_of(&c.params[0])?)?, t(&c.ret)?); let (i, r) = (name(&item), name(&ret));
+        Some(Line { id: format!("method {fname} {i} -> {r}"), code: format!("r.method(Shim {{ name: {fname:?}, args: \"\", ret: \"\", full: {:?}, n: 1, loose: false, fits: &[rt::Fit::All], call: {} }});", crate::prog::norm(&ret), native(&format!("{}let a0 = ::rustlive::or_no!(::rustlive::any::goes_over::<{i}>(::rustlive::or_no!(c.next()))); let r: {r} = ::std::iter::Iterator::{fname}(a0); Some({})", begin(false), out_v(&ret, "r")))), alt: None })
     }
     /// What code at this place means by `id`: see `Prog::outside`.
     fn outside(&self, file: &str, at: At, id: &str) -> String {
@@ -1860,9 +1885,19 @@ impl Gen {
         }
         let with: HashMap<String, TokenStream> = crate::prog::type_params(f).iter().map(|t| (t.clone(), quote::format_ident!("{}", ours(t)).to_token_stream())).collect();
         let (g, ig) = (&f.sig.generics, f.imp.as_ref().map(|i| &i.2));
+        let of = f.of_trait.as_ref().map(|t| &t.1); let ig = ig.or(of);
         let mut all: Vec<&GenericParam> = ig.iter().flat_map(|g| &g.params).chain(&g.params).collect();
         all.sort_by_key(|p| !matches!(p, GenericParam::Lifetime(_)));
         let params = all.iter().map(|p| { let mut p = (*p).clone(); if let GenericParam::Type(t) = &mut p { t.default = None; t.eq_token = None; } renamed(p.to_token_stream(), &with).to_string() }).collect::<Vec<_>>().join(", ");
+        // In a default method, `Self` is one as well.
+        let params = if let Some(t) = &f.of_trait {
+            let tr = f.key.rsplit_once("::").map_or("", |k| k.0); let a = t.1.params.iter().map(|p| match p { GenericParam::Lifetime(l) => txt(&l.lifetime), GenericParam::Type(t) => ours(&t.ident.to_string()), GenericParam::Const(c) => ours(&c.ident.to_string()) }).collect::<Vec<_>>().join(", ");
+            let me = format!("{}: {}crate::{}{}", ours("Self"), if self.p.sized(tr) || txt(&g.where_clause).contains("Self : Sized") { "" } else { "?Sized + " }, strip(tr), if a.is_empty() { a } else { format!("<{a}>") });
+            // Lifetimes come first.
+            let (l, r): (Vec<&GenericParam>, Vec<&GenericParam>) = all.iter().partition(|p| matches!(p, GenericParam::Lifetime(_)));
+            let say = |l: &[&GenericParam]| l.iter().map(|p| { let mut p = (*p).clone(); if let GenericParam::Type(t) = &mut p { t.default = None; t.eq_token = None; } renamed(p.to_token_stream(), &with).to_string() }).collect::<Vec<_>>();
+            say(&l).into_iter().chain([me]).chain(say(&r)).collect::<Vec<_>>().join(", ")
+        } else { params };
         // `impl Write`, which has no name there but one here.
         let free = crate::prog::impl_params(f);
         let params = [params].into_iter().filter(|p| !p.is_empty()).chain(free.iter().map(|(t, n)| format!("{}: {}", ours(n), renamed(t.bounds.to_token_stream(), &with)))).collect::<Vec<_>>().join(", ");
@@ -1879,7 +1914,8 @@ impl Gen {
         };
         format!("/*L:locals {}*/ pub(crate) fn {}<{params}>(r: &mut Reg) where {bounds} {{\n{code}}}\n{of}", f.key, local_name(&f.key))
     }
-    fn entry(&self, f: &FnE, bad: &HashSet<String>) -> Option<Line> {
+    fn entry(&self, f: &FnE, bad: &HashSet<String>) -> Option<Line> { let l = self.entry_(f, bad); if l.is_none() && std::env::var_os("RL_DBG").is_some() { eprintln!("no entry {}: known {} loose {} hidden {} params {}", f.key, self.known(f), self.plain(f) || self.loose(f).is_some(), self.hidden(f).is_some(), self.params(f).is_some()); } l }
+    fn entry_(&self, f: &FnE, bad: &HashSet<String>) -> Option<Line> {
         // `Self` of a default method can be a `str`, or any `dyn Trait`.
         let sized = if f.of_trait.is_some() && matches!(f.sig.inputs.first(), Some(FnArg::Receiver(r)) if r.reference.is_some()) { " && ::rustlive::any::Any::known(&*self)" } else { "" };
         if let Some(how) = f.key.split("::fmt@").nth(1) {
@@ -1898,7 +1934,7 @@ impl Gen {
             let mine = |n: &str| ["fn", "const", "static"].iter().any(|k| include_str!("value.rs").lines().any(|l| l.strip_prefix("pub ").and_then(|l| l.strip_prefix(k)).and_then(|l| l.strip_prefix(' ')).and_then(|l| l.strip_prefix(n)).map_or(false, |r| r.starts_with(['(', '<', ':']))));
             let n = if mine(&n) { let _ = write!(before, "let __{n} = {n}; "); format!("__{n}") } else { n };
             a.push(match &t {
-                Type::Reference(r) if matches!(&*r.elem, Type::TraitObject(_)) => return None,
+                Type::Reference(r) if dynamic(&r.elem) => format!("::rustlive::own!(unsafe {{ rt::Of::recast::<{}>({n}) }})", forever(&t)),
                 // It may be a `Self` without a size.
                 Type::Reference(r) if f.of_trait.is_some() && k == 0 && n == "self" => format!("::rustlive::any::Any::{}({n})", if r.mutability.is_some() { "me_mut" } else { "me" }),
                 Type::Reference(r) if mentions(&t, &loose) || txt(&t).contains("impl ") => format!("::rustlive::any::Shape::to_v(&{}*{n})", if r.mutability.is_some() { "mut " } else { "" }),
@@ -2152,8 +2188,12 @@ impl Gen {
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             let in_generic = |l: &str| l.strip_prefix("local ").filter(|l| l.split_once(' ').map_or(false, |l| l.1.starts_with("gen "))).map(String::from);
-            // Only its own wrapper knows what comes out of it.
-            if let Some(l) = n.local.as_ref().filter(|l| l.starts_with("local ") && in_generic(l).is_none() && matches!(kind, '?' | 'g') && Self::asks(c, &self.generics(&c.file, (c.line, c.col)))).and_then(|l| taken(self, l, bad)) { put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t?\t{}\t{}\t{}\t={}", c.line, c.col, c.end.0, c.end.1, one(&c.path), one(&c.params.join(" ; ")), one(&c.ret), version(l.strip_prefix("local ").unwrap()))); continue; }
+            // It has a wrapper of its own there. `=`: nothing else will do, as only that one knows what comes out of it.
+            if let Some(l) = n.local.as_ref().filter(|l| l.starts_with("local ") && in_generic(l).is_none() && matches!(kind, '?' | 'g' | 'w')).and_then(|l| taken(self, l, bad)) {
+                let open = self.generics(&c.file, (c.line, c.col)); let l = l.strip_prefix("local ").unwrap();
+                let only = kind == 'g' || Self::asks(c, &open) || l.split(' ').nth(1) == Some("stat") && as_trait(&c.path).map_or(false, |t| t.0.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)));
+                put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\t?\t{}\t{}\t{}\t{}{}", c.line, c.col, c.end.0, c.end.1, one(&c.path), one(&c.params.join(" ; ")), one(&c.ret), if only { '=' } else { '~' }, version(l))); continue;
+            }
             // In a generic function, its own wrapper is what counts.
             let kind = match &n.local { Some(l) if l.starts_with("next of ") && bad.contains(l) => 'g', Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
             // `let x: T = 0.into()`, with a `T` that only the caller knows.
@@ -2282,6 +2322,13 @@ impl Gen {
                     let (d, tr) = (fixed(&x.elem), dyn_name(&y.elem)); let d = if d.contains('+') && !d.starts_with('(') { format!("({d})") } else { d };
                     let mut of = vec![(format!("&'static {d}"), "&**"), (format!("::std::boxed::Box<{d}>"), "&**")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if self.shares().contains(&n) { of.push((format!("{p}<{d}>"), "&**")); } }
                     for (w, get) in of { let l = Line { id: format!("coerce & {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if rt::is::<{w}>(&v) {{ ::rustlive::arg!({w}; v, false).map(|a| ::rustlive::own!({get}rt::Of::stay(a) as {})) }} else {{ None }}));", forever(&b)), alt: None }; if ok(&l) { reg += &mark(&l); } }
+                    continue;
+                }
+                // `&mut out`, a list of ours, as a `&mut dyn Write`.
+                if y.mutability.is_some() && dynamic(&y.elem) && !dynamic(&x.elem) {
+                    let (Some(fit), Some((pre, e))) = (fits(&x.elem, "v", true), arg(&a, 0, For::Call)) else { continue }; let d = fixed(&y.elem); let (w, tr) = (fixed(&x.elem), dyn_name(&y.elem));
+                    let l = Line { id: format!("coerce &mut {tr} {w}"), code: format!("r.muts.push((::core::any::TypeId::of::<{d}>(), |v| {fit}, |c, out| {{ {pre}let r: &mut ({d}) = {e}; unsafe {{ (out as *mut *mut ({d})).write(r) }}; Some(()) }}));"), alt: None };
+                    if ok(&l) { self.ways.borrow_mut().insert(l.id.clone()); reg += &mark(&l); }
                     continue;
                 }
                 if y.mutability.is_some() || !dynamic(&y.elem) || dynamic(&x.elem) || matches!(dyn_name(&y.elem).as_str(), "Debug" | "Display") { continue; }

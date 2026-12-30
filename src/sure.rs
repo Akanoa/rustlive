@@ -18,9 +18,11 @@ impl Site {
     /// Rustc said which compiled version that is, so it can be called whatever we made ourselves of what it
     /// gets. `own`: this function was called by compiled code, and its wrappers for the `T` at hand are here.
     /// Is there none of these type parameters in it?
-    pub fn plain(&self, open: &[String]) -> bool { !self.params.iter().chain([&self.ret]).any(|p| p.contains("impl ") || p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.iter().any(|o| o == w))) }
+    pub fn plain(&self, open: &[String]) -> bool { !self.params.iter().chain([&self.ret, &self.path]).any(|p| p.contains("impl ") && !std::ptr::eq(p, &self.path) || p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.iter().any(|o| o == w))) }
     /// The wrapper of a call in a generic function, where only its `T` says which one that is: `T::default()`.
+    /// `~`: whoever does not have it can go by its name.
     pub fn exact(&self) -> Option<&Rc<str>> { self.which.as_ref().filter(|_| self.kind == '?') }
+    pub fn only(&self) -> bool { self.exact().map_or(false, |w| w.starts_with('=')) }
     pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| &**w != "!") && (own || self.kind == 'f') }
 }
 #[derive(Default)]
@@ -402,7 +404,7 @@ impl Facts {
     }
     /// The types with a `T` that functions give back which run interpreted.
     /// `write!` into something behind a `dyn`, which nobody has a wrapper for.
-    pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt") }
+    pub fn writes_dyn(&self) -> bool { self.calls.values().flatten().any(|s| s.path.starts_with("<dyn ") && last(&s.path) == "write_fmt" && s.kind != 'w') }
     pub fn vague(&self, p: &Prog, own: bool) -> Vec<u32> { self.calls.values().flatten().filter(|s| s.kind == 'F' && !s.told(own)).filter_map(|s| parse(&s.ret)).flat_map(|t| mentions(p, &t)).filter(|i| p.open(*i)).collect() }
     /// Maps that the interpreter itself looks into there.
     pub fn trees(&self) -> Vec<Type> { self.calls.values().flatten().filter(|s| s.kind == 'i').filter_map(|s| s.params.first()).filter(|p| p.contains("collections::BTree")).filter_map(|p| parse(p)).collect() }

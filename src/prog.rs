@@ -101,7 +101,7 @@ pub fn type_params(f: &FnE) -> Vec<String> {
     // In the order in which `local_fn` has them.
     let mut l: Vec<String> = f.imp.iter().flat_map(|i| of(&i.2)).chain(of(&f.sig.generics)).collect();
     // A default method does not know what `Self` is.
-    if let Some(t) = &f.of_trait { l.push("Self".into()); l.extend(of(&t.1)); }
+    if let Some(t) = &f.of_trait { l = ["Self".to_string()].into_iter().chain(of(&t.1)).chain(l).collect(); }
     l
 }
 /// The traits that its type parameters have to have, by their last names.
@@ -257,6 +257,8 @@ pub struct Prog {
     of_trait: Option<Rc<(String, Generics)>>,
     /// Where the traits are, by name: there can be several with the same one.
     trait_mods: HashMap<String, Vec<String>>,
+    /// What else a type has to be to have a trait of ours.
+    supers: HashMap<String, Vec<String>>,
     /// Which traits have a method of this name.
     pub trait_fns: HashMap<String, Vec<String>>,
     /// The traits that a type has: the module of the `impl`, and how the trait is written there.
@@ -610,6 +612,7 @@ impl Prog {
             }
             Item::Trait(t) => {
                 let of = Some(Rc::new((t.ident.to_string(), t.generics.clone())));
+                self.supers.insert(format!("{module}::{}", t.ident), t.supertraits.iter().filter_map(|b| if let TypeParamBound::Trait(b) = b { b.path.segments.last().map(|s| s.ident.to_string()) } else { None }).collect());
                 let l = self.trait_mods.entry(t.ident.to_string()).or_default(); if !l.iter().any(|m| m == module) { l.push(module.into()); }
                 for it in t.items {
                     if let TraitItem::Fn(f) = &it { let l = self.trait_fns.entry(f.sig.ident.to_string()).or_default(); let k = format!("{module}::{}", t.ident); if !l.contains(&k) { l.push(k); } }
@@ -637,6 +640,8 @@ impl Prog {
             tuple: !matches!(f, Fields::Named(_)),
         }
     }
+    /// Is it certain that whatever has this trait has a size?
+    pub fn sized(&self, tr: &str) -> bool { self.supers.get(tr).map_or(false, |l| l.iter().any(|s| matches!(s.as_str(), "Sized" | "Clone" | "Copy" | "Default") || { let k = format!("{}::{s}", tr.rsplit_once("::").map_or("", |t| t.0)); k != tr && self.sized(&k) })) }
     pub fn is_test(&self, module: &str) -> bool { module.split("::").any(|m| m == "tests") || self.test_mods.iter().any(|t| module == t || module.strip_prefix(t.as_str()).map_or(false, |r| r.starts_with("::"))) }
     /// `dotenvy::Error` is not about our own `Error`.
     fn far(&self, t: &Type) -> Option<String> {

@@ -476,7 +476,7 @@ pub fn slice_at(p: *mut (), v: V, t: &'static Rows, from: &dyn Fn(V, *mut ()) ->
 /// The arguments of a call, one after the other. What compiled code only borrows is in here until
 /// the result is a value of ours, and goes back then.
 pub struct Args { l: std::vec::IntoIter<V>, /** What the result may borrow from. */ own: Option<std::rc::Rc<Vec<V>>>, tied: bool, held: Vec<Held> }
-enum Held { Fns(#[allow(dead_code)] Vec<Box<dyn std::any::Any>>), One(#[allow(dead_code)] Raw), Many(#[allow(dead_code)] Slice), Text(#[allow(dead_code)] Str), Touch(#[allow(dead_code)] Touch) }
+enum Held { Value(#[allow(dead_code)] V), Fns(#[allow(dead_code)] Vec<Box<dyn std::any::Any>>), One(#[allow(dead_code)] Raw), Many(#[allow(dead_code)] Slice), Text(#[allow(dead_code)] Str), Touch(#[allow(dead_code)] Touch) }
 impl Drop for Args { #[inline(never)] fn drop(&mut self) { while let Some(x) = self.held.pop() { drop(x); } } }
 /// It is a `&mut`.
 pub const MUT: u32 = 1;
@@ -493,6 +493,12 @@ pub struct At<X>(*mut X);
 impl<X> At<X> { /** Who looks at it says for how long. */ pub fn long<'a>(&self) -> &'a X { unsafe { &*self.0 } } pub fn long_mut<'a>(&mut self) -> &'a mut X { unsafe { &mut *self.0 } } }
 impl<X> std::ops::Deref for At<X> { type Target = X; fn deref(&self) -> &X { unsafe { &*self.0 } } }
 impl<X> std::ops::DerefMut for At<X> { fn deref_mut(&mut self) -> &mut X { unsafe { &mut *self.0 } } }
+pub struct Dynamic<D: ?Sized>(*mut D);
+impl<D: ?Sized> Dynamic<D> { pub fn long_mut<'a>(&mut self) -> &'a mut D { unsafe { &mut *self.0 } } }
+impl<D: ?Sized> std::ops::Deref for Dynamic<D> { type Target = D; fn deref(&self) -> &D { unsafe { &*self.0 } } }
+impl<D: ?Sized> std::ops::DerefMut for Dynamic<D> { fn deref_mut(&mut self) -> &mut D { unsafe { &mut *self.0 } } }
+#[cfg(feature = "live")]
+fn there<D: ?Sized + 'static>(v: &V) -> Option<*mut D> { <&'static mut D as Of>::ptr_to(v).map(|p| unsafe { &mut **p as *mut D }).or_else(|| <Box<D> as Of>::ptr_to(v).map(|p| unsafe { &mut **p as *mut D })) }
 pub struct Row<X>(*mut X, usize);
 impl<X> Row<X> { pub fn long<'a>(&self) -> &'a [X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } pub fn long_mut<'a>(&mut self) -> &'a mut [X] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
 impl<X> std::ops::Deref for Row<X> { type Target = [X]; fn deref(&self) -> &[X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } }
@@ -531,6 +537,17 @@ impl Args {
         };
         self.held(a, how)
     }
+    /// `&mut dyn Write`: of one of those, of a box with one, or of whatever may be one.
+    #[cfg(feature = "live")]
+    pub fn dynamic<D: ?Sized + 'static>(&mut self) -> Option<Dynamic<D>> {
+        let v = self.l.as_slice().first()?.clone();
+        if let Some(p) = there::<D>(&v) { self.l.next(); self.held.push(Held::Value(v)); return Some(Dynamic(p)); }
+        let make = |g: &crate::rt::Reg| g.muts.iter().find(|m| m.0 == TypeId::of::<D>() && (m.1)(&v)).map(|m| m.2);
+        let make = crate::rt::local().and_then(|l| make(&l)).or_else(|| make(&reg()))?;
+        let mut p = std::mem::MaybeUninit::<*mut D>::uninit(); make(self, p.as_mut_ptr() as *mut ())?; Some(Dynamic(unsafe { p.assume_init() }))
+    }
+    #[cfg(feature = "live")]
+    pub fn is_dynamic<D: ?Sized + 'static>(v: &V) -> bool { let fits = |g: &crate::rt::Reg| g.muts.iter().any(|m| m.0 == TypeId::of::<D>() && (m.1)(v)); there::<D>(v).is_some() || crate::rt::local().map_or(false, |l| fits(&l)) || fits(&reg()) }
     /// `&Path` or `&OsStr`.
     pub fn path<X: Paths>(&mut self, how: u32) -> Option<At<X>> { match X::path_arg(self.l.next()?) { Some(a) => match self.held(a.0, how) { Some(p) => Some(At(p as *mut X)), None => None }, None => None } }
     #[inline(never)] fn held(&mut self, a: Raw, how: u32) -> Option<*mut ()> {

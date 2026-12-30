@@ -844,7 +844,7 @@ impl<'p> Lw<'p> {
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
-        if let Some(w) = site.as_ref().and_then(|s| s.exact()) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{}", s.join("::"))), a, h.cloned().map(Rc::new)); }
+        if let Some(w) = site.as_ref().and_then(|s| s.exact()) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(format!("{w}\n{}", self.p.outside(self.module, &s))), a, h.cloned().map(Rc::new)); }
         if kind == 'w' && (s.len() < 2 || !has_static(&s[s.len() - 2], &s[s.len() - 1])) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
         // `ser::Serializer::serialize_f32(self.ser, v)`: what that looks like here is not what rustc took.
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
@@ -923,7 +923,7 @@ impl<'p> Lw<'p> {
     /// Which function rustc said is called here.
     fn whose(&self, place: (usize, usize)) -> To {
         let Some(s) = self.known.get(&(place, (0, 0))) else { return To::Any };
-        if s.exact().is_some() { return To::Here; }
+        if s.only() { return To::Here; }
         match s.kind {
             // One in the trait itself is for many types.
             'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
@@ -985,6 +985,7 @@ impl<'p> Lw<'p> {
         // `*a = b.clone()`
         if name == "clone_from" && a.len() == 1 && self.known.get(&(place, (0, 0))).map_or(false, |s| s.path.contains(" as std::clone::Clone>::")) { let mut a = a; let b = N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()); let at = self.place(&m.receiver); return N::Assign(Pl::Deref(bx(N::RefMut(at)), false), bx(b)); }
         let to = self.whose(place);
+        let to = if to == To::Any && self.known.get(&(place, (0, 0))).map_or(false, |s| s.exact().is_some()) { To::Here } else { to };
         if to != To::Any { return N::Method(bx(r), k, Rc::from(name.as_str()), a, hint, Who { on: self.known.get(&(place, (0, 0))).and_then(|s| { let p = s.params.first()?; /* What changes in there, the guard has to know. */ if crate::sure::lends(p) { return None; } crate::sure::head(p) }).map(Rc::from), which: self.known.get(&(place, (0, 0))).and_then(|s| s.which.clone()), plain: self.known.get(&(place, (0, 0))).map_or(false, |s| s.plain(&self.open)), ..Who::is(to) }); }
         // Two traits have it. Rust takes the one that can be seen from here.
         if let Some(t) = self.p.meant_trait(self.module, &name) { return N::Method(bx(r), k, Rc::from(format!("{name}@{t}")), a, hint, Who::any()); }
