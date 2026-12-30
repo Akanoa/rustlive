@@ -81,6 +81,43 @@ impl<const W: usize, T: Copy + Default> Grid<W, T> { pub fn row(&self, y: usize)
 pub struct V { pub n: Vec<i32>, pub at: i32 }
 impl std::ops::Index<i32> for V { type Output = i32; fn index(&self, i: i32) -> &i32 { &self.n[(i + self.at) as usize] } }
 pub fn at<F: Fn(i32) -> i32>(v: &mut V, f: F) -> i32 { v.at += 1; f(v[0]) + v[1] }
+pub struct Spot<'a, I: ?Sized> { of: &'a I, at: usize }
+impl<I: ?Sized + std::ops::Index<usize>> PartialEq for Spot<'_, I> where I::Output: PartialEq { fn eq(&self, o: &Self) -> bool { self.of[self.at] == o.of[o.at] } }
+pub fn spots<I: ?Sized + std::ops::Index<usize>>(l: &I, n: std::ops::Range<usize>) -> Vec<Spot<'_, I>> { n.map(|at| Spot { of: l, at }).collect() }
+pub fn alike<A: ?Sized + std::ops::Index<usize>, B: ?Sized + std::ops::Index<usize>>(a: &A, r: &mut std::ops::Range<usize>, b: &B) -> usize where B::Output: PartialEq<A::Output> { let mut n = 0; while r.start < r.end && b[r.start] == a[r.start] { n += 1; r.start += 1; } n }
+pub fn twins<I: ?Sized + std::ops::Index<usize>>(l: &I, k: &I, n: usize) -> (usize, usize) where I::Output: PartialEq { let (a, b) = (spots(l, 0..n), spots(k, 0..n)); let mut r = 0..n; let x = alike(&a, &mut r, &b); (x + alike(&a[..], &mut (0..1), &b[..]), r.start) }
+pub struct Items<T, U> { of: T, seen: Vec<U> }
+impl<T: AsRef<[U]>, U: Clone> Items<T, U> { pub fn head(&self) -> &[U] { let (a, _) = (&self.of.as_ref()[..1], 0); a } }
+pub struct Marked<'a, T: PartialEq> { all: &'a [Mark<T>], again: usize }
+#[derive(PartialEq, Debug)] pub struct Mark<T: PartialEq>(T, std::cell::Cell<u32>);
+/// The marks are looked at through the slice as well as through the list.
+pub fn marks<T: PartialEq + Clone>(l: &[T]) -> (usize, u32) { let v: Vec<Mark<T>> = l.iter().map(|x| Mark(x.clone(), Default::default())).collect(); let m = Marked { all: &v, again: 0 }; let m = again(m, &v); (m.again, m.all.iter().map(|m| m.1.get()).sum()) }
+fn again<'a, T: PartialEq>(mut m: Marked<'a, T>, l: &Vec<Mark<T>>) -> Marked<'a, T> { for x in l { x.1.set(x.1.get() + 1); } m.again = l.iter().filter(|x| m.all[0].0 == x.0).count(); m }
+#[derive(Default)] pub struct Told { n: usize, last: String }
+impl Told { pub fn one(&mut self, f: impl FnOnce() -> String) -> &str { self.n += 1; self.last = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| format!("PANIC {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())); &self.last } }
+pub fn thrice<X: Into<i64>>(x: X) -> i64 { let n: i64 = x.into(); if n > 9 { panic!("{n} is too much") } n * 3 }
+#[derive(Debug)] pub enum Tree { Leaf(i32), Many(Vec<Tree>), Not(Box<Tree>) }
+pub struct Under<'a>(Vec<&'a Tree>);
+impl<'a> Iterator for Under<'a> { type Item = &'a Tree; fn next(&mut self) -> Option<&'a Tree> { self.0.pop() } }
+impl Tree {
+    pub fn under(&self) -> Under<'_> { Under(match self { Tree::Leaf(_) => vec![], Tree::Many(l) => l.iter().rev().collect(), Tree::Not(t) => vec![t.as_ref()] }) }
+    pub fn any_of(&self, like: impl Fn(&Tree) -> bool) -> bool {
+        fn go(t: &Tree, like: &dyn Fn(&Tree) -> bool) -> bool { if like(t) { return true; } t.under().any(|c| go(c, like)) }
+        go(self, &like)
+    }
+}
+pub trait Voice { fn say(&self, n: usize) -> String; fn learn(&mut self, _: &str) {} }
+impl<F: Fn(usize) -> String> Voice for F { fn say(&self, n: usize) -> String { self(n) } }
+pub struct Bird(pub String);
+impl Voice for Bird { fn say(&self, n: usize) -> String { self.0.repeat(n) } fn learn(&mut self, s: &str) { self.0 += s; } }
+#[derive(Default)] pub struct Choir { all: Vec<(String, Box<dyn Voice>)>, shared: Vec<std::rc::Rc<dyn Voice>> }
+fn taught(v: &mut dyn Voice, s: &str) -> String { v.learn(s); v.say(1) }
+fn heard(v: &dyn Voice, n: usize) -> String { let mut s = v.say(n); s.push('.'); s }
+impl Choir {
+    pub fn add<V: Voice + 'static>(&mut self, name: impl Into<String>, mut v: V) -> &mut Self { let first = heard(&v, 1); let now = taught(&mut v, "!"); self.all.push((format!("{} {first} {now}", name.into()), Box::new(v))); self }
+    pub fn share<V: Voice + 'static>(&mut self, v: std::rc::Rc<V>) -> usize { self.shared.push(v); self.shared.len() }
+    pub fn sing(&self) -> String { self.all.iter().map(|(n, v)| format!("{n}: {}", v.say(2))).chain(self.shared.iter().map(|v| heard(&**v, 3))).collect::<Vec<_>>().join(", ") }
+}
 pub struct Row { pub n: usize, pub l: Vec<u8> }
 impl Row { fn next(&mut self) { self.l.push(b','); } pub fn field<T: AsRef<[u8]>>(&mut self, t: T) -> usize { if self.n > 0 { self.next(); } let mut t = t.as_ref(); while !t.is_empty() { self.l.push(t[0]); t = &t[1..]; } self.n += 1; self.n } }
 pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
@@ -112,5 +149,10 @@ mod tests {
     #[test] fn of_a_pointer() { let (mut l, mut k) = (vec![9], 5); let a = tally(&mut l, 1); let b = tally(&mut k, 1); let c = tally(&mut &mut l, 3); assert_eq!((a, b, c, &l, k), (12, 30, 48, &vec![9, 1, 1, 2, 3, 3, 4], 9)); assert_eq!(tallies(), (a, b, c, l, 12)); }
     #[test] fn functions_in_one() { assert_eq!(sorted(&["b", "aa"], |s| s.len()), [1, 2]); assert_eq!(sorted(&[3, 1], |n| n * 2), [2, 6]); let k = 2; assert_eq!((has(&[1, 2], |n| n == k), has(&[1], |n| n == k)), (true, false)); }
     #[test] fn sizes() { let g = Grid::<2, u8>(vec![1, 2, 3]); assert_eq!((g.row(1), g.high()), ([3, 0], 2)); assert_eq!(Grid::<3, char>(vec!['x']).row(0), ['x', '\0', '\0']); assert_eq!(at(&mut V { n: vec![1, 2, 3], at: 0 }, |n| n * 10), 23); }
+    #[test] fn indexed() { assert_eq!(twins(&[1, 2, 3][..], &[1, 2, 4], 3), (3, 2)); assert_eq!(twins(&vec!["a"], &vec!["b"], 1), (0, 0)); let mut r = 1..3; assert_eq!((alike(&[1u8, 2, 3], &mut r, &vec![9u8, 2, 3]), r), (2, 3..3)); }
+    #[test] fn marked() { assert_eq!(marks(&["a", "b", "a"]), (2, 3)); assert_eq!(marks(&[7]), (1, 1)); assert_eq!(Items { of: vec![1, 2], seen: vec![] }.head(), [1]); }
+    #[test] fn caught() { let mut t = Told::default(); assert_eq!(t.one(|| format!("{}", thrice(3u8))), "9"); assert_eq!(t.one(|| thrice(12u32).to_string()), "PANIC 12 is too much"); assert_eq!(t.one(|| if thrice(true) == 3 { panic!("no") } else { String::new() }), "PANIC no"); assert_eq!(t.n, 3); }
+    #[test] fn deeper() { let t = Tree::Many(vec![Tree::Leaf(1), Tree::Not(Box::new(Tree::Many(vec![Tree::Leaf(5)])))]); let n = std::cell::Cell::new(0); assert!(t.any_of(|t| { n.set(n.get() + 1); matches!(t, Tree::Leaf(5)) })); assert_eq!(n.get(), 5); assert!(!t.any_of(|t| matches!(t, Tree::Leaf(2)))); }
+    #[test] fn sung() { let mut c = Choir::default(); c.add("tit", Bird("ti".into())).add(String::from("n"), |n| format!("<{n}>")); assert_eq!(c.share(std::rc::Rc::new(Bird("o".into()))), 1); assert_eq!(c.sing(), "tit ti. ti!: ti!ti!, n <1>. <1>: <2>, ooo."); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

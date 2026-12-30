@@ -163,6 +163,22 @@ unsafe fn ref_make(p: *mut (), v: V, vt: Table) -> bool { match at(v, false, inn
 fn ref_fits(v: &V, _: bool, vt: Table) -> bool { fits_at(v, true, inner(vt)) }
 fn ref_arg(v: V, _: bool, vt: Table) -> Option<Raw> { Raw::made(v.clone(), vt, &mut |p| unsafe { make_at(p, v.clone(), vt) }) }
 other!(['a, X] &'a X, to: Some(ref_to), see: Some(ref_see), make: Some(ref_make), fits: Some(ref_fits), arg: Some(ref_arg));
+// `&dyn Any` for a `Box<dyn Any>` or an `Arc<dyn Any>`.
+#[cfg(feature = "live")]
+fn wide_in<D: ?Sized>(v: &V) -> Option<*const D> {
+    let V::Ext(x) = v else { return None };
+    macro_rules! t { ($($t:ty),*) => { $(if let Some(p) = <$t as Of>::ptr_to(v) { x.keep(); return Some(unsafe { &**p }); })* } }
+    t!(&D, &mut D, Box<D>, std::rc::Rc<D>, std::sync::Arc<D>); None
+}
+#[cfg(feature = "live")]
+unsafe fn wide_make<D: ?Sized>(p: *mut (), v: V, vt: Table) -> bool { or_whole::<&D>(p, v, vt, |v| wide_in::<D>(&v).map(|p| &*p)) }
+#[cfg(feature = "live")]
+fn wide_fits<D: ?Sized>(v: &V, _: bool, vt: Table) -> bool { is_a(v, vt) || is_a(v, <Box<D> as Known>::VT) || is_a(v, <&mut D as Known>::VT) || is_a(v, <std::rc::Rc<D> as Known>::VT) || is_a(v, <std::sync::Arc<D> as Known>::VT) }
+#[cfg(feature = "live")]
+impl<'a, D: ?Sized> Shape for &'a D {
+    default const TABLE: Table = &Vt { by: None, make: Some(wide_make::<D>), fits: Some(wide_fits::<D>), ..*<Self as Known>::VT };
+    default const BY: Option<fn() -> Table> = Some(crate::ask::table::<Self>);
+}
 unsafe fn mut_to(p: *mut (), vt: Table) -> V { let t = inner(vt); if t.shaped() { see_at(to(p), false, t) } else { Ext::lend(to(p), t, false) } }
 // Of a text or a number, a copy would say nothing about where it is.
 unsafe fn mut_see(p: *const (), sh: bool, vt: Table) -> V { let t = inner(vt); crate::value::far(if t.how.plain { Ext::lend(to(p), t, sh) } else { see_at(to(p), sh, t) }) }

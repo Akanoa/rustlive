@@ -287,9 +287,11 @@ pub fn boxes(name: &str) -> bool {
     // Whether a closure can be one of those is known elsewhere.
     if ["Fn", "FnMut", "FnOnce"].iter().any(|f| name.split(' ').nth(1) == Some(f)) { return false; }
     let has = |g: &Reg| g.boxes.iter().any(|b| b.0 == name); local().map_or(false, |l| has(&l)) || has(&reg()) }
+/// An `F` as a `&dyn Fn`: by that name it can be called wherever it is.
+pub fn as_fn(v: &V) -> Vec<V> { let l = local(); let r = l.iter().flat_map(|l| &l.dyns).filter(|d| matches!(d.0, "Fn" | "FnMut" | "FnOnce")).filter_map(|d| (d.1)(v.clone())).collect(); r }
 pub fn dyn_ok(name: &str, v: &V) -> bool {
     // Rustc saw one of these become that.
-    let seen = || { let n = lent_fns(); let r = reg().dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some()); drop(lent_since(n)); r };
+    let seen = || { let n = lent_fns(); let any = |g: &Reg| g.dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some()); let r = local().map_or(false, |l| any(&l)) || any(&reg()); drop(lent_since(n)); r };
     let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name) || seen(), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)) || seen(), _ => return seen() };
     let p = current();
     p.ty_id(key).map_or(false, |i| p.implements(i, name)) || seen()
@@ -387,7 +389,7 @@ impl Shim {
     fn ready(&self, a: &[V]) -> bool {
         if self.n != a.len() { return false; }
         let (mut d, mut from, mut l) = (0, 0, vec![]); for (i, c) in self.args.char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if self.args[..i].ends_with(['-', '=']) => {} '>' | ')' | ']' => d -= 1, ',' if d == 0 => { l.push(&self.args[from..i]); from = i + 1; } _ => {} } } l.push(&self.args[from..]);
-        a.iter().enumerate().all(|(k, v)| l.get(k).map_or(false, |t| !t.contains("mut ")) || Shim { fits: self.fits.get(k..k + 1).unwrap_or(&[]), ..*self }.fit(std::slice::from_ref(v)))
+        a.iter().enumerate().all(|(k, v)| l.get(k).map_or(false, |t| !t.contains("mut ")) || Shim { fits: self.fits.get(k..k + 1).unwrap_or(&[]), ..*self }.fit(std::slice::from_ref(v)) || { note_miss(v, l.get(k).unwrap_or(&"?")); false })
     }
 }
 /// What an argument has to be. `true`: something that points to one will do.
@@ -703,7 +705,7 @@ pub fn init(me: &'static Me, s: Setup) {
     let i = { let mut l = APPS.write().unwrap(); l.push(a); l.len() - 1 };
     me.set(i);
     let _in = within(i);
-    if std::env::var_os("LIVE").is_some() || std::env::var_os("LIVE_TRACE").is_some() { GEN.fetch_max(1, Relaxed); }
+    if std::env::var_os("LIVE").is_some() || std::env::var_os("LIVE_LIST").is_some() || std::env::var_os("LIVE_TRACE").is_some() { GEN.fetch_max(1, Relaxed); }
     // Edits made since the build count too, even if the app was not running. A short
     // program may be over soon, so look before anything runs. Times and sizes are
     // enough for files that nobody touched.
@@ -1384,8 +1386,8 @@ fn odd_keys(p: &Prog, t: &syn::Type) -> Result<(), String> {
 }
 fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Result<(), String> {
     // Without a `T` there is nothing that it could not know.
-    let own_frame = how.own || !crate::prog::is_generic(&p.fns[id]); let ours = how.ours;
-    seen.push((id, own_frame));
+    let generic = crate::prog::is_generic(&p.fns[id]); let own_frame = how.own || !generic; let ours = how.ours;
+    seen.push((id, own_frame && generic));
     if let Some(b) = &p.book {
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.

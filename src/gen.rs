@@ -853,7 +853,7 @@ fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
 fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ")) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
 impl Gen {
-    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (calls, consts, futs, clos, vars, coerced, errs): Dump) -> Res<Gen> {
+    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (calls, consts, futs, clos, vars, mut coerced, errs): Dump) -> Res<Gen> {
         let mut p = Prog::new(); p.cfgs = crate::cfgs::Cfgs::read(cfgs, None);
         let mut l = vec![]; files(root, &mut l);
         // With a library, main.rs is a separate crate that just uses it.
@@ -904,6 +904,7 @@ impl Gen {
             let here = |f: &str, line: usize, col: usize| f == file && from <= (line, col) && (line, col) <= to;
             for c in calls.iter_mut().filter(|c| here(&c.file, c.line, c.col)) { for s in c.params.iter_mut().chain([&mut c.path, &mut c.ret]) { named_impls(s, &l); } }
             for v in vars.iter_mut().filter(|v| here(&v.file, v.line, v.col)) { named_impls(&mut v.ty, &l); }
+            coerced = coerced.into_iter().map(|mut c| { if c.1.contains("dyn ") && here(&c.2, c.3.0, c.3.1) { named_impls(&mut c.0, &l); } c }).collect();
             for (k, (ps, r)) in clos.iter_mut() { if k.strip_prefix("{closure@").and_then(|k| { let mut w = k.split(':'); Some(here(w.next()?, w.next()?.trim().parse().ok()?, w.next()?.trim().parse().ok()?)) }) == Some(true) { for s in ps.iter_mut().chain([r]) { named_impls(s, &l); } } }
         }
         // Where each type parameter is in scope.
@@ -1112,6 +1113,12 @@ impl Gen {
             let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
             let Some(t) = self.boxed_at(f, from) else { continue };
             for l in boxed_calls(&t, self.shares()) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } }
+        }
+        // `&f as &dyn Fn(u8)`, with an `F` of its own.
+        for (from, to, file, at) in self.coerced.iter().filter(|c| c.1.contains("dyn ")) {
+            let generics = self.generics(file, *at); if generics.is_empty() { continue; }
+            let whole = self.file(file); let Some(f) = self.around(&whole, *at) else { continue };
+            for l in self.widened(f, from, to) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } }
         }
         // `const N: usize`
         for f in self.p.fns.iter().filter(|f| self.p.mods.contains(&f.module) && f.sig.asyncness.is_none()) {
@@ -2162,6 +2169,26 @@ impl Gen {
         let n = self.names(generics);
         clean(from, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).filter(|t| dyn_fn(t).is_some())
     }
+    /// A `&T`, `&mut T` or `Box<T>` as one of a `dyn Trait`, in a function with that `T`.
+    fn widened(&self, f: &FnE, from: &str, to: &str) -> Option<Line> {
+        let generics: HashSet<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
+        if f.sig.asyncness.is_some() || self.plain(f) || self.loose(f).is_none() || !self.p.mods.contains(&f.module) { return None; }
+        let own: HashSet<String> = generics.iter().map(|g| ours(g)).collect(); let _open = Open::new(own.clone()); self.may_be_large(f); let n = self.names(generics);
+        let t = |s: &str| clean(s, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok().or_else(|| { let i = t.find("dyn ").filter(|i| !t[..*i].contains(['<', '(']))?; syn::parse_str::<Type>(&format!("{}({})", &t[..i], &t[i..])).ok() }));
+        let (a, b) = (t(from)?, t(to)?); if !mentions(&a, &own) { return None; }
+        if let (Type::Reference(x), Type::Reference(y)) = (&a, &b) {
+            if !dynamic(&y.elem) || dynamic(&x.elem) { return None; }
+            let (w, tr, d) = (fixed(&x.elem), dyn_name(&y.elem), fixed(&y.elem)); let fit = fits(&x.elem, "(&v)", true)?;
+            if y.mutability.is_none() { return Some(Line { id: format!("as & {tr} {w}"), code: format!("r.dyns.push(({tr:?}, |v| if {fit} {{ ::rustlive::arg!({w}; v, false).map(|a| rt::Of::own(unsafe {{ &*::rustlive::any::stay(a) }} as &({d}))) }} else {{ None }}));"), alt: None }); }
+            // Nobody finds one that is only of this type for one `T`.
+            if mentions(&b, &own) { return None; }
+            let (pre, e) = arg(&a, 0, For::Call)?; let fit = fits(&x.elem, "v", true)?;
+            return Some(Line { id: format!("as &mut {tr} {w}"), code: format!("r.muts.push((::core::any::TypeId::of::<{d}>(), |v| {fit}, |c, out| {{ {pre}let r = {e}; unsafe {{ (out as *mut *mut ({d})).write(rt::Of::recast::<*mut ({d})>(r as &mut ({d}))) }}; Some(()) }}));"), alt: None });
+        }
+        if !matches!(ty_name(&a).as_str(), "Box" | "Rc" | "Arc") || ty_name(&a) != ty_name(&b) { return None; }
+        let (w, key, b) = (fixed(args(&a).first()?), box_key(&b), fixed(&b)); let p = match ty_name(&a).as_str() { "Rc" => "::std::rc::Rc", "Arc" => "::std::sync::Arc", _ => "::std::boxed::Box" };
+        Some(Line { id: format!("as {key} {w}"), code: format!("r.boxes.push(({key:?}, |v| if ::rustlive::fits!({w}; &v, false) {{ ::rustlive::take!({w}; v).map(|x| rt::Of::own({p}::new(x) as {b})) }} else if rt::is::<{p}<{w}>>(&v) {{ ::rustlive::take!({p}<{w}>; v).map(|x| rt::Of::own(x as {b})) }} else {{ None }}));"), alt: None })
+    }
     /// Function pointers: calling the ones that compiled code has, and making them
     /// from our functions wherever one is used as a value.
     fn pointers(&self) -> Vec<(String, Line)> {
@@ -2269,7 +2296,9 @@ impl Gen {
     fn no_way(&self, f: &FnE, from: &str, to: &str, bad: &HashSet<String>) -> Option<String> {
         if to == "*" { return Some(format!("use of a `{from}`")); }
         if to == "128" { return Some("calculations with 128 bits".into()); }
-        let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().collect()));
+        let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect()));
+        // It has its own way for that.
+        if to.contains("dyn ") && vague() { if let Some(l) = self.widened(f, from, to) { if self.has_locals(f, bad) && self.locals.borrow().get(&f.key).map_or(false, |x| x.iter().any(|x| x.id == l.id)) && !bad.contains(&format!("local {} {}", f.key, l.id)) { return None; } } }
         if to == "()" {
             let n = self.names(HashSet::new());
             let known = || clean(from.trim_start_matches("&'").split_once(' ').filter(|_| from.starts_with("&'")).map_or(from.trim_start_matches('&'), |x| x.1), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map_or(false, |t| match dyn_fn(&t) { Some(_) => self.ways.borrow().contains(&format!("call {}", fixed(&t))), None => !matches!(t, Type::BareFn(_)) || self.ways.borrow().contains(&format!("call {}", fn_norm(&t))) });
@@ -2293,8 +2322,7 @@ impl Gen {
         let n = self.names(HashSet::new());
         let t = |s: &str| clean(s, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok());
         let (Some(a), Some(b)) = (t(from), t(to)) else { return no };
-        let of: HashSet<String> = crate::prog::type_params(f).into_iter().collect();
-        if mentions(&a, &of) { return no; }
+        if vague() { return no; }
         let ways = self.ways.borrow(); let bare = |t: &Type| { let t = txt(t); t.replace(' ', "").split('<').next().unwrap().trim_start_matches("crate::").to_string() };
         if let (Type::Reference(x), Type::Reference(_)) = (&a, &b) { return if tr == "Error" || ways.contains(&format!("coerce & {tr} {}", fixed(&x.elem))) || ways.contains(&format!("dyn {tr} {}", bare(&x.elem))) { None } else { no }; }
         let w = args(&a).into_iter().next()?; let key = box_key(&b);

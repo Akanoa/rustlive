@@ -122,16 +122,16 @@ fn lent_dyn(t: &str) -> Option<&str> { let t = t.strip_prefix("&dyn ")?; let t =
 /// `&T` where `&dyn Trait` is needed.
 unsafe fn dyn_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
     if !dyn_ok(name, &v) { return take_at(p, v, vt); }
-    let g = reg();
-    for d in g.dyns.iter().filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if take_at(p, x, vt) { return true; } } }
+    let g = reg(); let l = crate::rt::local();
+    for d in l.iter().flat_map(|l| &l.dyns).chain(&g.dyns).filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if take_at(p, x, vt) { return true; } } }
     for b in g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)) { if let Some(x) = (b.2)(v.clone()) { if take_at(p, x, vt) { return true; } } }
     false
 }
 /// `Box<dyn Trait>`, by its name, also out of a value of ours that has the trait.
 pub unsafe fn box_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
     if is_a(&v, vt) { return whole_at(p, &v, vt); }
-    let g = reg();
-    for d in g.boxes.iter().filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if whole_at(p, &x, vt) { return true; } } }
+    let g = reg(); let l = crate::rt::local();
+    for d in l.iter().flat_map(|l| &l.boxes).chain(&g.boxes).filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if whole_at(p, &x, vt) { return true; } } }
     false
 }
 
@@ -247,7 +247,7 @@ pub const BOOK: (Give, Make) = (book_to, book_make);
 /// call changed.
 pub struct Raw { pub p: *mut (), pub v: V, how: Back, vt: &'static Vt, /** When it was made, see `moving`. */ id: u64 }
 #[derive(Clone, Copy)]
-enum Back { /** That is where it lives. `true`: it may be changed. */ There(bool), /** It was made for this, and nobody would see what changes. */ No, By(Give), Open, /** It changed where it is, by way of a pointer. */ Seen, /** Somebody else has it now. */ Taken }
+enum Back { /** That is where it lives. `true`: it may be changed. */ There(bool), /** It was made for this, and nobody would see what changes. */ No, By(Give), Open, /** It changed where it is, by way of a pointer. */ Seen, /** The elements of the list are somebody else's. */ Lent, /** Somebody else has it now. */ Taken }
 impl Drop for Raw { #[inline(never)] fn drop(&mut self) { unsafe { match self.how {
     Back::There(true) => match &self.v { V::Ext(x) => x.touched(), V::S(s) => s.wrote(), _ => {} },
     Back::By(f) => { let _m = moved(self.id); let n = f(self.p, self.vt); self.vt.free(self.p); graft(&self.v, n); }
@@ -255,6 +255,11 @@ impl Drop for Raw { #[inline(never)] fn drop(&mut self) { unsafe { match self.ho
     Back::Open => { let _m = moved(self.id); let n = if let V::Ext(x) = Ext::owned(self.p, self.vt) { x.open() } else { None }; if let Some(n) = n { graft(&self.v, n) } }
     Back::Seen => { if let V::Ext(x) = &self.v { x.touched() } self.vt.end(self.p); }
     Back::No => self.vt.end(self.p),
+    // What somebody changed in there behind the `&`, a counter, say, goes back.
+    Back::Lent => {
+        let l: Vec<V> = if let V::A(a) = look(self.v.clone()) { a.v.borrow().iter().cloned().collect() } else { vec![] }; let mut l = l.iter();
+        self.vt.row.as_ref().unwrap().empty(self.p, &mut |x, t| { if let Some(q) = l.next().and_then(|v| find(v, t.id)) { copy(x, q, t.size); } V::Unit }); self.vt.end(self.p)
+    }
     Back::There(false) | Back::Taken => {}
 } } } }
 impl Raw {
@@ -313,7 +318,7 @@ impl Raw {
         // Not the value that it was made from: that may be a lock.
         if self.is_there() { self.how = Back::There(false); return self.p; }
         let _m = moved(self.id); let (vt, v) = (self.vt, self.v.clone()); let p = self.out();
-        if !intact(&v) { let n = unsafe { see_at(p, false, vt) }; let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
+        if !intact(&v) || of_ours(&v) { let n = unsafe { see_at(p, false, vt) }; let n = if let V::Ext(x) = &n { x.open().unwrap_or(n) } else { n }; if std::mem::discriminant(&n) == std::mem::discriminant(&v) { graft(&v, n); } }
         p
     }
     /// The same, and it is found in there from now on: `a.doc as *const _ == b.doc as *const _`.
@@ -368,6 +373,18 @@ pub fn arg_made(v: V, mutable: bool, vt: &'static Vt) -> Option<Raw> {
     if matches!(v, V::Ext(_)) && find(&v, vt.id).is_none() { let r = Raw::made(v.clone(), vt, &mut |p| unsafe { copy_at(p, v.clone(), vt) }); return r.filter(|_| !mutable); }
     arg_by(v, mutable, vt, &|v, p| unsafe { make_at(p, v, vt) }, own_at)
 }
+/// A list whose elements have to stay where they are, because somebody has a reference to one of them:
+/// they are lent to this one for the time of the call, see `Scattered`.
+#[inline(never)]
+fn arg_lent(v: V, vt: &'static Vt) -> Option<Raw> {
+    let row = vt.row.as_ref()?; if !row.grows() { return None; } let V::A(a) = look(v.clone()) else { return None };
+    let l = a.v.borrow().iter().map(|v| { let p = find(v, row.e.vt.id)?; if let V::Ext(e) = v { e.sync(); } Some(p) }).collect::<Option<Vec<*mut ()>>>()?;
+    let r = Raw::made(v, vt, &mut |p| unsafe { row.fill(p, l.len()); l.iter().all(|x| row.push_by(p, &mut |at| { copy(*x, at, row.e.vt.size); true })) })?;
+    Some(r.back(Back::Lent))
+}
+/// A list or a map with values of ours in it. If they are in the memory of the app for good, that is the only place
+/// where they are: what is changed in there behind a `&`, a counter, say, is seen by everybody.
+fn of_ours(v: &V) -> bool { let d = |v: Option<V>| matches!(v, Some(V::D(_))); match v { V::A(a) => d(a.v.first()), V::M(m) => m.m.try_borrow().map_or(false, |m| d(m.values().next().cloned())), _ => false } }
 /// Nothing in it lives elsewhere.
 pub fn entire(v: &V) -> bool {
     match v { V::Ext(x) => x.whole(), V::A(a) => !a.v.is_view() && a.v.every(entire), V::D(d) => { let p = current(); /* What a reference points to is not taken. */ let refs: Vec<bool> = if d.tid > ERROR { p.types.get(d.tid as usize).and_then(|t| t.variants.get(d.var.get() as usize)).map_or(vec![], |v| v.ftypes.iter().map(|t| matches!(t, syn::Type::Reference(_))).collect()) } else { vec![] }; d.f.borrow().iter().enumerate().all(|(i, v)| refs.get(i).copied().unwrap_or(false) || entire(v)) } V::M(m) => m.m.borrow().iter().all(|(k, v)| entire(&k.0) && entire(v)), V::Range(r) => entire(&r.0) && entire(&r.1), _ => true }
@@ -463,7 +480,7 @@ impl Rows { fn ends(&self, p: *const ()) -> (*const (), usize) { unsafe { self.v
 #[inline(never)]
 pub fn slice_at(p: *mut (), v: V, t: &'static Rows, from: &dyn Fn(V, *mut ()) -> bool) -> bool {
     let set = |(at, n): (*const (), usize)| unsafe { (p as *mut *const [()]).write(std::ptr::slice_from_raw_parts(at as *const (), n)); true };
-    let new = |v: V| { let l = t.vec.room(); if vec_by(l, v, t.vec, from) { set(t.ends(l)) } else { unsafe { t.vec.free(l) }; false } };
+    let new = |v: V| match Raw::made(v.clone(), t.vec, &mut |l| vec_by(l, v.clone(), t.vec, from)) { Some(r) => set(t.ends(r.left())), None => false };
     if !stays_there(&v) { return new(v); }
     if let Some(q) = find(&v, t.shared) { unsafe { copy(q, p, std::mem::size_of::<&[()]>()) }; return true; }
     if let Some(q) = find(&v, t.vec.id) { if let V::Ext(e) = &v { e.keep(); } return set(t.ends(q)); }
@@ -531,7 +548,7 @@ impl Args {
     pub fn at<X>(&mut self, how: u32) -> Option<At<X>> { match self.arg_at(table::<X>(), how) { Some(p) => Some(At(p as *mut X)), None => None } }
     #[inline(never)] fn arg_at(&mut self, vt: &'static Vt, how: u32) -> Option<*mut ()> {
         let (v, mutable) = (self.l.next()?, how & MUT != 0);
-        let a = if how & VAGUE != 0 { arg_in(v, mutable, vt)? } else if how & MADE == 0 { arg_at(v, mutable, vt)? } else {
+        let a = if how & VAGUE != 0 { match arg_in(v.clone(), mutable, vt) { Some(a) => a, None if mutable || how & (TIED | EVER) != 0 => return None, None => arg_lent(v, vt)? } } else if how & MADE == 0 { arg_at(v, mutable, vt)? } else {
             // Nothing comes back from there, so nothing is moved out of what we have.
             let all = mutable || how & MOVES != 0;
             arg_by(v, mutable, vt, &|v, p| { let _c = Copying::new(true); let _l = if all { None } else { Some(Looks::set(true)) }; unsafe { make_at(p, v, vt) } }, if all { own_at } else { nothing })?
@@ -621,8 +638,8 @@ pub trait Of: Sized {
     /// `&T` where `&dyn Trait` is needed.
     fn dyn_from(name: &str, v: V, whole: impl Fn(V) -> Option<Self>) -> Option<Self> {
         if !dyn_ok(name, &v) { return whole(v); }
-        let g = reg();
-        for d in g.dyns.iter().filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }
+        let g = reg(); let l = crate::rt::local();
+        for d in l.iter().flat_map(|l| &l.dyns).chain(&g.dyns).filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }
         for b in g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)) { if let Some(x) = (b.2)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }
         None
     }

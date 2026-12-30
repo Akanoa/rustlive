@@ -252,7 +252,7 @@ impl In {
                 self.base = old;
                 match r { Ok(v) => Ok(v), Err(e) => match *e { Ctl::Return(v) => Ok(v), e => Err(Box::new(e)) } }
             }
-            V::Ext(x) => { let h = self.host.clone(); let mut a = args; h.method(self, f, "call!", &mut a, None).unwrap_or_else(|| un(format!("calling a {}{}", x.vt.rust(), crate::rt::missed()))) }
+            V::Ext(x) => { let h = self.host.clone(); let mut a = args; h.method(self, f, "call!", &mut a, None).or_else(|| crate::rt::as_fn(f).iter().find_map(|f| h.method(self, f, "call!", &mut a, None))).unwrap_or_else(|| un(format!("calling a {}{}", x.vt.rust(), crate::rt::missed()))) }
             _ => un("calling this value"),
         }
     }
