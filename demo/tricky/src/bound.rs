@@ -176,7 +176,8 @@ pub fn first_power(k: &str) -> Power { Power::new(k, 1) }
 #[derive(Clone, Debug)] pub enum Count { Few(u8), Many(Vec<u8>) }
 impl Count { fn len(&self) -> usize { match self { Count::Few(n) => *n as usize, Count::Many(l) => l.len() } } pub fn over(&self, o: &Count) -> bool { if self < o { return false; } !(self == o) } }
 impl PartialEq for Count { fn eq(&self, o: &Count) -> bool { self.len() == o.len() } }
-impl PartialOrd for Count { fn partial_cmp(&self, o: &Count) -> Option<std::cmp::Ordering> { self.len().partial_cmp(&o.len()) } }
+impl Eq for Count {} impl Ord for Count { fn cmp(&self, o: &Count) -> std::cmp::Ordering { self.len().cmp(&o.len()) } }
+impl PartialOrd for Count { fn partial_cmp(&self, o: &Count) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
 #[derive(Clone, Debug)] pub struct Share(Count, Count);
 impl PartialEq for Share { fn eq(&self, o: &Share) -> bool { !self.0.over(&o.0) && !o.0.over(&self.0) && !self.1.over(&o.1) && !o.1.over(&self.1) } }
 impl From<u8> for Share { fn from(n: u8) -> Share { Share(Count::Many(vec![0; n as usize]), Count::Many(vec![0])) } }
