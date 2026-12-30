@@ -410,6 +410,8 @@ fn by_default(callee: String) -> String {
     format!("<{t}>{}", &callee[i..])
 }
 /// `parse::<Alias>(text)`: nothing that it is given says which one it is, so it is only for the places where rustc said so.
+/// Not an operator, or what a loop or a `?` calls by itself.
+fn ident_like(path: &str) -> bool { !path.contains(" as std::ops::") && !matches!(last_seg(path), "into_iter" | "next" | "from_residual" | "branch" | "eq" | "ne" | "partial_cmp" | "lt" | "le" | "gt" | "ge" | "from") }
 fn only_there(code: &str) -> String { code.replacen(", full: \"\",", ", full: \"!\",", 1) }
 fn version(id: &str) -> String { format!("{:x}", crate::ws::hash(&id)) }
 /// Is there more in it than numbers, texts and what `std` puts around them?
@@ -900,7 +902,14 @@ impl Gen {
         for (ps, r) in clos.values_mut() { for s in ps.iter_mut().chain([r]) { around(s); } }
         // A name for each `impl Trait` that a function takes, here and in what rustc said.
         for x in &p.fns {
-            let l: Vec<(String, String)> = crate::prog::impl_params(x).into_iter().map(|(t, n)| (squeezed(&txt(&t)), n)).collect();
+            let l: Vec<(String, String)> = crate::prog::impl_params(x).into_iter().flat_map(|(t, n)| {
+                // `impl IntoIterator<Item = impl Into<String>>`: the inner one has a name as well.
+                let mut l = vec![];
+                for b in &t.bounds { let syn::TypeParamBound::Trait(b) = b else { continue }; let s = b.path.segments.last().unwrap(); let tr = match &*s.ident.to_string() { t @ ("IntoIterator" | "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator") => format!("std::iter::{}", if t == "IntoIterator" { t } else { "Iterator" }), _ => continue };
+                    if let syn::PathArguments::AngleBracketed(a) = &s.arguments { for a in &a.args { if let syn::GenericArgument::AssocType(a) = a { if let Type::ImplTrait(i) = &a.ty { l.push((squeezed(&txt(i)), format!("<{n} as {tr}>::{}", a.ident))); } } } } }
+                // The outer one first: it has the other in it.
+                l.insert(0, (squeezed(&txt(&t)), n)); l
+            }).collect();
             if l.is_empty() { continue; }
             let (file, from, to) = (x.file.strip_prefix(root).map(|f| format!("src/{}", f.display()).replace('\\', "/")).unwrap_or_default(), extent(x).0, extent(x).1);
             let here = |f: &str, line: usize, col: usize| f == file && from <= (line, col) && (line, col) <= to;
@@ -1581,7 +1590,7 @@ impl Gen {
         let b = begin(tie || chain); let body = if wait { format!("rt::fut(async move {{ {b}{pre}Some({run}) }})") } else { format!("{b}{pre}Some({run})") };
         let fits = format!("&[{}]", fits.join(", "));
         // One of our own, which is generic as well: this is it, for this `T`.
-        if let Some(k) = id.strip_prefix("fn ") { let id = if itself { let l: Vec<String> = c.params.iter().filter_map(|p| self.item(p)).map(|x| x.0).collect(); format!("gen {k} {callee}{} for {}", if keep { " +keep" } else { "" }, l.join(" ")) } else { format!("gen {k} {callee}") }; let full = if itself { "!" } else { "" }; return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: {full:?}, n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), fits, native(&body)), id, alt: None }); }
+        if let Some(k) = id.strip_prefix("fn ") { let id = if itself { let l: Vec<String> = c.params.iter().filter_map(|p| self.item(p)).map(|x| x.0).collect(); format!("gen {k} {callee}{} for {}", if keep { " +keep" } else { "" }, l.join(" ")) } else { format!("gen {k} {callee}{}", if keep { " +keep" } else { "" }) }; let full = if itself { "!" } else { "" }; return Some(Line { code: format!("r.made_for(Shim {{ name: {k:?}, args: {:?}, ret: {:?}, full: {full:?}, n: {}, loose: {}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), version(&id), params.len(), callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{')), fits, native(&body)), id, alt: None }); }
         let (reg, name) = if callee == "call!" { ("method", callee.to_string()) } else if method { ("method", last_seg(&c.path).to_string()) } else { ("stat", self.outside(&c.file, (c.line, c.col), id)) };
         let rn = match &ret { Type::Reference(r) => ty_name(&r.elem), t if matches!(ty_name(t).as_str(), "Result" | "Option") => args(t).first().map_or(String::new(), ty_name), t => ty_name(t) };
         let loose = callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{'));
@@ -2415,6 +2424,8 @@ impl Gen {
             }
             // In a generic function, its own wrapper is what counts.
             let kind = match &n.local { Some(l) if l.starts_with("next of ") && bad.contains(l) => 'g', Some(l) if kind == '?' && bad.contains(l) && !bad_alt(self, l, bad) => 'g', _ => kind };
+            // `.map(Into::into)` of a `T`: by that name there is one for every type.
+            let kind = if kind == '?' && c.path.starts_with('<') && c.end.0 == c.line && c.end.1.saturating_sub(c.col) != last_seg(&c.path).len() && ident_like(&c.path) && n.local.as_ref().map_or(true, |l| l.is_empty() || bad.contains(l)) && as_trait(&c.path).map_or(false, |t| !self.is_app(t.1) && { let of = self.generics(&c.file, (c.line, c.col)); t.0.starts_with("impl ") || t.0.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.contains(w)) }) { 'g' } else { kind };
             // `let x: T = 0.into()`, with a `T` that only the caller knows.
             let kind = if kind == '?' && last_seg(&c.path) == "into" && c.path.contains(" as std::convert::Into<") && self.generics(&c.file, (c.line, c.col)).contains(&c.ret) && !c.params.iter().any(|p| *p == c.ret) { 'g' } else { kind };
             // `value.into()` with a `T: Into<Value>`: the `From` for it may be in a macro. Only its own wrapper knows.

@@ -141,6 +141,18 @@ impl Input for str { fn edge(&self, i: usize) -> bool { self.is_char_boundary(i)
 impl Input for [u8] { fn edge(&self, i: usize) -> bool { self.get(i).map_or(true, |b| b & 0xC0 != 0x80) } fn size(&self) -> usize { self.len() } }
 fn long_at<S: Input + ?Sized>(s: &S, i: usize) -> usize { (i + 1..=s.size()).find(|&k| s.edge(k)).map_or(1, |k| k - i) }
 pub fn before<S: Input + ?Sized>(s: &S, i: usize) -> usize { (i.saturating_sub(4)..i).rfind(|&p| s.edge(p)).filter(|&p| p + long_at(s, p) == i).unwrap_or(i - 1) }
+type Text = std::borrow::Cow<'static, str>;
+pub struct Pages { pub ends: Vec<Text>, pub all: std::collections::HashMap<String, bool>, by: std::collections::HashMap<Text, Named>, first: Option<Text> }
+impl Pages {
+    pub fn new() -> Pages { let mut p = Pages { ends: vec![".html".into()], all: Default::default(), by: Default::default(), first: None }; for n in ["a.html", "b.txt"] { p.all.insert(n.into(), false); } p.by.insert("two".into(), Named::new("two", twofold)); p.mark(); p }
+    fn mark(&mut self) { for (n, on) in self.all.iter_mut() { *on = self.ends.iter().any(|e| n.ends_with(e.as_ref())); } }
+    pub fn ending(&mut self, l: impl IntoIterator<Item = impl Into<Text>>) { self.ends = l.into_iter().map(Into::into).collect(); self.mark(); }
+    pub fn ending_in(&mut self, l: Vec<&'static str>) { self.ends = l.into_iter().map(Into::into).collect(); self.mark(); }
+    pub fn ending_with(&mut self, l: Vec<String>) { self.ends = l.into_iter().map(Into::into).collect(); self.mark(); }
+    pub fn start(&mut self, s: impl Into<Text>) -> Result<(), String> { if self.first.is_some() { return Err("again".into()); } self.first = Some(s.into()); Ok(()) }
+    pub fn add<F: Works<A>, A>(&mut self, name: impl Into<Text>, f: F) { self.by.insert(name.into(), Named::new("added", f)); }
+    pub fn shown(&self) -> String { let mut l: Vec<_> = self.all.iter().filter(|x| *x.1).map(|x| x.0.as_str()).collect(); l.sort(); let mut k: Vec<_> = self.by.iter().map(|(k, f)| format!("{k}={}", f.run(&[1]))).collect(); k.sort(); format!("{} {:?} {}", l.join(","), self.first, k.join(" ")) }
+}
 type Test<T> = Box<dyn Fn(&T) -> bool>;
 pub struct Fizz<T>(Vec<(Test<T>, String)>);
 impl<T: Display> Fizz<T> {
@@ -193,5 +205,10 @@ mod tests {
     }
     #[test] fn later_plain() { let mut m = Mix::new("ab"); assert_eq!(m.plain(vec![1, 2, 3]).collect::<Vec<_>>(), [96, 96, 98]); assert_eq!(m.at, 3); m.plain(vec![1, 2]).next(); assert_eq!(m.at, 4); { let mut f = m.steps(2); f(); assert_eq!(f(), 8); } assert_eq!(m.at, 8); }
     #[test] fn edges() { assert_eq!((before("aéb", 3), before("aéb", 1), before("aéb".as_bytes(), 3), before(&[0x80u8, 0x80][..], 2)), (1, 0, 1, 1)); }
+    #[test] fn pages() {
+        let mut p = Pages::new(); assert_eq!(p.shown(), "a.html None two=two: 2"); p.ending(vec![".txt"]); assert_eq!(p.shown(), "b.txt None two=two: 2"); p.ending([".txt".to_string(), "l".to_string()]); assert_eq!(p.shown(), "a.html,b.txt None two=two: 2");
+        p.ending_in(vec![".html", ".md"]); assert_eq!(p.ends.len(), 2); p.ending_with(vec!["b.txt".into()]); assert_eq!(p.shown(), "b.txt None two=two: 2"); p.ending(Vec::<String>::new()); assert!(p.ends.is_empty()); p.ending(Some(Text::from("tml"))); p.start("x").unwrap(); assert_eq!(p.start(String::from("y")), Err("again".into())); p.add("half", |n: i64| n / 2); p.add(format!("sooner{}", 1), sooner);
+        assert_eq!(p.shown(), "a.html Some(\"x\") half=added: 0 sooner1=added: 2, not 1 two=two: 2"); let q = p.ends.clone(); drop(p); assert_eq!(q, ["tml"]);
+    }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

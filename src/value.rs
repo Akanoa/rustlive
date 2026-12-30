@@ -258,7 +258,14 @@ thread_local! {
 #[inline(always)]
 pub fn vacant<X>(p: *const X) -> bool { vacant_in(p as usize, std::mem::size_of::<X>()) }
 pub fn vacant_in(a: usize, n: usize) -> bool {
-    MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<usize> = m.range(a..a + n.max(1)).map(|x| *x.0).collect(); for x in &l { m.remove(x); } !l.is_empty() })
+    MOVED.with(|m| { let mut m = m.borrow_mut(); if m.is_empty() { return false; } let l: Vec<(usize, usize)> = m.range(a..a + n.max(1)).map(|x| (*x.0, *x.1)).collect(); for x in &l { m.remove(&x.0); } if !l.is_empty() { FILLED.with(|f| if let Some(f) = &mut *f.borrow_mut() { f.extend(l.iter().copied()); }); } !l.is_empty() })
+}
+thread_local!(/** The empty places that were to be filled since `filling`. */ static FILLED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) });
+/// `f` writes into them. If it cannot, they are as empty as before.
+pub fn filling(f: impl FnOnce() -> bool) -> bool {
+    let was = FILLED.with(|x| x.replace(Some(vec![]))); let ok = f(); let l = FILLED.with(|x| x.replace(was)).unwrap_or_default();
+    if ok { FILLED.with(|x| if let Some(x) = &mut *x.borrow_mut() { x.extend(l); }) } else { MOVED.with(|m| m.borrow_mut().extend(l)); }
+    ok
 }
 /// Which one it is, for a value that the interpreter has made.
 fn same_one(v: &V) -> usize { match v { V::D(x) => Rc::as_ptr(x) as usize, V::A(x) => Rc::as_ptr(x) as usize, V::M(x) => Rc::as_ptr(x) as usize, _ => 0 } }
@@ -838,6 +845,8 @@ impl Ext {
 }
 /// All of it went at once, not only what comes first in it.
 fn emptied(a: usize, n: usize) -> bool { n > 0 && MOVED.with(|m| m.borrow().get(&a).map_or(false, |s| *s >= n)) }
+impl Ext { /// Something was moved out of it, and nothing is there instead.
+    pub fn has_hole(&self) -> bool { vacant_at(self.ptr.get() as usize, self.vt.size) } }
 fn vacant_at(a: usize, n: usize) -> bool { MOVED.with(|m| m.borrow().range(a..a + n.max(1)).next().is_some()) }
 /// Something of ours that is in memory of somebody else since, and where. Neither is kept alive:
 /// a variable that was moved from still has the old one, and that must not matter.

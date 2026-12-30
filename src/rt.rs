@@ -1010,13 +1010,20 @@ fn finish_as(key: &str, r: R, had: bool) -> V {
 fn settle(key: &str, lent: &[V], r: Option<&mut V>) {
     let failed = r.is_none();
     if aliased() && !failed { settle_aliases(&[]); }
-    let done: Vec<bool> = lent.iter().map(|v| if let V::Ext(x) = v { x.flush().is_some() } else { true }).collect();
+    let done: Vec<bool> = lent.iter().map(|v| if let V::Ext(x) = v { filled(x) } else { true }).collect();
     if let Some(r) = r { if went_any() { *r = here_in(std::mem::replace(r, V::Unit)); } }
     for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.forget(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
     went_by();
 }
+/// Writes it back. If something was taken out of there, and what is to be there instead is of another type, whoever
+/// has it would use or drop what is gone. There is no way to go on then.
+fn filled(x: &crate::value::Ext) -> bool {
+    if crate::value::filling(|| x.flush().is_some()) { return true; }
+    if !x.shared && x.has_hole() { use std::io::Write; /* A test would keep `eprintln!` for itself. */ let _ = writeln!(std::io::stderr(), "rustlive: not supported: writing a changed {} back{}. A part of it is gone, so the program ends here.", x.vt.rust(), missed()); std::process::exit(101); }
+    false
+}
 /// The same for what goes on when the call is over: memory gets what was changed since the last time.
-fn write_all(l: &[V]) -> R<()> { for v in l { if let V::Ext(x) = v { if x.flush().is_none() { return un(format!("writing a changed {} back{}", x.vt.rust(), missed())); } } } Ok(()) }
+fn write_all(l: &[V]) -> R<()> { for v in l { if let V::Ext(x) = v { if !filled(x) { return un(format!("writing a changed {} back{}", x.vt.rust(), missed())); } } } Ok(()) }
 /// What a closure took with it.
 fn taken_along(f: &V, l: &mut Vec<V>) { if let V::Clo(c) = f { if let Some(e) = &c.env { for v in e.borrow().iter() { match v { V::Ext(x) if !x.shared => l.push(v.clone()), V::Clo(_) => taken_along(v, l), _ => {} } } } } }
 /// The interpreter's result does not convert to what compiled code expects.
