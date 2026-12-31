@@ -3,6 +3,10 @@
 An experiment: edit a Rust function and see the result in milliseconds, without
 waiting for a build.
 
+![rustlive demo: edit a test, see the result in milliseconds](demo/gifs/demo.gif)
+
+*[Full quality video (MP4)](demo/gifs/demo.mp4)*
+
 Your app is compiled once. When you save a file, rustlive compares each function
 with the compiled one, and from then on interprets only the functions you
 changed. Everything else, including every crate you depend on, stays compiled.
