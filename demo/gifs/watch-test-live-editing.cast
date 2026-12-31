@@ -1,0 +1,11 @@
+{"version": 2, "width": 80, "height": 24, "timestamp": 1798733097, "env": {"SHELL": null, "TERM": null}}
+[0.01437, "o", "$ \r\n$ # rustlive — live editing Rust at milliseconds speed\r\n$ \r\n$ $ rustlive watch-test demo/calc/src\r\n"]
+[0.024885, "o", "test result: ok. 6 passed; 0 failed\r\n[rustlive] loaded 25 functions from 1 files in 2.1 ms, ran in 2.70 ms (23 lowered)\r\n"]
+[3.022291, "o", "\r\n$ # ✓ All 6 tests pass (interpreted, no build)\r\n"]
+[5.029373, "o", "\r\n$ # Now editing: change expected value 7.0 → 99.0\r\n$ $ sed -i 's/Ok(7.0)/Ok(99.0)/' demo/calc/src/main.rs\r\n"]
+[5.043927, "o", "test tests::precedence ... FAILED\r\n  panicked: assertion `left == right` failed\r\n    left: Ok(7.0)\r\n   right: Ok(99.0)\r\ntest result: FAILED. 5 passed; 1 failed\r\n[rustlive] changed [\"tests::precedence\"]: swapped in 2.33 ms, ran in 2.53 ms (1 lowered)\r\n"]
+[8.046587, "o", "\r\n$ # ✗ Test fails instantly (swapped in ~2ms, no rebuild)\r\n"]
+[10.055863, "o", "\r\n$ # Fixing: change back 99.0 → 7.0\r\n$ $ sed -i 's/Ok(99.0)/Ok(7.0)/' demo/calc/src/main.rs\r\n"]
+[10.067875, "o", "test result: ok. 6 passed; 0 failed\r\n[rustlive] changed [\"tests::precedence\"]: swapped in 1.64 ms, ran in 1.74 ms (1 lowered)\r\n"]
+[13.070411, "o", "\r\n$ # ✓ All tests pass again (swapped in ~1ms)\r\n"]
+[15.079772, "o", "\r\n$ # That's rustlive: edit → see result in milliseconds\r\n$ # No cargo build. No waiting. Just save and see.\r\n"]
