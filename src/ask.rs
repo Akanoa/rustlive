@@ -34,6 +34,7 @@ ask!(HasEq: unsafe fn(*const (), *const ()) -> bool, [PartialEq] |a: *const (), 
 ask!(HasOrd: unsafe fn(*const (), *const ()) -> std::cmp::Ordering, [Ord] |a: *const (), b: *const ()| std::cmp::Ordering, (*(a as *const X)).cmp(&*(b as *const X)));
 ask!(HasPart: unsafe fn(*const (), *const ()) -> Option<std::cmp::Ordering>, [PartialOrd] |a: *const (), b: *const ()| Option<std::cmp::Ordering>, (*(a as *const X)).partial_cmp(&*(b as *const X)));
 ask!(IsError: unsafe fn(*const ()) -> V, [std::error::Error] |p: *const ()| V, match std::error::Error::source(&*(p as *const X)) { None => none(), Some(e) => some(dyn_error(e)) });
+ask!(Notices: unsafe fn(*mut ()), [std::ops::DerefMut] |p: *mut ()|, { let _ = std::ops::DerefMut::deref_mut(&mut *(p as *mut X)); });
 ask!(HasText: unsafe fn(*const ()) -> *const str, [Deref<Target = str>] |p: *const ()| *const str, &**(p as *const X) as *const str);
 ask!(AsError: unsafe fn(*const ()) -> V, [AsRef<dyn std::error::Error>] |p: *const ()| V, match (*(p as *const X)).as_ref().source() { None => none(), Some(e) => some(dyn_error(e)) });
 
@@ -52,6 +53,11 @@ impl<X: Deref> HasDeref for X where X::Target: Sized { const F: Option<Next> = {
 trait HasRow { const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)>; }
 impl<X> HasRow for X { default const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)> = None; }
 impl<X: Deref<Target = [E]>, E> HasRow for X { const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)> = { unsafe fn f<X: Deref<Target = [E]>, E>(p: *const ()) -> (*const (), usize) { let l: &[E] = &**(p as *const X); (l.as_ptr() as *const (), l.len()) } Some((f::<X, E>, id::<E>())) }; }
+
+/// That list, to be changed where it is.
+trait HasPlaces { const F: Option<unsafe fn(*mut ()) -> V>; }
+impl<X> HasPlaces for X { default const F: Option<unsafe fn(*mut ()) -> V> = None; }
+impl<X: std::ops::DerefMut<Target = [E]>, E> HasPlaces for X { const F: Option<unsafe fn(*mut ()) -> V> = { unsafe fn f<X: std::ops::DerefMut<Target = [E]>, E>(p: *mut ()) -> V { let l: &mut [E] = &mut **(p as *mut X); <&mut [E] as crate::any::Shape>::to_v(l) } Some(f::<X, E>) }; }
 
 trait HasDerefMut { const F: Option<unsafe fn(*mut ()) -> *const ()>; }
 impl<X> HasDerefMut for X { default const F: Option<unsafe fn(*mut ()) -> *const ()> = None; }
@@ -81,7 +87,7 @@ impl<X> Known for X {
             // `*x` of a `Copy` type runs no `clone`, which may be one of the app's.
             clone: if <X as IsCopy>::F { None } else { <X as HasClone>::F }, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F, part: <X as HasPart>::F,
             source: match <X as IsError>::F { None => <X as AsError>::F, s => s },
-            deref: <X as HasDeref>::F, deref_mut: <X as HasDerefMut>::F, text: <X as HasText>::F, list: <X as HasRow>::F,
+            deref: <X as HasDeref>::F, deref_mut: <X as HasDerefMut>::F, notices: <X as Notices>::F, text: <X as HasText>::F, list: <X as HasRow>::F, places: <X as HasPlaces>::F,
             prim: matches!(plain, Some(Plain { text: false, .. })),
             open: match (plain, mine) { (Some(p), _) if p.text => Some(text_open), (_, Some(_)) => Some(by_table), _ => None },
             app: match (plain, mine) { (None, Some(m)) => Some(m.app), _ => None },

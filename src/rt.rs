@@ -312,9 +312,9 @@ impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.
 pub trait Known: Sized {
     const VT: &'static Vt;
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, deref_mut: None, text: None, list: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, deref_mut: None, notices: None, text: None, list: None, places: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
-    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, deref_mut: None, text: None, list: None, ..*Self::VT };
+    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, deref_mut: None, notices: None, text: None, list: None, places: None, ..*Self::VT };
 }
 /// The same function. Only the pointer that it gets has another name.
 const fn drops<X>() -> Option<unsafe fn(*mut ())> { if std::mem::needs_drop::<X>() { Some(unsafe { std::mem::transmute::<unsafe fn(*mut X), unsafe fn(*mut ())>(std::ptr::drop_in_place::<X>) }) } else { None } }

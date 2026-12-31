@@ -472,10 +472,9 @@ impl In {
         for _ in 0..8 {
             let V::Ext(x) = &t else { break };
             if s.is(x.vt.id, x.vt.rust()) {
-                // One for a text or a slice only shows where that is.
-                if x.vt.deref.is_none() { break; }
                 crate::again::did();
-                if x.vt.key.is_empty() { if !x.notices() { return un(format!("the `DerefMut` of {}", x.vt.rust())); }
+                if let Some(l) = x.places() { return Ok(l); }
+                if x.vt.key.is_empty() || x.vt.deref.is_none() { if !x.notices() { return un(format!("the `DerefMut` of {}", x.vt.rust())); }
                     // Nobody has another view of a number, so that is what it is from here on.
                     match x.derefs(false) { Some(V::Ext(i)) if !i.opens() => return Ok(V::Ext(i)), _ => break } }
                 let Some(t) = x.derefs(true) else { return un(format!("the `DerefMut` of {}", x.vt.rust())) }; return Ok(t);

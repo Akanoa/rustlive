@@ -163,10 +163,14 @@ pub struct Vt {
     /// `T: Deref`, with what it points to.
     pub deref: Option<(unsafe fn(*const ()) -> *const (), fn() -> &'static Vt)>,
     pub deref_mut: Option<unsafe fn(*mut ()) -> *const ()>,
+    /// The same, only for what that does besides. Also for what has no size.
+    pub notices: Option<unsafe fn(*mut ())>,
     /// It is a text for whoever wants one: an `Atom` with a `Deref<Target = str>`.
     pub text: Option<unsafe fn(*const ()) -> *const str>,
     /// The same for a list, and of what.
     pub list: Option<(unsafe fn(*const ()) -> (*const (), usize), TypeId)>,
+    /// The same to be changed, by way of its `deref_mut`.
+    pub places: Option<unsafe fn(*mut ()) -> V>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Assign { No, Whole, Any }
@@ -636,16 +640,26 @@ impl Ext {
         let (f, next) = self.vt.deref.as_ref()?; let p = self.addr(); if p.is_null() || change && self.shared { return None; }
         self.sync(); let to = if change { let f = self.vt.deref_mut?; let to = unsafe { f(p as *mut ()) }; self.touched(); to } else { unsafe { f(p) } };
         let v = self.within(|| Self::lend(to, next(), self.shared));
-        // The same one each time, as in `part`.
-        let V::Ext(x) = &v else { return Some(v) }; let mut l = self.parts.borrow_mut();
-        if let Some(o) = l.iter().find(|o| o.ptr.get() == x.ptr.get() && o.vt.id == x.vt.id) { return Some(V::Ext(o.clone())); }
-        l.push(x.clone()); Some(v)
+        let V::Ext(x) = &v else { return Some(v) }; Some(self.keeps(x))
+    }
+    /// The same one each time, as in `part`. What changed in it is written when this is.
+    fn keeps(&self, x: &Rc<Ext>) -> V {
+        let mut l = self.parts.borrow_mut();
+        if let Some(o) = l.iter().find(|o| o.ptr.get() == x.ptr.get() && o.vt.id == x.vt.id) { return V::Ext(o.clone()); }
+        l.push(x.clone()); V::Ext(x.clone())
     }
     /// Somebody comes to change what a type of others derefs to. Where that is, we know, but it may want to know as well.
     pub fn notices(&self) -> bool {
         if let Some(n) = self.now() { return n.notices(); }
-        let p = self.addr(); let Some(f) = self.vt.deref_mut.filter(|_| !p.is_null() && !self.shared) else { return false };
+        let p = self.addr(); let Some(f) = self.vt.notices.filter(|_| !p.is_null() && !self.shared) else { return false };
         self.sync(); unsafe { f(p as *mut ()) }; self.touched(); true
+    }
+    /// The list that it derefs to, to be changed.
+    pub fn places(&self) -> Option<V> {
+        if let Some(n) = self.now() { return n.places(); }
+        let f = self.vt.places?; let p = self.addr(); if p.is_null() || self.shared { return None; }
+        self.sync(); let v = self.within(|| unsafe { f(p as *mut ()) }); self.touched();
+        match &v { V::Ext(x) => Some(self.keeps(x)), V::A(a) => match a.v.place() { Some(x) => { let _ = self.keeps(&x); Some(v.clone()) } None => Some(v) }, _ => Some(v) }
     }
     /// The list of these that it derefs to.
     pub fn list_of(&self, id: TypeId) -> Option<(*const (), usize)> {
