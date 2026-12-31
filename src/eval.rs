@@ -1118,6 +1118,8 @@ impl In {
         if let Some(t) = T::parse(t) {
             if let V::F32(x) = v { return self.cast(V::F(x as f64), t.name()); }
             if let V::Ext(x) = &v { if let Some(n) = big(x) { return Ok(V::Int(t.wrap(n), t)); } }
+            // `self.end as usize`: where a pointer points to.
+            if let V::Ext(x) = &v { if x.vt.size == std::mem::size_of::<usize>() && (x.vt.ty)().starts_with('*') { if let Some(p) = x.find_as(x.vt.id) { return Ok(V::Int(t.wrap(unsafe { *(p as *const usize) } as i128), t)); } } }
             return Ok(match &v { V::Int(x, s) => V::Int(t.wrap(s.wide(*x)), t), V::F(f) => { let x = if f.is_nan() { 0 } else { (*f).clamp(t.min() as f64, t.max() as f64) as i128 }; V::Int(x.clamp(t.min(), t.max()) as i64, t) } V::Char(c) => V::Int(t.wrap(*c as i128), t), V::Bool(b) => V::Int(*b as i64, t), V::D(d) if d.tid == ORDERING => V::Int(t.wrap(d.var.get() as i128 - 1), t), V::D(d) => match &self.p.types[d.tid as usize].discs { Some(l) => V::Int(t.wrap(l[d.var.get() as usize] as i128), t), None => return un("`as` on an enum with computed values") }, _ => return un("cast") });
         }
         if let (V::Ext(x), "f64" | "f32") = (&v, t) { let n = if let Some(n) = x.find::<u128>() { Some(unsafe { *n } as f64) } else { big(x).map(|n| n as f64) }; if let Some(n) = n { return Ok(if t == "f64" { V::F(n) } else { V::F32(n as f32) }); } }

@@ -153,6 +153,16 @@ impl Letters<'_> { pub fn number(self) -> (usize, u32) { (self.chars.count(), se
 pub fn how_many(l: std::slice::Iter<'_, Slot<char>>, more: std::slice::Iter<'_, u8>) -> (usize, Option<u8>) { (l.count(), more.max().copied()) }
 pub fn slots<T: Copy>(l: &[(&str, T)]) -> Vec<Slot<T>> { l.iter().map(|(k, v)| Slot { key: k.to_string(), value: *v }).collect() }
 pub fn names<T>(l: &[Slot<T>]) -> Names<'_, T> { Names { inner: l.iter() } }
+/// A `&mut [T]` and pointers that are kept in a type of ours.
+#[derive(Clone, Copy, Debug, PartialEq)] pub struct Head<'b> { name: &'b str, value: &'b [u8] }
+#[derive(Debug, PartialEq)] pub struct Ask<'h, 'b> { way: Option<&'b str>, heads: &'h mut [Head<'b>] }
+impl<'h, 'b> Ask<'h, 'b> {
+    pub fn new(heads: &'h mut [Head<'b>]) -> Ask<'h, 'b> { Ask { way: None, heads } }
+    pub fn fill(&mut self, t: &'b str) -> usize { let mut n = 0; for (h, l) in self.heads.iter_mut().zip(t.lines()) { if let Some((k, v)) = l.split_once('=') { *h = Head { name: k, value: v.as_bytes() }; n += 1; } } self.way = Some(&t[..1]); n }
+}
+pub struct Ends<'a> { first: *const u8, past: *const u8, of: std::marker::PhantomData<&'a ()> }
+impl<'a> Ends<'a> { pub fn len(&self) -> usize { self.past as usize - self.first as usize } }
+pub fn ends(t: &[u8]) -> Ends<'_> { let r = t.as_ptr_range(); Ends { first: r.start, past: r.end, of: std::marker::PhantomData } }
 /// `!0` is all the bits of whatever type it turns out to have.
 #[derive(Clone, Copy, Debug, PartialEq)] pub struct Spot { index: u16, hash: u32 }
 impl Spot { pub fn nowhere(&self) -> bool { self.index == !0 } pub fn none() -> Spot { Spot { index: !0, hash: !0 } } pub fn after(&self) -> bool { self.hash < !1 && !0 != self.index } }
@@ -251,6 +261,10 @@ mod tests {
         let l = slots(&[("a", 'x'), ("bc", 'y'), ("d", 'z')]); assert_eq!((names(&l).count(), names(&l).last(), names(&l).fold(0, |n, s| n * 10 + s.len())), (3, Some("d"), 121)); assert_eq!(how_many(l.iter(), [3, 9, 4].iter()), (3, Some(9)));
         let t = || Taken { all: slots(&[("a", 1), ("b", 2)]).into_iter(), left: vec![4, 5, 6].into_iter() }; assert_eq!((t().values(), t().rest()), (vec![1, 2], 11));
         let l = || Letters { chars: "aéz".chars(), ats: [1, 2, 3].iter() }; assert_eq!((l().number(), l().both()), ((3, 6), "a1é2z3".into()));
+    }
+    #[test] fn t_kept_in() {
+        let mut room = [Head { name: "", value: &[] }; 3]; let mut a = Ask::new(&mut room); assert_eq!(a.fill("x=1\nyy=22"), 2); assert_eq!((a.way, a.heads[1]), (Some("x"), Head { name: "yy", value: b"22" })); assert_eq!((room[0].name, room[2].name), ("x", ""));
+        assert_eq!(ends(b"hello").len(), 5);
     }
     #[test] fn t_all_bits() {
         let s = Spot { index: 3, hash: 4 }; assert_eq!((s.nowhere(), Spot::none().nowhere(), s.after(), Spot::none().after(), Spot::none()), (false, true, true, false, Spot { index: 65535, hash: u32::MAX }));
