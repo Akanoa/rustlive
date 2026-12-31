@@ -25,7 +25,7 @@ impl In {
         if let (M::len, V::Ext(x), true) = (m, &r, an.is_empty()) { if let Some(n) = crate::list::count(x) { return Ok(us(n)); } }
         // Rustc said which wrapper it is, and only for the `T` at hand.
         // An iterator that we made is no `Peekable<T::IntoIter>`, but it can do all that one can.
-        let ours = |r: &V| matches!(r, V::It(_)) && (matches!(m, M::peek | M::next_if) || crate::lower::has_method("iter_method", name));
+        let ours = |r: &V| matches!(r, V::It(_)) && (matches!(m, M::next | M::peek | M::next_if) || crate::lower::has_method("iter_method", name));
         if let Some(w) = who.which.as_ref().filter(|w| w.starts_with('=') && !ours(&self.d(r.clone()))) { let mut a = self.args(an)?; let host = self.host.clone(); return host.method_bound(self, &r, w, &mut a, said).unwrap_or_else(|| un(format!("`{name}` for this type"))); }
         let exact = who.which.as_ref().and_then(|w| w.strip_prefix('~')).map(|w| format!("={w}")).filter(|w| { let h = self.host.clone(); h.bound_for(self, w, &r) });
         // User-defined methods first: inline cache keyed on the receiver's type.
@@ -34,7 +34,7 @@ impl In {
         let r0 = if let V::Ext(_) = &me { self.d(me.clone()) } else { me.clone() };
         // A number is where it is, for a method of ours that changes it.
         let placed = crate::value::placed(&r) && !me.is_obj(); let at = if placed { r.clone() } else { me.clone() };
-        let made = matches!(&r0, V::It(_)) && (m == M::next || crate::lower::has_method("iter_method", name));
+        let made = ours(&r0);
         if let Some(w) = exact.as_ref().filter(|_| !made) {
             let mut a = self.args(an)?; let host = self.host.clone();
             if let Some(r) = host.method_bound(self, &r, w, &mut a, said) { return r; }

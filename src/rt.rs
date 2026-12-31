@@ -1508,7 +1508,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !met(seen, i, theirs(i).own)) => { let i = mine(name).unwrap(); if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
             N::Host(path, ..) if path.starts_with('=') || own_frame && path.starts_with('~') => {}
-            N::Method(_, _, _, _, _, w) if w.which.as_ref().map_or(false, |x| x.starts_with('=') || own_frame && x.starts_with('~')) => {}
+            // With a `~` it can go by its name if there is none, but then that has to be possible.
+            N::Method(_, _, name, _, _, w) if w.which.as_ref().map_or(false, |x| x.starts_with('=') || own_frame && x.starts_with('~') && own_has(name)) => {}
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
             N::Call(f, _, w) if !hands(*f as usize) && (g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && !crate::sure::version(w.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key))) => {}
             N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !met(seen, *f as usize, theirs(*f as usize).own) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
