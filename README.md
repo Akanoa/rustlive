@@ -250,8 +250,8 @@ Each of the 2,208 interpreted alone, on 13 command lines, compared with the real
 
 | Functions | |
 |---|---|
-| 1,329 | reached, and output and exit code are the same |
-| 85 | refused before running, so they would be compiled |
+| 1,332 | reached, and output and exit code are the same |
+| 82 | refused before running, so they would be compiled |
 | 794 | not reached |
 
 ### just

@@ -513,7 +513,10 @@ impl Prog {
         fn gone(p: &mut Prog, module: &str, l: &[Item]) {
             let name = |m: &ItemMod| if matches!(module, "lib" | "main") { m.ident.to_string() } else { format!("{module}::{}", m.ident) };
             let (off, on): (Vec<&ItemMod>, Vec<&ItemMod>) = l.iter().filter_map(|i| if let Item::Mod(m) = i { Some(m) } else { None }).partition(|m| p.cfgs.off(&m.attrs));
-            for m in off { if !on.iter().any(|o| o.ident == m.ident) { p.dead.insert(name(m)); } }
+            for m in &off { if !on.iter().any(|o| o.ident == m.ident) { p.dead.insert(name(m)); } }
+            // `#[cfg(not(feature = "std"))] #[path = "core.rs"] mod imp;`: modules are called like their files here.
+            let file = |m: &ItemMod| crate::given_path(&m.attrs).and_then(|f| f.strip_suffix(".rs").filter(|f| !f.contains(['/', '.'])).map(|f| if matches!(module, "lib" | "main") { f.to_string() } else { format!("{module}::{f}") }));
+            for f in off.iter().filter_map(|m| file(m)) { if !on.iter().any(|m| file(m).as_ref() == Some(&f)) { p.dead.insert(f); } }
             for m in on { if let Some((_, l)) = &m.content { gone(p, &name(m), l); } }
         }
         gone(self, module, &file.items); self.cfgs.prune(file, true);
@@ -558,6 +561,7 @@ impl Prog {
             }
             Item::Impl(im) => {
                 let me = ty_name(&im.self_ty);
+                let blanket = im.generics.type_params().any(|t| t.ident == me.as_str());
                 // `impl From<X> for String`: a std type is not ours to qualify.
                 let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::T::parse(&me).is_some();
                 // `impl From<X> for ansi_term::Color` is not about our own `Color`.
@@ -602,6 +606,8 @@ impl Prog {
                                 _ => { self.func(module, format!("{me}::{n}"), None, f.sig, f.block, Some(me.clone()), false); }
                             }
                         }
+                        // `impl<R: Read> Read for &mut R { const N: usize = R::N; }` does not say what any `R::N` is.
+                        ImplItem::Const(_) if blanket => {}
                         ImplItem::Const(c) => self.global(module, format!("{me}::{}", c.ident), c.expr, c.ty, Some(me.clone()), false),
                         _ => {}
                     }

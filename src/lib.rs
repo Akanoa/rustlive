@@ -19,14 +19,15 @@ pub fn t0() -> Instant { T0.with(|t| *t) }
 pub fn files(p: &Path, out: &mut Vec<PathBuf>) {
     if p.is_dir() { let mut v: Vec<_> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()).collect(); v.sort(); for q in v { files(&q, out); } } else if p.extension().map_or(false, |e| e == "rs") { out.push(p.into()); }
 }
+/// `core.rs`, of a `#[path = "core.rs"] mod imp;`.
+pub fn given_path(a: &[syn::Attribute]) -> Option<String> { a.iter().find_map(|a| if a.path().is_ident("path") { if let syn::Meta::NameValue(v) = &a.meta { if let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) = &v.value { return Some(s.value()); } } None } else { None }) }
 /// The files that a crate consists of, from its top file down.
 fn reach(top: &Path, out: &mut std::collections::HashSet<PathBuf>) {
     fn go(l: &[syn::Item], dir: &Path, out: &mut std::collections::HashSet<PathBuf>) {
         for i in l { if let syn::Item::Mod(m) = i {
             let n = m.ident.to_string(); let n = n.trim_start_matches("r#");
             if let Some((_, l)) = &m.content { go(l, &dir.join(n), out); continue; }
-            let given = m.attrs.iter().find_map(|a| if a.path().is_ident("path") { if let syn::Meta::NameValue(v) = &a.meta { if let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) = &v.value { return Some(s.value()); } } None } else { None });
-            let l = match given { Some(p) => vec![dir.join(p)], None => vec![dir.join(format!("{n}.rs")), dir.join(n).join("mod.rs")] };
+            let l = match given_path(&m.attrs) { Some(p) => vec![dir.join(p)], None => vec![dir.join(format!("{n}.rs")), dir.join(n).join("mod.rs")] };
             for f in l { if f.is_file() { reach(&f, out); } }
         } }
     }

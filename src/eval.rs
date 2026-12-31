@@ -1159,7 +1159,9 @@ impl In {
         if matches!(b, "take" | "swap" | "replace") && matches!(self.d(a[0].clone()), V::Ext(_)) { let h = self.host.clone(); if let Some(r) = h.call(self, &format!("mem::{b}\nstd::mem::{b}"), &mut a, None) { return r; } }
         Ok(match b {
             // Compiled code that gets this takes it, and whoever lent it still has it.
-            "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); if ours(&v) { v.twin().unwrap_or(v) } else { v } }
+            "borrowed" => { fn ours(v: &V) -> bool { match v { V::Ext(x) => x.whole(), V::A(a) => a.v.any(ours), V::D(d) => d.f.borrow().iter().any(ours), V::M(m) => m.m.borrow().iter().any(|(k, v)| ours(&k.0) || ours(v)), _ => false } } let v = self.strip(a.remove(0)); let v = if ours(&v) { v.twin().unwrap_or(v) } else { v };
+                // A `&String` in there is a `&str`. A whole `String` would be `Owned` for compiled code.
+                match crate::rt::known_str(&v) { Some(s) => V::Str(s), None => v } }
             "own" => own_text(a.remove(0)),
             "map_new" => map(BTreeMap::new(), false), "set_new" => map(BTreeMap::new(), true),
             "take" => { let now = self.d(a[0].clone()); let fixed = matches!(self.strip(a[0].clone()), V::Ext(x) if x.vt.rust().starts_with('[')); let e = match &now { V::A(l) if fixed => { let l = l.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } arr(o) } V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); self.default(&t)? } now => self.empty_like(now)? }; let old = self.detach(&a[0]); self.fill(&a[0], e, &old)?; old }

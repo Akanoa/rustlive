@@ -108,6 +108,20 @@ macro_rules! kept { ($t:ty: $n:ident) => { impl Nest { pub fn $n(self: $t, by: u
 kept!(&Self: by_ref); kept!(std::rc::Rc<Self>: by_rc); kept!(Box<Self>: by_box); kept!(&std::sync::Arc<Self>: by_arc);
 impl Nest { pub fn grown(self: Box<Self>) -> Box<Self> { let n = self.n + 1; Box::new(Nest { n, inside: Some(std::rc::Rc::new(*self)) }) } pub fn next(mut self: Box<Self>) -> Nest { self.n += 5; *self } pub fn more(self: &mut Self) { self.n += 1; } }
 pub fn nested(n: u32) -> (u32, u32, u32, u32, Nest) { let mut a = Nest { n, inside: None }; a.more(); let b = Box::new(a.clone()).grown(); (a.by_ref(2), std::rc::Rc::new(a.clone()).by_rc(3), b.clone().by_box(4), std::sync::Arc::new(a).by_arc(5), b.next()) }
+/// A constant of a `T`, which is another one for each of them.
+#[allow(non_upper_case_globals)] pub trait Source { const stops: bool; const STEP: usize = 1; fn left(&self) -> usize; fn stop(&mut self, failed: &mut bool) { *failed = Self::stops; } }
+#[allow(non_upper_case_globals)] impl Source for &[u8] { const stops: bool = true; const STEP: usize = 2; fn left(&self) -> usize { self.len() } }
+#[allow(non_upper_case_globals)] impl Source for String { const stops: bool = false; fn left(&self) -> usize { self.len() * 10 } }
+#[allow(non_upper_case_globals)] impl<R: Source> Source for &mut R { const stops: bool = R::stops; const STEP: usize = R::STEP + 1; fn left(&self) -> usize { R::left(self) } }
+pub struct Reads<R> { from: R, failed: bool }
+impl<R: Source> Reads<R> { pub fn told(&mut self) -> (usize, bool) { if R::stops && self.failed { return (0, true); } let n = self.from.left() * R::STEP; self.from.stop(&mut self.failed); (n, self.failed) } }
+pub fn reads(mut t: String) -> Vec<(usize, bool)> { let mut a = Reads { from: &b"abc"[..], failed: false }; let through = (steps(&mut t), false); let mut b = Reads { from: t, failed: false }; vec![a.told(), a.told(), b.told(), b.told(), through] }
+pub fn steps<R: Source>(r: R) -> usize { let n = r.left() * R::STEP; if R::stops { n + 1000 } else { n } }
+/// Is it still only borrowed when compiled code gets it?
+pub fn kind_of(c: std::borrow::Cow<'_, str>) -> (bool, usize) { (matches!(c, std::borrow::Cow::Borrowed(_)), c.len()) }
+pub struct Key<'a> { text: std::borrow::Cow<'a, str> }
+impl Key<'_> { pub fn kind(self) -> (bool, usize) { kind_of(self.text) } }
+pub fn key_kinds(l: &BTreeMap<String, u8>) -> Vec<(bool, usize)> { use std::borrow::Cow; let own = String::from("own"); let mut out: Vec<_> = l.keys().map(|k| Key { text: Cow::Borrowed(&**k) }.kind()).collect(); out.push(Key { text: Cow::Borrowed(&own) }.kind()); out.push(kind_of(Cow::Owned(own))); out }
 /// A set of flags, with all that a macro gives it.
 macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
@@ -176,5 +190,7 @@ mod tests {
     #[test] fn t_doubled() { let mut l = [Digits::One(None), Digits::One(Some(5)), Digits::Many(vec![1, 2])]; l.iter_mut().for_each(doubled); assert_eq!(l.each_ref().map(|d| d.to_vec()), [vec![], vec![11], vec![3, 4]]); }
     #[test] fn t_held() { assert_eq!(held(1), (5, 10, 1, 12)); }
     #[test] fn t_nested() { let a = Nest { n: 3, inside: None }; assert_eq!(nested(2), (6, 9, 19, 15, Nest { n: 9, inside: Some(std::rc::Rc::new(a)) })); }
+    #[test] fn t_reads() { assert_eq!(reads("ab".into()), [(6, true), (0, true), (20, false), (20, false), (40, false)]); }
+    #[test] fn t_key_kinds() { assert_eq!(key_kinds(&tree! { "ab" => 1u8, "c" => 2 }), [(true, 2), (true, 1), (true, 3), (false, 3)]); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

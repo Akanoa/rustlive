@@ -178,7 +178,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 if let Some(c) = made(t, &locals) { calls.push(c); }
                 // `_7 = const <U as Unit>::MOST;`
                 if let Some((file, line, col)) = t.rsplit_once(" at ").and_then(|x| span(x.1)).filter(|s| t.contains("const <") && s.0.starts_with("src/")) {
-                    for (i, _) in t.match_indices("const <") { let Some(e) = close(t, i + 6) else { continue }; let Some(r) = t[e..].strip_prefix("::") else { continue }; let n = r.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(r.len()); if n == 0 || !r.starts_with(|c: char| c.is_uppercase()) { continue; }
+                    for (i, _) in t.match_indices("const <") { let Some(e) = close(t, i + 6) else { continue }; let Some(r) = t[e..].strip_prefix("::") else { continue }; let n = r.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(r.len()); if n == 0 || r[n..].starts_with(['(', ':']) { continue; }
                         consts.push(Konst { file: file.clone(), line, col, ty: String::new(), path: t[i + 6..e + 2 + n].into() }); }
                 }
                 // A unit struct used as a value: `_3 = rand::distributions::Alphanumeric;`
@@ -830,6 +830,14 @@ struct Gen { /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
+/// `a.len() * R::STEP`: rustc only says where all of it starts.
+fn said_after(src: &[&str], line: usize, col: usize, name: &str) -> Option<String> {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    src.iter().enumerate().skip(line - 1).take(8).find_map(|(i, l)| {
+        let l = if i == line - 1 { &l[l.char_indices().nth(col - 1)?.0..] } else { l };
+        l.match_indices(name).find_map(|(i, _)| { if !l[..i].ends_with("::") || l[i + name.len()..].starts_with(part) { return None; } let a = l[..i].rfind(|c: char| !part(c) && c != ':').map_or(0, |i| i + l[i..].chars().next().unwrap().len_utf8()); Some(l[a..i + name.len()].to_string()) })
+    })
+}
 /// `fn(&'a mut u64) -> &'a mut [u64]`, like `slice::from_mut`. A number of ours only has a place in memory
 /// while compiled code is called, so what is written there later would be lost.
 fn keeps(params: &[String], ret: &str) -> bool {
@@ -1263,7 +1271,7 @@ impl Gen {
         }
         for k in &self.consts {
             let Some(src) = lines.get(k.file.as_str()) else { continue };
-            let Some((id, _)) = ident_at(src, k.line, k.col) else { continue };
+            let Some((id, _)) = ident_at(src, k.line, k.col).filter(|i| !k.path.starts_with('<') || i.0.ends_with(last_seg(&k.path))).or_else(|| said_after(src, k.line, k.col, last_seg(&k.path)).map(|i| (i, false))) else { continue };
             // An enum of ours is known to the interpreter, unless a derive macro made it.
             let made = k.path.rsplit_once("::").map_or(false, |x| ["", "lib::", "main::"].iter().all(|r| { let n = format!("{r}{}", x.0); !self.p.mods.contains(&n) && self.p.tnames.get(&n).map_or(true, |i| self.p.types[*i as usize].src.is_none()) }));
             let ours = self.is_app(&k.path) && !made;
@@ -1940,7 +1948,6 @@ impl Gen {
             // `self: &Arc<Self>`
             FnArg::Receiver(r) => { let t: HashMap<String, TokenStream> = [("Self".to_string(), me.clone()?.to_token_stream())].into(); Some(("self".into(), self.unalias_in(f, &crate::prog::subst(&r.ty, &t)))) }
             FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias_in(f, &t.ty))),
-            _ => None,
         }).collect()
     }
     /// Parameters with a pattern get a name in our copy: what to write around and after them.
@@ -2495,6 +2502,10 @@ impl Gen {
         if tr == "Error" || ways.contains(&format!("coerce {key} {}", fixed(&w))) || ways.contains(&format!("box {key} {}", bare(&w))) { None } else { no }
     }
     fn sites(&self, calls: &[Line], bad: &HashSet<String>) -> String {
+        // Without the function that makes them, none of these is there.
+        let mut all = bad.clone();
+        for (k, l) in self.locals.borrow().iter() { if bad.contains(&format!("locals {k}")) { for l in l { let mut x = Some(l); while let Some(l) = x { all.insert(format!("local {k} {}", l.id)); x = l.alt.as_deref(); } } } }
+        let bad = &all;
         let by_id: HashMap<&str, &Line> = calls.iter().map(|l| (l.id.as_str(), l)).collect();
         let found = |id: &str| { let mut l = by_id.get(id).copied(); while let Some(x) = l { if !bad.contains(&x.id) { return Some(x); } l = if bad.contains(&format!("!{}", x.id)) { None } else { x.alt.as_deref() }; } None };
         let some = |id: &str| found(id).is_some();
@@ -2533,7 +2544,7 @@ impl Gen {
             // A generic one is interpreted even if there is a wrapper for the types at hand.
             // Unless there is one for the `T` at hand: `self.ser.serialize_str(v)` with a `S: Serializer`. In there, nobody knows that `T`.
             let at_hand = n.local.as_ref().map_or(false, |l| l.contains(" method ") && !bad.contains(l));
-            let own = if !at_hand && matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_into(c).or_else(|| self.own_key(&c.path)).filter(|k| kind != 'w' || c.path.contains(" as std::ops::") && self.p.one_of_several(k) || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
+            let own = if !at_hand && matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_into(c).or_else(|| self.own_key(&c.path)).filter(|k| kind != 'w' || (c.path.contains(" as std::ops::") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter")) && self.p.one_of_several(k) || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { let which = match (compiled(), framed()) { (None, None) => String::new(), (v, f) => format!("\t{}{}", v.unwrap_or_default(), f.map_or(String::new(), |f| format!("/{f}"))) }; put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}{which}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             let kind = if kind == 'i' && n.local.as_ref().map_or(false, |l| l.contains(" value site!") && bad.contains(l)) { 'g' } else { kind };

@@ -796,6 +796,8 @@ impl<'p> Lw<'p> {
     fn path(&mut self, p: &Path) -> N {
         // `const P: usize` of this function, whatever else has that name.
         if let Some(i) = p.get_ident() { let i = i.to_string(); if self.numbers.contains(&i) && self.find(&i).is_none() { return N::Host(Rc::from(self.p.outside(self.module, &[i])), vec![], None); } }
+        // `T::MAX`: only the wrappers for this `T` know. For a function, rustc has something to say.
+        if p.segments.len() == 2 && self.open.iter().any(|o| p.segments[0].ident == o) && !self.known.contains_key(&(crate::sure::start(p), (0, 0))) { return N::Host(Rc::from(self.p.outside(self.module, &p.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>())), vec![], None); }
         // It is nothing at all, and `make_at` knows how to make one of that.
         if p.segments.last().map_or(false, |l| l.ident == "PhantomData") { return N::Const(V::Unit); }
         let mut s: Vec<String> = p.segments.iter().map(|s| s.ident.to_string()).collect();
