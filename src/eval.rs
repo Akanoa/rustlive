@@ -160,7 +160,8 @@ impl In {
         }
         if generic { let _frame = self.host.frame(frame.as_deref()); return self.run(id, nb); }
         let f = &self.p.fns[id as usize];
-        if !f.live.get() || f.over.get() { if let Some(n) = f.native.get() {
+        // `!`: what it gives, or changes later, only works if it runs in here.
+        if !f.live.get() || f.over.get() { if let Some(n) = f.native.get().filter(|_| which.as_deref() != Some("!")) {
             moved_in(); let had = self.stack.split_off(nb); let mut back = vec![];
             let mut a: Vec<V> = had.iter().map(|v| self.lend(here(v.clone()), &mut back)).collect(); written_back(&mut a);
             self.host.note(&self.p.fns[id as usize].key); if aliased() { settle_aliases(&a); }

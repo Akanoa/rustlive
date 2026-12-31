@@ -93,6 +93,21 @@ pub fn walked(t: char) -> Vec<Place> {
     w.step(10); let b = w.place(); w.now = Ok(None); let c = w.place(); w.step(1);
     vec![a, s.unwrap(), e.0, e.1.unwrap(), l, both.0, both.1.unwrap(), near[0], kept.1, b, c, w.last]
 }
+/// A number that somebody holds on to: what is changed there has to arrive.
+pub enum Digits { One(Option<u64>), Many(Vec<u64>) }
+impl std::ops::Deref for Digits { type Target = [u64]; fn deref(&self) -> &[u64] { match self { Digits::One(None) => &[], Digits::One(Some(x)) => std::slice::from_ref(x), Digits::Many(l) => l } } }
+impl std::ops::DerefMut for Digits { fn deref_mut(&mut self) -> &mut [u64] { match self { Digits::One(None) => &mut [], Digits::One(Some(x)) => std::slice::from_mut(x), Digits::Many(l) => l } } }
+pub fn doubled(d: &mut Digits) { for x in d.iter_mut() { *x *= 2; } if let Some(x) = d.first_mut() { *x += 1; } }
+pub struct Holds<'a> { n: &'a mut u32, by: u32 }
+impl<'a> Holds<'a> { pub fn new(n: &'a mut u32) -> Holds<'a> { Holds { n, by: 2 } } pub fn step(&mut self) { *self.n += self.by; } }
+fn larger<'a>(a: &'a mut u32, b: &'a mut u32) -> &'a mut u32 { if *a > *b { a } else { b } }
+pub fn held(mut n: u32) -> (u32, u32, u32, u32) { { let mut h = Holds::new(&mut n); h.step(); h.step(); } let mut m = n; let c = std::cell::Cell::from_mut(&mut m); c.set(c.get() * 2); let (mut a, mut b) = (1, 2); *larger(&mut a, &mut b) += 10; (n, m, a, b) }
+/// `self` with a type of its own, as a macro may write it.
+macro_rules! kept { ($t:ty: $n:ident) => { impl Nest { pub fn $n(self: $t, by: u32) -> u32 { self.n * by + self.inside.as_ref().map_or(0, |i| i.n) } } }; }
+#[derive(Clone, Debug, PartialEq)] pub struct Nest { n: u32, inside: Option<std::rc::Rc<Nest>> }
+kept!(&Self: by_ref); kept!(std::rc::Rc<Self>: by_rc); kept!(Box<Self>: by_box); kept!(&std::sync::Arc<Self>: by_arc);
+impl Nest { pub fn grown(self: Box<Self>) -> Box<Self> { let n = self.n + 1; Box::new(Nest { n, inside: Some(std::rc::Rc::new(*self)) }) } pub fn next(mut self: Box<Self>) -> Nest { self.n += 5; *self } pub fn more(self: &mut Self) { self.n += 1; } }
+pub fn nested(n: u32) -> (u32, u32, u32, u32, Nest) { let mut a = Nest { n, inside: None }; a.more(); let b = Box::new(a.clone()).grown(); (a.by_ref(2), std::rc::Rc::new(a.clone()).by_rc(3), b.clone().by_box(4), std::sync::Arc::new(a).by_arc(5), b.next()) }
 /// A set of flags, with all that a macro gives it.
 macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
@@ -158,5 +173,8 @@ mod tests {
     #[test] fn t_walked() { assert_eq!(walked('a').iter().map(|p| (p.from, p.to)).collect::<Vec<_>>(), [(1, 2), (5, 6), (3, 4), (5, 6), (0, 0), (0, 0), (5, 6), (3, 4), (1, 2), (11, 12), (11, 17), (11, 22)]); }
     #[test] fn t_rights() { assert_eq!((rights(true), rights(false)), ((vec!["WRITE", "RUN"], vec!["READ", "RUN"], true), (vec!["RUN"], vec!["READ", "WRITE", "RUN"], true))); }
     #[test] fn t_emptied() { assert_eq!((emptied(Cell::Num(1)), emptied(Cell::Nil)), ((true, true, true, Cell::Nil), (false, false, true, Cell::Nil))); }
+    #[test] fn t_doubled() { let mut l = [Digits::One(None), Digits::One(Some(5)), Digits::Many(vec![1, 2])]; l.iter_mut().for_each(doubled); assert_eq!(l.each_ref().map(|d| d.to_vec()), [vec![], vec![11], vec![3, 4]]); }
+    #[test] fn t_held() { assert_eq!(held(1), (5, 10, 1, 12)); }
+    #[test] fn t_nested() { let a = Nest { n: 3, inside: None }; assert_eq!(nested(2), (6, 9, 19, 15, Nest { n: 9, inside: Some(std::rc::Rc::new(a)) })); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

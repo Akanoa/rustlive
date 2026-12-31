@@ -81,6 +81,13 @@ A generic function is compiled for some types, and only rustc knows for which. S
 to it there is a second function with the same type parameters. It makes the wrappers
 for the `T` at hand, while the first one is interpreted.
 
+The macros of your project (`macro_rules!`) are written out in the copy that is compiled: where it
+says `ok!(self.next())`, there is the code that this makes, on the same lines. So functions that
+use them are edited like any other, and those that a macro makes as a whole are live too. An edit of
+the macro changes everything that uses it. Names that a macro brings along do not meet yours: they
+get another name there. If rustc does not accept what comes out, the macro stays one, and what uses
+it is compiled.
+
 Every crate of a workspace is interpreted by itself, with its own names: a `Config`
 here is not the `Config` there. The same goes for modules: names are looked up like
 Rust does it, through `use`, `super` and globs. Each knows the types of the crates it uses, so it can
@@ -228,9 +235,9 @@ Building the guide with each of the 320 interpreted alone:
 
 | Functions | |
 |---|---|
-| 151 | reached, and all 78 files are identical |
-| 66 | refused before running, so they would be compiled |
-| 103 | not reached by this |
+| 152 | reached, and all 78 files are identical |
+| 74 | refused before running, so they would be compiled |
+| 94 | not reached by this |
 
 ### ripgrep
 
@@ -296,7 +303,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
   `DerefMut` of their own. rustc knows where that is called. For a new line that may do so, it is
   asked first, so that edit is compiled.
 - The interpreter does not support closures handed to other threads, creating an
-  `Rc` or `RefCell`, user macros, `format_args!`, `select!`, `join!`, calculations with
+  `Rc` or `RefCell`, `format_args!`, `select!`, `join!`, calculations with
   128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a
   `&mut` to a part of a list that is kept in a variable, `query!` columns with a type
   override. Functions that use them are compiled alone, or with the app if that fails.
@@ -343,7 +350,12 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - When a type changes, no edit is taken in until the new version of the app is ready.
 - Maps whose keys are equal in their own way are refused. So is a `BTreeMap` whose keys
   have their own order, and making a value of a type with a `Drop`.
-- Traits that a macro of your own implements are not seen. Compiled code is asked instead,
+- A function that uses a macro of another library, or a procedural one, is compiled after an edit,
+  except for the common ones: `println!`, `vec!`, `matches!`, `anyhow!`, `log`, `tracing`, `query!` and
+  the like. Of your own macros, those with `$$` or `${count(..)}` in them, those that ask for
+  `column!()`, and those that rustc does not accept written out are left as they are. An edit of a macro
+  that is still in use somewhere, in a test for example, needs a build.
+- Traits that such a macro implements are not seen. Compiled code is asked instead,
   or it refuses. An unseen `Drop` can give wrong results.
 - Swapping two `&mut` (`mem::swap(&mut self.a, &mut self.b)` where both are references) is
   refused: it would swap what they point to.

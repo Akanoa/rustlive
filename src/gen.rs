@@ -29,7 +29,7 @@ pub fn io<X>(r: std::io::Result<X>, what: &Path) -> Res<X> { r.map_err(|e| forma
 // ---- reading rustc's dump ----
 
 #[derive(Clone, Debug)]
-struct Call { file: String, line: usize, col: usize, /** Of an operator: its last line and column. */ end: (usize, usize), params: Vec<String>, ret: String, path: String, /** An `unsafe fn`. */ wild: bool }
+struct Call { file: String, line: usize, col: usize, /** Of an operator: its last line and column. */ end: (usize, usize), params: Vec<String>, ret: String, path: String, /** An `unsafe fn`. */ wild: bool, /** What it gives still has the `&mut` to a number that it was given, see `keeps`. */ keeps: bool }
 /// A variable or, without a name, what a function gives back.
 #[derive(Clone, Debug)]
 struct Var { file: String, line: usize, col: usize, name: String, ty: String }
@@ -78,7 +78,7 @@ fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
         match c { "true" | "false" => Some("bool".into()), c if c.starts_with('"') => Some("&str".into()), c => c.rsplit_once('_').filter(|x| x.0.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '.')).map(|x| x.1.to_string()) }
     }).collect::<Option<Vec<_>>>()?;
     if params.is_empty() || params.iter().any(|p| p.contains("{closure@")) { return None; }
-    Some(Call { file, line, col, end: (0, 0), params, ret: locals.get(d)?.to_string(), path: path.to_string(), wild: false })
+    Some(Call { file, line, col, end: (0, 0), params, ret: locals.get(d)?.to_string(), path: path.to_string(), wild: false, keeps: false })
 }
 
 /// Closure position to parameter types and result.
@@ -133,6 +133,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                     let Some(i) = found else { continue };
                     let path = body[i + 1..body.len() - 1].to_string();
                     let mut ret = body[..i].trim().strip_prefix("->").unwrap_or("()").trim().to_string();
+                    let keeps = keeps(&split(params, ','), &ret);
                     // The destination's type has associated types resolved.
                     if let Some((d, c)) = last.split_once(" = ") { if c.starts_with(&format!("{path}(")) { if let Some(t) = locals.get(d) { ret = t.to_string(); } } }
                     if let Some(t) = path.strip_prefix('<').and_then(|p| p.strip_suffix(" as std::future::Future>::poll")) { if let Some(o) = ret.strip_prefix("std::task::Poll<").and_then(|r| r.strip_suffix('>')) { if !t.contains('{') && !t.contains("impl ") && !t.starts_with("std::boxed::Box<dyn ") && !t.starts_with("std::pin::Pin<") { futs.push(Named { ty: t.into(), out: o.into() }); } } }
@@ -143,7 +144,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                         let Some(l) = params.pop().and_then(|p| Some(split(p.strip_prefix('(')?.strip_suffix(')')?, ',').into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>())) else { continue };
                         params.extend(l);
                     }
-                    calls.push(Call { file, line, col, end, params, ret, path, wild });
+                    calls.push(Call { file, line, col, end, params, ret, path, wild, keeps });
                 } else if let Some((ty, v)) = r.split_once(", val: Unevaluated(") {
                     if let Some(p) = split(v, ',').first() {
                         // `const <T as Unit>::MOST`: see below.
@@ -829,6 +830,17 @@ struct Gen { /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
+/// `fn(&'a mut u64) -> &'a mut [u64]`, like `slice::from_mut`. A number of ours only has a place in memory
+/// while compiled code is called, so what is written there later would be lost.
+fn keeps(params: &[String], ret: &str) -> bool {
+    params.iter().any(|p| p.match_indices('&').any(|(i, _)| {
+        let r = p[i + 1..].trim_start(); let (name, r) = if r.starts_with('\'') { r.split_once(' ').unwrap_or((r, "")) } else { ("", r) };
+        let Some(t) = r.trim_start().strip_prefix("mut ") else { return false }; let t = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap();
+        if !(crate::value::T::parse(t).is_some() || matches!(t, "f64" | "f32" | "bool" | "char")) { return false; }
+        if name.is_empty() || name == "'_" { return ret.contains("'_") || ret.match_indices('&').any(|(i, _)| !ret[i + 1..].starts_with('\'')); }
+        ret.match_indices(name).any(|(i, _)| !ret[i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    }))
+}
 /// `(a + b) * c`: for rustc, `a + b` starts at the parenthesis. Everybody else means what is in there.
 fn peeled(lines: &[&str], from: At, to: At) -> Option<(At, At)> {
     let byte = |(l, c): At| { let l = lines.get(l.checked_sub(1)?)?; l.char_indices().map(|x| x.0).chain([l.len()]).nth(c.checked_sub(1)?) };
@@ -1133,7 +1145,7 @@ impl Gen {
                 if let Some(item) = k.0.last() {
                     let item = if matches!(fname, "filter" | "take_while" | "skip_while" | "inspect" | "find" | "max_by_key" | "min_by_key") { let t = item.trim_start_matches('&'); if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t } } else { item };
                     let me = &c.params[0];
-                    let next = Call { file: c.file.clone(), line: c.line, col: c.col, end: c.end, params: vec![format!("&mut {me}")], ret: format!("std::option::Option<{item}>"), path: format!("<{me} as std::iter::Iterator>::next"), wild: false };
+                    let next = Call { file: c.file.clone(), line: c.line, col: c.col, end: c.end, params: vec![format!("&mut {me}")], ret: format!("std::option::Option<{item}>"), path: format!("<{me} as std::iter::Iterator>::next"), wild: false, keeps: false };
                     let next = direct_next(&next).unwrap_or(next); if !builtin(&next, "next", true, &self.types) { if let Some(l) = self.shim(&next, &n, "next", true) { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
                 }
             }
@@ -1194,7 +1206,7 @@ impl Gen {
                 if bounds.iter().any(|b| b == "Iterator" || b == "DoubleEndedIterator" || b == "ExactSizeIterator") { self.goes_over(&file, at, &name, false, &g, &mut seen); }
                 if bounds.iter().any(|b| b == "IntoIterator") { let into = format!("<{name} as std::iter::IntoIterator>::into_iter"); let of = format!("<{name} as std::iter::IntoIterator>::IntoIter");
                     self.goes_over(&file, at, &of, false, &g, &mut seen);
-                    let c = Call { file: file.clone(), line: at.0, col: at.1, end: (0, 0), params: vec![name.clone()], ret: of, path: into, wild: false };
+                    let c = Call { file: file.clone(), line: at.0, col: at.1, end: (0, 0), params: vec![name.clone()], ret: of, path: into, wild: false, keeps: false };
                     let _open = Open::new(g.iter().map(|g| ours(g)).collect()); let n = self.names(g.clone());
                     if let Some(l) = self.shim(&c, &n, "into_iter", true) { if seen.insert(format!("{} {}", f.key, l.id)) { self.locals.borrow_mut().entry(f.key.clone()).or_default().push(l); } } }
             }
@@ -1925,6 +1937,8 @@ impl Gen {
         let me = f.imp.as_ref().map(|i| self.unalias_in(f, &i.0)).or_else(|| f.of_trait.as_ref().map(|_| syn::parse_quote!(Self)));
         f.sig.inputs.iter().enumerate().map(|(k, a)| match a {
             FnArg::Receiver(r) if r.colon_token.is_none() => { let t = me.clone()?; let l = r.reference.as_ref().and_then(|r| r.1.as_ref()); Some(("self".into(), match (&r.reference, &r.mutability) { (None, _) => t, (_, None) => syn::parse_quote!(&#l #t), _ => syn::parse_quote!(&#l mut #t) })) }
+            // `self: &Arc<Self>`
+            FnArg::Receiver(r) => { let t: HashMap<String, TokenStream> = [("Self".to_string(), me.clone()?.to_token_stream())].into(); Some(("self".into(), self.unalias_in(f, &crate::prog::subst(&r.ty, &t)))) }
             FnArg::Typed(t) => Some((if let Some(i) = plain_name(&t.pat) { i } else { format!("arg{k}__") }, self.unalias_in(f, &t.ty))),
             _ => None,
         }).collect()
@@ -2138,7 +2152,7 @@ impl Gen {
             },
             _ => strip(&f.key) + &turbo,
         };
-        let c = Call { file: vars.first()?.file.clone(), line: from.0, col: from.1, end: (0, 0), params, ret, path, wild: false };
+        let c = Call { file: vars.first()?.file.clone(), line: from.0, col: from.1, end: (0, 0), params, ret, path, wild: false, keeps: false };
         let generics = self.generics(&c.file, (c.line, c.col));
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         self.may_be_large(f);
@@ -2500,14 +2514,15 @@ impl Gen {
             }
             let in_generic = |l: &str| l.strip_prefix("local ").filter(|l| l.split_once(' ').map_or(false, |l| l.1.starts_with("gen "))).map(String::from);
             let framed = || n.frame.as_ref().filter(|f| !bad.contains(&f.0)).map(|f| f.1.clone());
-            let compiled = || n.local.as_ref().filter(|_| !(n.kind == 'f' && self.holds_closure(&c.ret))).and_then(|l| if in_generic(l).is_some() { taken(self, l, bad).map(|l| version(&in_generic(&l).unwrap())) } else if l.starts_with("gen ") { found(l).map(|x| version(&x.id)) } else { None });
+            // It has to run in here if it gives something of ours with a closure of this function in it: nobody could look into what compiled code makes of that. Or if it keeps a `&mut` to a number.
+            let alone = n.kind == 'f' && (c.keeps || n.local.is_some() && self.holds_closure(&c.ret));
+            let compiled = || n.local.as_ref().filter(|_| !alone).and_then(|l| if in_generic(l).is_some() { taken(self, l, bad).map(|l| version(&in_generic(&l).unwrap())) } else if l.starts_with("gen ") { found(l).map(|x| version(&x.id)) } else { None });
             let theirs = || { let p = c.params.first().map_or("", |p| behind(p)); p.contains("::") && !p.starts_with(['{', '[', '(', '<']) && !p.starts_with("std::") && !p.starts_with("core::") && !p.starts_with("impl ") && !self.is_app(p) && !p.contains("rustlive") && !matches!(last_seg(&c.path), "deref" | "deref_mut" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "clone" | "to_owned" | "to_string" | "eq" | "ne" | "cmp" | "partial_cmp" | "fmt" | "next" | "into_iter" | "poll" | "into") && c.path.starts_with(p.split('<').next().unwrap().rsplit_once("::").map_or("", |x| x.0)) };
             // Only compiled code knows what is behind a `dyn Trait` that was not made right here.
             let hidden = || c.path.starts_with("<dyn ") && { let tr = c.path[5..].split([' ', '<', '>']).next().unwrap(); let f = |at: At| fns.get(&*self.file(&c.file)).and_then(|l| l.iter().filter(|f| f.0 <= at && at <= f.1).max_by_key(|f| f.0)).map(|f| f.2); let me = f((c.line, c.col)); !self.coerced.iter().any(|x| x.2 == c.file && x.1.contains(&format!("dyn {tr}")) && f(x.3) == me) };
             let kind = if n.kind == 'w' && !some(&n.id) { if n.soft && !theirs() && !hidden() { '?' } else { 'g' } } else { n.kind };
             // One of ours for types that it was not compiled for: the interpreter has to do that itself.
-            // The same if it gives something of ours with a closure of this function in it: nobody could look into what compiled code makes of that.
-            let alone = n.kind == 'f' && n.local.is_some() && self.holds_closure(&c.ret);
+            let kind = if c.keeps && matches!(kind, 'w' | '?') { 'g' } else { kind };
             let kind = if n.kind == 'f' && (alone || n.local.as_ref().map_or(false, |l| !some(l))) { 'F' } else { kind };
             // What the language calls by itself, like `next` in a loop, may be ours as well.
             // `.collect()` into a type of ours is a call of its `from_iter`.
