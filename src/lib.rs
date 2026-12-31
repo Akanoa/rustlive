@@ -6,7 +6,7 @@
 #[cfg(feature = "live")] pub mod any;
 #[cfg(feature = "live")] mod ask;
 mod hand;
-pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; #[cfg(feature = "cli")] pub mod quick; #[macro_use] pub mod list; pub mod lower; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod text; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
+pub mod again; pub mod cfgs; pub mod eval; #[cfg(feature = "cli")] pub mod gen; #[cfg(feature = "cli")] pub mod quick; #[macro_use] pub mod list; pub mod lower; pub mod macros; pub mod of; #[cfg(feature = "cli")] pub mod patch; pub mod prog; #[macro_use] pub mod rt; mod stacks; pub mod sure; pub mod text; pub mod value; #[cfg(feature = "cli")] pub mod wrap; #[cfg(feature = "cli")] pub mod ws;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 

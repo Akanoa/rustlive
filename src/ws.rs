@@ -2,7 +2,7 @@
 //! All of them can be edited. rustlive works on copies of the whole workspace, so
 //! that settings, versions and libraries are the same as for plain cargo.
 use crate::gen::{io, put, Res};
-use crate::{files, BROKEN};
+use crate::{files, macros::Macros, BROKEN};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use crate::wrap::Job;
@@ -206,7 +206,35 @@ impl Ws {
     /// Asks rustc about every type in the current source. It compiles a copy of the app
     /// just far enough to know, and tells us only about functions that changed since the
     /// last time. The answers for each crate are in `memory/dump`.
+    ///
+    /// The macros of the project are written out in that copy. If rustc does not like one of them that way, it stays a macro.
     pub fn look(&self) -> Res<PathBuf> {
+        let mut last = None;
+        for _ in 0..5 {
+            let mut had = vec![];
+            let e = match self.look_at(&mut had) { Ok(p) => { return Ok(p); } Err(e) => e };
+            let had = had.iter().map(|(u, f, l)| (*u, f.as_str(), l)).collect::<Vec<_>>();
+            // Those in a line that rustc has something to say about.
+            let mut to = vec![];
+            for l in e.lines().filter_map(|l| l.trim_start().strip_prefix("--> ").or_else(|| l.trim_start().strip_prefix("::: "))) {
+                let mut p = l.rsplitn(3, ':'); let (Some(_), Some(n), Some(f)) = (p.next(), p.next().and_then(|n| n.parse::<usize>().ok()), p.next()) else { continue }; let f = f.replace('\\', "/");
+                for (u, file, l) in &had { if f.ends_with(*file) { for (m, a, b) in l.iter() { if (*a..=*b).contains(&n) && !to.contains(&(*u, m.clone())) { to.push((*u, m.clone())); } } } }
+            }
+            if !e.starts_with(BROKEN) || to.is_empty() { if let Some(l) = last { self.keep_macros(l)?; } return Err(e); }
+            if std::env::var_os("LIVE_LOG").is_some() { eprintln!("not written out: {}\n{e}", to.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join(", ")); }
+            let old: Vec<String> = self.units.iter().map(|u| read(&self.memory(u).join("macros.txt"))).collect();
+            // It may be an error of yours in what the macro is given. Then it is one without us as well, and that is the one to show.
+            if last.is_none() { last = Some(old.clone()); }
+            self.keep_macros(old.into_iter().enumerate().map(|(k, s)| to.iter().filter(|x| x.0 == k).fold(s, |s, x| s + &x.1 + "\n")).collect())?;
+        }
+        if let Some(l) = last { self.keep_macros(l)?; }
+        Err("too many macros of the project do not compile when they are written out".into())
+    }
+    fn keep_macros(&self, l: Vec<String>) -> Res<()> { for (u, s) in self.units.iter().zip(l) { put(&self.memory(u).join("macros.txt"), &s)?; } Ok(()) }
+    /// What is not to be written out in this crate.
+    pub fn not_out(&self, u: &Unit) -> String { read(&self.memory(u).join("macros.txt")) }
+    /// `had`: which macros were written out in which lines, for each crate and file.
+    fn look_at(&self, had: &mut Vec<(usize, String, Vec<(String, usize, usize)>)>) -> Res<PathBuf> {
         let (next, new) = (self.out.join("next"), self.out.join("dump-new"));
         // One at a time. If we get killed, rustc may go on for a while, and what it finds out
         // then is lost: it only tells once. So it has the lock too, as its input.
@@ -228,7 +256,11 @@ impl Ws {
         let whole = self.units.iter().any(|u| read(&mark(u)) != id(u));
         if whole { for u in &self.units { let _ = std::fs::remove_dir_all(self.memory(u).join("dump")); let _ = std::fs::remove_dir_all(u.code_in(&next)); } let _ = std::fs::remove_dir_all(self.out.join("target/debug/incremental")); }
         let old: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
-        for u in &self.units { let _ = std::fs::remove_file(mark(u)); follow(&self.src(u), &u.code_in(&next), |_| true)?; }
+        for (k, u) in self.units.iter().enumerate() {
+            let _ = std::fs::remove_file(mark(u)); let src = self.src(u); let m = Macros::in_folder(&src, &self.not_out(u)); let l = std::cell::RefCell::new(vec![]);
+            follow_as(&src, &u.code_in(&next), |_| true, &|p, s| { let f = Macros::file(&src, p); match std::str::from_utf8(&s).ok().and_then(|t| m.write_out(&f, t)) { Some((t, h)) => { l.borrow_mut().push((k, format!("{}/{f}", u.at.join(&u.code).display()).trim_start_matches('/').replace('\\', "/"), h)); t.into_bytes() } None => s } })?;
+            had.extend(l.into_inner());
+        }
         let now: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
         let changed: Vec<usize> = (0..self.units.len()).filter(|i| old[*i] != now[*i]).collect();
         // Cargo needs as long as rustc, only to find out that it has to call rustc. If
@@ -405,11 +437,13 @@ fn with_std(mut s: Vec<u8>, p: &Path) -> Vec<u8> {
 }
 /// Makes `to` the same as `from`, and leaves alone what is the same already: cargo
 /// goes by the time of a file. Only files that `which` wants.
-pub fn follow(from: &Path, to: &Path, which: impl Fn(&Path) -> bool + Copy) -> Res<()> {
+pub fn follow(from: &Path, to: &Path, which: impl Fn(&Path) -> bool + Copy) -> Res<()> { follow_as(from, to, which, &|_, s| s) }
+/// The same, but `how` has something to change in the text.
+pub fn follow_as(from: &Path, to: &Path, which: impl Fn(&Path) -> bool + Copy, how: &dyn Fn(&Path, Vec<u8>) -> Vec<u8>) -> Res<()> {
     io(std::fs::create_dir_all(to), to)?;
     for e in io(std::fs::read_dir(from), from)?.flatten() {
         let (p, q) = (e.path(), to.join(e.file_name()));
-        if p.is_dir() { follow(&p, &q, which)?; } else if which(&p) { let new = with_std(io(std::fs::read(&p), &p)?, &p); if std::fs::read(&q).ok().as_ref() != Some(&new) { io(std::fs::write(&q, new), &q)?; } }
+        if p.is_dir() { follow_as(&p, &q, which, how)?; } else if which(&p) { let new = how(&p, with_std(io(std::fs::read(&p), &p)?, &p)); if std::fs::read(&q).ok().as_ref() != Some(&new) { io(std::fs::write(&q, new), &q)?; } }
     }
     for e in io(std::fs::read_dir(to), to)?.flatten() { if e.file_name() != "__live" && !from.join(e.file_name()).exists() { let p = e.path(); let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; } }
     Ok(())

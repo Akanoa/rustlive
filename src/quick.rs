@@ -53,24 +53,33 @@ fn unit(ws: &Ws, u: &Unit, base: &Path) -> Result<bool, String> {
     let known = std::fs::read_to_string(base.join(&u.at).join("stamps.txt")).unwrap_or_default();
     let known: std::collections::HashMap<&str, &str> = known.lines().filter_map(|l| l.split_once('\t')).collect();
     let mut same = true;
+    let macros = std::cell::OnceCell::new(); let macros = || macros.get_or_init(|| (crate::macros::Macros::in_folder(&src, &ws.not_out(u)), crate::macros::Macros::in_folder(&old, "")));
+    // Another macro is another text for everybody who uses it.
+    let touched = |f: &PathBuf| !known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(f)).is_some_and(|s| *k == stamp_text(s)));
+    let all = now.iter().any(|f| touched(f) && [&src, &old].iter().any(|d| std::fs::read_to_string(d.join(f)).is_ok_and(|t| t.contains("macro_rules!")))) && { let (a, b) = macros(); a.says() != b.says() };
+    let left = if all { let l: Vec<(String, String)> = now.iter().map(|f| (f.to_string_lossy().replace('\\', "/"), std::fs::read_to_string(old.join(f)).unwrap_or_default())).collect(); let (_, b) = macros(); b.left(l.iter().map(|(f, t)| (f.clone(), t.as_str()))) } else { Default::default() };
     for f in now {
-        if known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(&f)).is_some_and(|s| *k == stamp_text(s))) { continue; }
+        if !all && known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(&f)).is_some_and(|s| *k == stamp_text(s))) { continue; }
         let (new, was) = (std::fs::read_to_string(src.join(&f)).unwrap_or_default(), std::fs::read_to_string(old.join(&f)).unwrap_or_default());
         if new == was { continue; }
+        let new = macros().0.write_out(&f.to_string_lossy().replace('\\', "/"), &new).map_or(new, |x| x.0);
+        if new == was { continue; }
         same = false;
-        match (compiled(&new), compiled(&was)) { (Some(a), Some(b)) if a == b => {} (None, _) => return Err(format!("{} has a syntax error", f.display())), _ => return Err(format!("tests or macros in {} changed", f.display())) }
+        match (compiled(&new, &left, all), compiled(&was, &left, all)) { (Some(a), Some(b)) if a == b => {} (None, _) => return Err(format!("{} has a syntax error", f.display())), _ => return Err(format!("tests or macros in {} changed", f.display())) }
     }
     Ok(same)
 }
 /// What only a build brings into the tests: themselves, what is only there for them, and what macros make outside of functions.
-fn compiled(text: &str) -> Option<String> {
+/// `left`: macros of the project that are still used as one. The others are written out where they are used.
+pub(crate) fn compiled(text: &str, left: &std::collections::HashSet<String>, all: bool) -> Option<String> {
     use syn::visit::{self, Visit};
     use quote::ToTokens;
-    struct Of(String);
+    struct Of<'l>(String, &'l std::collections::HashSet<String>, bool);
     fn test(a: &syn::Attribute) -> bool { a.path().segments.last().is_some_and(|s| s.ident.to_string().contains("test")) || (a.path().is_ident("cfg") || a.path().is_ident("cfg_attr")) && crate::prog::idents(a.meta.to_token_stream()).iter().any(|i| i == "test") }
-    impl Of { fn put(&mut self, t: impl ToTokens) { self.0 += &t.to_token_stream().to_string(); self.0.push('\n'); } }
-    impl<'a> Visit<'a> for Of {
+    impl Of<'_> { fn put(&mut self, t: impl ToTokens) { self.0 += &t.to_token_stream().to_string(); self.0.push('\n'); } }
+    impl<'a> Visit<'a> for Of<'_> {
         fn visit_item(&mut self, i: &'a syn::Item) {
+            if let syn::Item::Macro(m) = i { if let (true, Some(n)) = (self.2, &m.ident) { if m.mac.path.is_ident("macro_rules") && !self.1.contains(&n.to_string()) { return; } } }
             let a = match i { syn::Item::Fn(x) => &x.attrs, syn::Item::Mod(x) => &x.attrs, syn::Item::Impl(x) => &x.attrs, syn::Item::Struct(x) => &x.attrs, syn::Item::Enum(x) => &x.attrs, syn::Item::Const(x) => &x.attrs, syn::Item::Static(x) => &x.attrs, syn::Item::Use(x) => &x.attrs, syn::Item::Trait(x) => &x.attrs, syn::Item::Type(x) => &x.attrs, _ => &vec![] };
             if matches!(i, syn::Item::Macro(_)) || a.iter().any(test) { return self.put(i); }
             // `mod tests` is one, also without the attribute.
@@ -81,14 +90,14 @@ fn compiled(text: &str) -> Option<String> {
         // What is in a function is for the interpreter.
         fn visit_block(&mut self, _: &'a syn::Block) {}
     }
-    let f = syn::parse_file(text).ok()?; let mut o = Of(String::new());
+    let f = syn::parse_file(text).ok()?; let mut o = Of(String::new(), left, all);
     for a in f.attrs.iter().filter(|a| test(a)) { o.put(a); }
     o.visit_file(&f); Some(o.0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::compiled;
+    fn compiled(t: &str) -> Option<String> { super::compiled(t, &Default::default(), false) }
     #[test] fn only_what_a_build_brings() {
         let a = compiled("fn f() -> u8 { 1 }\nimpl X { fn g(&self) { h(1) } }\n#[cfg(test)]\nmod t { #[test] fn x() { assert_eq!(super::f(), 1) } }").unwrap();
         assert_eq!(compiled("// more\nfn f() -> u8 { let x = 2; x }\nfn new() {}\nimpl X { fn g(&self) { h(2) } }\n#[cfg(test)]\nmod t { /* the same */ #[test] fn x() { assert_eq!(super::f(), 1) } }").unwrap(), a);

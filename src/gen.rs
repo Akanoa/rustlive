@@ -3050,6 +3050,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         let base = base.join(&u.at);
         crate::ws::follow(&u.code_in(&next), &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
+        put(&base.join("macros.txt"), &ws.not_out(u))?;
         let c = ws.cfgs(u); put(&base.join("cfg.txt"), &c)?;
         if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
         cfgs.push(c);

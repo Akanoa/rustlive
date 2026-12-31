@@ -4,6 +4,7 @@
 use crate::eval::{un, Ctl, Fut, Host, In, Native, R};
 use crate::lower::{lower_fn, walk, N, P};
 pub use crate::of::*;
+use crate::macros::Macros;
 use crate::prog::{ty_name, Prog};
 use crate::value::*;
 use crate::{files, module, stamp, Stamp};
@@ -525,7 +526,7 @@ fn held(g: u64) -> Option<String> {
     }
     last.1.clone()
 }
-struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, broken: BTreeMap<PathBuf, String> }
+struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, /** Those of the project, as they are now. */ macros: Macros, broken: BTreeMap<PathBuf, String> }
 // A tree as deep as the code, which may be too deep for what the thread has left.
 impl Drop for Live { fn drop(&mut self) { let p = unsafe { std::mem::ManuallyDrop::take(&mut self.prog) }; roomy(move || drop(p)); } }
 /// What a thread has when it ends, for the next one: see `hand.rs`.
@@ -741,7 +742,10 @@ pub fn init(me: &'static Me, s: Setup) {
     let l = list(&src);
     let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
     let seen: Vec<(PathBuf, Option<Stamp>)> = l.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect();
-    let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); s.map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || std::fs::read(f).ok() == std::fs::read(base.join(r)).ok() };
+    let macros = std::cell::OnceCell::new();
+    // As it was built, the macros of the project are written out.
+    let out = |f: &Path, t: String| macros.get_or_init(|| macros_at(&src, &base)).write_out(&Macros::file(&src, f), &t).map_or(t, |x| x.0);
+    let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); s.map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || { let (a, b) = (std::fs::read_to_string(f).ok(), std::fs::read_to_string(base.join(r)).ok()); a == b || a.zip(b).map_or(false, |(a, b)| out(f, a) == b) } };
     let edited = !seen.iter().all(same);
     if edited { GEN.fetch_add(1, Relaxed); }
     // Nothing changes any more while tests run, so there is nothing to do for this crate.
@@ -780,6 +784,10 @@ pub fn init(me: &'static Me, s: Setup) {
     }); }
 }
 fn provided(g: &Reg) -> std::collections::HashSet<String> { g.locals.values().flat_map(|l| l.0).filter(|n| n.starts_with("site!")).chain(g.statics.keys()).chain(g.consts.keys()).map(|s| s.to_string()).chain(g.consts.keys().map(|k| format!("={k}"))).chain(g.fields.values().flatten().flat_map(|f| std::iter::once(f.0.to_string()).chain((!f.3.prim && !f.3.copy).then(|| format!("&mut {}", f.0))))).collect() }
+/// Macros of the project that rustc did not take the way we write them out.
+fn not_out(base: &Path) -> std::collections::HashSet<String> { std::fs::read_to_string(base.join("../macros.txt")).unwrap_or_default().lines().map(String::from).collect() }
+/// All macros of this crate, as they are now.
+fn macros_at(src: &Path, base: &Path) -> Macros { Macros::in_folder(src, &not_out(base).into_iter().collect::<Vec<_>>().join("\n")) }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());
@@ -799,6 +807,7 @@ fn start() -> Live {
         if let Ok(mut x) = crate::hand::read(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
         text.insert(Path::new(s.src).join(rel), t);
     }
+    let macros = Macros::of(text.iter().filter(|x| x.1.contains("macro_rules!")).map(|(f, t)| (Macros::file(Path::new(s.src), f), t.as_str())), not_out(&base));
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
     for (m, x) in l { p.load(&m, x); }
     crate::hand::done(); p.finish(); p.stale.clear();
@@ -822,7 +831,7 @@ fn start() -> Live {
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
     begins();
-    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, broken: BTreeMap::new() }
+    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, macros, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -833,20 +842,30 @@ fn sync(l: &mut Live) {
     if let Some(t) = held(g) { return rebuild(&format!("type {t} changed")); }
     let t = std::time::Instant::now();
     let mut away = vec![];
-    for f in &l.list {
-        let Some(s) = stamp(f) else { continue };
-        if l.seen.insert(f.clone(), s) == Some(s) { continue; }
+    // Nobody has touched these since the build.
+    let still: HashMap<PathBuf, Option<Stamp>> = if l.seen.is_empty() { FILES.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| !f.edited).map(|f| (f.at.clone(), f.stamp)).collect() } else { Default::default() };
+    let mut new = vec![];
+    for f in &l.list { let Some(s) = stamp(f) else { continue }; if l.seen.insert(f.clone(), s) != Some(s) && still.get(f) != Some(&Some(s)) { new.push(f.clone()); } }
+    // Another macro is another text for everybody who uses it.
+    let was: Vec<(String, String, String)> = l.macros.says().into_iter().map(|x| (x.0.into(), x.1.into(), x.2.into())).collect();
+    for f in &new { let t = std::fs::read_to_string(f).unwrap_or_default(); if !t.is_empty() && (t.contains("macro_rules!") || was.iter().any(|w| w.0 == Macros::file(&l.root, f))) { l.macros.read(&Macros::file(&l.root, f), &t); } }
+    let other: Vec<String> = if l.macros.is_empty() && was.is_empty() { vec![] } else { let now = l.macros.says(); let old: Vec<_> = was.iter().map(|x| (x.0.as_str(), x.1.as_str(), x.2.as_str())).collect(); now.iter().filter(|x| !old.contains(x)).chain(old.iter().filter(|x| !now.contains(x))).map(|x| x.1.to_string()).collect() };
+    if !other.is_empty() { new = l.list.clone(); }
+    for f in &new {
         // The program next to the library has no code in here.
         if l.other.contains(f) { if std::fs::read(f).ok() != std::fs::read(base().join(f.strip_prefix(&l.root).unwrap())).ok() { away.push(format!("{} changed, which is not part of the library", f.strip_prefix(&l.root).unwrap().display())); } continue; }
         // Only touched, or back to what we have.
         let new = std::fs::read_to_string(f).unwrap_or_default();
         if new.is_empty() { l.seen.remove(f); continue; }
+        let new = l.macros.write_out(&Macros::file(&l.root, f), &new).map_or(new, |x| x.0);
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
         let parsed = crate::said(f, crate::hand::read(crate::without_tests(&new)));
         l.text.insert(f.clone(), new);
         match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(_) if syn::parse_file(&std::fs::read_to_string(base().join(f.strip_prefix(&l.root).unwrap_or(f))).unwrap_or_default()).is_err() => {} Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
     crate::hand::done();
+    // It is still a macro where it is used, in a test, say. That is compiled code.
+    if !other.is_empty() { let left = l.macros.left(l.text.iter().map(|(f, t)| (Macros::file(&l.root, f), t.as_str()))); for m in other { let s = format!("the macro {m} changed"); if left.contains(&m) && !away.contains(&s) { away.push(s); } } }
     let mut why = away;
     let mut changed = p.finish();
     // Nothing new here, maybe in another crate? Then there is nothing new to say.
@@ -1466,6 +1485,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
     // Its own `F`s, if they are closures of ours, and who gets one: there is no compiled version for that.
     let fns: Vec<String> = if how.given { crate::prog::bounds(&p.fns[id]).into_iter().filter(|b| b.1.iter().any(|b| matches!(&**b, "Fn" | "FnMut" | "FnOnce"))).map(|b| b.0).collect() } else { vec![] };
     let hands = |k: usize| crate::prog::is_generic(&p.fns[k]) && p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).hands(&p.fns[k].key, &fns));
+    let lends = |k: usize| p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).lends(&p.fns[k].key));
     let theirs = |k: usize| p.book.as_ref().map_or(Sight::default(), |b| { let f = b.facts(&p.fns[id].key); let k = &p.fns[k].key; let (own, given) = f.framed(k, own_frame, &fns); Sight { ours: f.only_ours(p, k, if ours { crate::prog::type_params(&p.fns[id]) } else { vec![] }), own, given } });
     // Those that nobody wrote down as a call do not get any.
     let bare = |k: usize| Sight { own: false, ..theirs(k) };
@@ -1503,7 +1523,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
         match n {
             N::Global(g) => if p.globals[*g as usize].val.borrow().is_none() && !had.contains(g) { had.push(*g); more.push(*g); },
             // Rustc said which one it is.
-            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if (hands(f) || !g.told(k, w.which.as_deref()) && !(own_frame && !crate::sure::version(w.which.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(k)))) && p.fns[f].native.get().is_none() && !met(seen, f, theirs(f).own) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
+            N::Method(_, _, _, _, _, w) if matches!(w.to, crate::lower::To::Ours(_)) => { let crate::lower::To::Ours(f) = w.to else { unreachable!() }; let (f, k) = (f as usize, p.fns[f as usize].key.as_str()); if (lends(f) || (hands(f) || !g.told(k, w.which.as_deref()) && !(own_frame && !crate::sure::version(w.which.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(k)))) && p.fns[f].native.get().is_none()) && !met(seen, f, theirs(f).own) { if let Err(e) = check_for(p, f, g, seen, theirs(f)) { bad = Some(format!("calls {k}, which {e}")); } } }
             // A method of its own type, which has no compiled version either.
             N::Method(b, _, name, ..) if matches!(&**b, N::Local(0)) && mine(name).map_or(false, |i| p.fns[i].native.get().is_none() && !g.has_gen(p.fns[i].key.as_str()) && !met(seen, i, theirs(i).own)) => { let i = mine(name).unwrap(); if let Err(e) = check_for(p, i, g, seen, theirs(i)) { bad = Some(format!("calls {}, which {e}", p.fns[i].key)); } }
             N::Unsupported(s) => bad = Some(format!("uses {s}")),
@@ -1511,6 +1531,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             // With a `~` it can go by its name if there is none, but then that has to be possible.
             N::Method(_, _, name, _, _, w) if w.which.as_ref().map_or(false, |x| x.starts_with('=') || own_frame && x.starts_with('~') && own_has(name)) => {}
             // A helper without a compiled wrapper (a generic one, say) runs interpreted too.
+            N::Call(f, ..) if lends(*f as usize) => if !met(seen, *f as usize, theirs(*f as usize).own) { if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); } },
             N::Call(f, _, w) if !hands(*f as usize) && (g.told(&p.fns[*f as usize].key, w.as_deref()) || own_frame && !crate::sure::version(w.as_deref().unwrap_or("?")).is_empty() && own.iter().any(|x| x.strip_prefix("fn ") == Some(&*p.fns[*f as usize].key))) => {}
             N::Call(f, ..) if p.fns[*f as usize].native.get().is_none() && !met(seen, *f as usize, theirs(*f as usize).own) => if let Err(e) = check_for(p, *f as usize, g, seen, theirs(*f as usize)) { bad = Some(format!("calls {}, which {e}", p.fns[*f as usize].key)); },
             // `opt(double)`: a function as a value is not a call of it.

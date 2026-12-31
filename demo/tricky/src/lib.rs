@@ -15,6 +15,7 @@ pub mod sorts;
 pub mod results;
 mod asked;
 mod behind;
+pub mod spelled;
 pub mod bound;
 mod found;
 mod maps;

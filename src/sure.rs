@@ -463,6 +463,9 @@ impl Facts {
     }
     /// A closure of ours goes to `key` somewhere here. No compiled version of it can have that.
     pub fn hands(&self, key: &str, fns: &[String]) -> bool { self.calls.values().flatten().any(|s| matches!(s.kind, 'f' | 'F') && s.path == key && s.gets(fns)) }
+    /// `self.digits(&mut chars)`, with a `let chars = text.chars()`: that one is ours, and compiled code could not go on with it.
+    pub fn lends(&self, key: &str) -> bool { self.calls.values().flatten().any(|s| matches!(s.kind, 'f' | 'F') && s.path == key && self.lends_ours(s)) }
+    fn lends_ours(&self, s: &Site) -> bool { s.params.iter().any(|p| { let t = behind_text(p); t.len() < p.len() && p[..p.len() - t.len()].contains("mut ") && ["std::str::", "std::slice::Iter", "std::vec::IntoIter", "std::iter::"].iter().any(|s| t.starts_with(s)) && self.vars.iter().any(|v| short(&v.2) == short(t)) }) }
     /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.
     pub fn only_ours(&self, p: &Prog, key: &str, known: Vec<String>) -> bool {
         fn ours(t: &Type, p: &Prog, known: &[String]) -> bool {

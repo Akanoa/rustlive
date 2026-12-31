@@ -29,6 +29,16 @@ edited "a type error" "    let one = 1;" "    let one = 1; let _more: u32 = \"2\
 # A number where a text was, which had been taken out: nobody may drop that text once more.
 TEST=t_rename edited "a value of another type" "s.name = had + \"!\";" "s.name = had.len();" "mismatched types" "writing a changed"
 cp $T/tables.rs tricky/src/tables.rs
+# A macro of the project is code of every function that uses it. One that is still a macro somewhere needs a build.
+cp tricky/src/spelled.rs $T/spelled.rs
+spelled() { # WHAT FOR TO HAS_TO_SAY
+  sed "s/$2/$3/" $T/spelled.rs > tricky/src/spelled.rs; $R hybrid tricky test --lib spelled:: > $T/edited 2>&1
+  cmp -s $T/spelled.rs tricky/src/spelled.rs || ! grep -q "$4" $T/edited || ! grep -q "$5" $T/edited && { wrong "a macro, edited: $1"; tail -30 $T/edited; } || echo "a macro, edited: $1: ok"
+}
+spelled "what it is given" "ok!(e.parse" "ok!(e.trim().parse" "12 passed" "nothing was built, interpreted: spelled::sum"
+spelled "itself" "'e' | 'i'" "'q' | 'i'" "1 failed" "t_vowels ... FAILED"
+spelled "one that knows its function" "left -= .n;" "left -= \$n + 1;" "1 failed" "with plain cargo this time: the macro take changed"
+cp $T/spelled.rs tricky/src/spelled.rs
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
 alone() { # DIR AT_LEAST [ONE_IN: so many may be refused, or 5]

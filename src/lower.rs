@@ -665,6 +665,8 @@ impl<'p> Lw<'p> {
                 let r = self.ret.as_ref().map(|r| self.p.unfold(self.module, r)); N::Try(e, r.as_ref().and_then(|r| generic(r, 1)).map(|t| self.full(t))) }
             Expr::Await(a) => N::Await(bx(self.e(&a.base, h))),
             Expr::Macro(m) => self.mac(&m.mac, h),
+            // A `;` for itself.
+            Expr::Verbatim(t) if t.is_empty() => N::Const(V::Unit),
             _ => N::Unsupported("this kind of expression".into()),
         }
     }
