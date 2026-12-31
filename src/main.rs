@@ -4,6 +4,9 @@
 #![allow(clippy::unnecessary_map_or)]
 #![allow(clippy::needless_borrow)]
 #![allow(clippy::type_complexity)]
+// Prevent unwrap/expect in non-test code (warn-level).
+#![warn(clippy::unwrap_used)]
+#![warn(clippy::expect_used)]
 use rustlive::eval::{self, Ctl, In};
 use rustlive::prog::Prog;
 use rustlive::ws::Ws;

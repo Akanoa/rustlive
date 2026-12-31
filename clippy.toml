@@ -1,0 +1,4 @@
+# Clippy configuration for rustlive.
+# Allow unwrap/expect in test code — tests should fail fast.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
