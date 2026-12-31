@@ -39,6 +39,18 @@ cargo clippy --release
 
 Clippy runs as **advisory** in CI. The crate has `#![allow()]` for many lints that conflict with the dense style (see `src/lib.rs`). Deny-by-default lints that flag intentional patterns (raw pointer derefs, interior mutability) have targeted `#[allow()]` attributes.
 
+### Avoiding `unwrap()` and `expect()`
+
+Non-test code should **not** use `.unwrap()` or `.expect()` — they cause panics. The lints `clippy::unwrap_used` and `clippy::expect_used` are set to **warn** level in `lib.rs` and `main.rs`, and `clippy.toml` exempts test code (`allow-unwrap-in-tests = true`).
+
+When editing non-test code:
+- Use `?` with proper error types instead of `.unwrap()`
+- Use `if let` / `match` for `Option`/`Result` handling
+- Use `.unwrap_or()`, `.unwrap_or_else()`, `.ok_or()` for fallback values
+- If an invariant is truly guaranteed, document why and use a targeted `#[allow(clippy::unwrap_used)]`
+
+There are ~270 existing `.unwrap()` calls in non-test code. New code should not add more. Gradual replacement is tracked in issue #27.
+
 ## Build
 
 ```bash

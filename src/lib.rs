@@ -3,6 +3,10 @@
 #![cfg_attr(feature = "live", feature(specialization), allow(incomplete_features))]
 // The program itself needs only a part of what the apps use.
 #![cfg_attr(not(feature = "live"), allow(dead_code))]
+// Prevent unwrap/expect in non-test code (warn-level: visible in CI, not blocking).
+// Test code is exempt via clippy.toml (allow-unwrap-in-tests = true).
+#![warn(clippy::unwrap_used)]
+#![warn(clippy::expect_used)]
 // Dense code style: many clippy lints conflict with intentional patterns.
 #![allow(clippy::unnecessary_map_or)]
 #![allow(clippy::possible_missing_else)]
