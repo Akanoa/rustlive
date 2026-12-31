@@ -517,11 +517,13 @@ impl<'p> Lw<'p> {
             }
             Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = self.raw(&i.expr); let b = bx(self.step_out(&i.expr, b));
                 if let Some((n, who)) = self.operator_of(crate::sure::brackets(i)) { return N::Method(b, crate::eval::M::Other, n, vec![self.e(&i.index, None)], None, who); }
-                N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
+                let t = self.place_of(i); N::Index(b, bx(self.e(&i.index, Some(&t)))) }
             Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); let x = self.step(e, x); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x], None), None => N::Deref(bx(x), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u)))) } }
             _ => self.e(e, None),
         }
     }
+    /// What kind of number says where: `diagonals[-1]` of a type with its own `Index<isize>`.
+    fn place_of(&self, i: &ExprIndex) -> Type { self.known.get(&crate::sure::brackets(i)).and_then(|s| crate::sure::parse(s.params.get(1)?)).filter(|t| int_ty(t).is_some()).unwrap_or_else(|| parse_quote!(usize)) }
     fn place(&mut self, e: &Expr) -> Pl {
         match e {
             Expr::Paren(p) => self.place(&p.expr),

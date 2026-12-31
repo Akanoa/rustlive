@@ -38,6 +38,8 @@ pub trait Host {
     fn undo(&self, _id: &str, _v: V) -> Option<Vec<V>> { None }
     /// A generic function of the app, compiled for the types of these values.
     fn instance(&self, _me: &mut In, _id: u32, _key: &str, _a: &[V], _which: Option<&str>) -> Option<R> { None }
+    /// Is there a wrapper of this name for just this type?
+    fn fits(&self, _name: &str, _v: &V) -> bool { false }
     /// The field of a type that is not ours.
     fn part(&self, _of: &Ext, _name: &str) -> Option<V> { None }
     fn put(&self, _of: &Ext, _name: &str, _v: V) -> Option<bool> { None }

@@ -165,6 +165,8 @@ pub struct Vt {
     pub deref_mut: Option<unsafe fn(*mut ()) -> *const ()>,
     /// It is a text for whoever wants one: an `Atom` with a `Deref<Target = str>`.
     pub text: Option<unsafe fn(*const ()) -> *const str>,
+    /// The same for a list, and of what.
+    pub list: Option<(unsafe fn(*const ()) -> (*const (), usize), TypeId)>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Assign { No, Whole, Any }
@@ -644,6 +646,12 @@ impl Ext {
         if let Some(n) = self.now() { return n.notices(); }
         let p = self.addr(); let Some(f) = self.vt.deref_mut.filter(|_| !p.is_null() && !self.shared) else { return false };
         self.sync(); unsafe { f(p as *mut ()) }; self.touched(); true
+    }
+    /// The list of these that it derefs to.
+    pub fn list_of(&self, id: TypeId) -> Option<(*const (), usize)> {
+        if let Some(n) = self.now() { return n.list_of(id); }
+        let (f, _) = self.vt.list.filter(|l| l.1 == id)?; let p = self.addr(); if p.is_null() { return None; }
+        self.sync(); Some(unsafe { f(p) })
     }
     /// The text that a type of others derefs to.
     pub fn text(&self) -> Option<*const str> {

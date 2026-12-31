@@ -19,6 +19,15 @@ impl std::fmt::Debug for Code { fn fmt(&self, f: &mut std::fmt::Formatter) -> st
 pub struct Section(pub Vec<u32>);
 impl std::ops::Deref for Section { type Target = Vec<u32>; fn deref(&self) -> &Vec<u32> { &self.0 } }
 impl std::ops::DerefMut for Section { fn deref_mut(&mut self) -> &mut Vec<u32> { &mut self.0 } }
+impl Section { pub fn halves(&self) -> Halves<'_> { Halves { of: &self.0, at: 0 } } }
+/// Every second one.
+#[derive(Clone)]
+pub struct Halves<'a> { of: &'a [u32], at: usize }
+impl<'a> Iterator for Halves<'a> { type Item = &'a u32; fn next(&mut self) -> Option<&'a u32> { let x = self.of.get(self.at); self.at += 2; x } }
+/// Nothing here can judge, only what the other crates have.
+pub trait Judge { fn good(&self, n: u32) -> bool; fn all_good(&self, l: &[u32]) -> bool { l.iter().all(|n| self.good(*n)) } }
+impl<J: Judge> Judge for &J { fn good(&self, n: u32) -> bool { (*self).good(n) } fn all_good(&self, l: &[u32]) -> bool { (*self).all_good(l) } }
+pub fn judged<J: Judge>(j: J, l: &[u32]) -> usize { let mut n = 0; for x in l { if j.good(*x) { n += 1; } } if j.all_good(l) { n += 100; } n }
 /// Counts who came to change it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Watched { inside: Vec<u32>, pub times: u32 }

@@ -312,9 +312,9 @@ impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.
 pub trait Known: Sized {
     const VT: &'static Vt;
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, deref_mut: None, text: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, deref_mut: None, text: None, list: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
-    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, deref_mut: None, text: None, ..*Self::VT };
+    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, deref_mut: None, text: None, list: None, ..*Self::VT };
 }
 /// The same function. Only the pointer that it gets has another name.
 const fn drops<X>() -> Option<unsafe fn(*mut ())> { if std::mem::needs_drop::<X>() { Some(unsafe { std::mem::transmute::<unsafe fn(*mut X), unsafe fn(*mut ())>(std::ptr::drop_in_place::<X>) }) } else { None } }
@@ -1330,6 +1330,7 @@ impl Host for Auto {
         let v = if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) };
         ok(&v) || matches!(v, V::Ext(_)) && through(&v).map_or(false, |v| ok(&v))
     }
+    fn fits(&self, name: &str, v: &V) -> bool { let one = |r: &Reg| r.methods.get(name).map_or(false, |l| l.iter().any(|s| match s.fits.first() { Some(Fit::Is(t, _)) => matches!(v, V::Ext(x) if x.vt.id == t.id), _ => false })); local().map_or(false, |r| one(&r)) || one(&reg()) }
     fn bound(&self, name: &str) -> bool { local().map_or(false, |r| r.methods.contains_key(name)) }
     fn method_bound(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> { local().and_then(|l| self.method_in(&l, i, r, name, a, h)) }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
@@ -1518,6 +1519,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             // nothing here can tell it from the box.
             N::Method(_, _, name, _, _, w) if w.to == crate::lower::To::Bound && !own_has(name) && p.trait_fns.contains_key(&**name) && crate::prog::unsized_params(&p.fns[id]) => bad = Some(format!("uses `.{name}()` of a type that may have no size")),
             // The trait of somebody else, for a `T` that may be of any type.
+            N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && !ours && p.trait_fns.contains_key(&**name) && !p.had_here(name) => bad = Some(format!("uses `.{name}()` of a trait that no type in this crate has")),
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && w.to == crate::lower::To::Bound && !own_has(name) && (!ours && !p.trait_fns.contains_key(&**name) || all_named(p, name).is_empty()) => bad = Some(format!("uses `.{name}()` of a type parameter")),
             // Only the value knows which one it is, and there is no compiled version to call. So all of them have to be fine.
             N::Method(_, m, name, _, _, w) if *m == crate::eval::M::Other && !own_has(name) && { let new = |i: &usize| p.fns[*i].native.get().is_none() && !g.has_gen(p.fns[*i].key.as_str()) && !met(seen, *i, theirs(*i).own); (w.to == crate::lower::To::Bound || !g.methods.contains_key(&**name)) && all_named(p, name).iter().any(new) } => for i in all_named(p, name) {

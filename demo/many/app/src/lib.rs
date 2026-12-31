@@ -43,6 +43,10 @@ pub fn total(s: &Section) -> u32 { let mut n = 0; for x in s.iter() { n += x; } 
 pub fn deeper(s: &mut Section, by: u32) -> usize { s.push(by); if let Some(x) = s.last_mut() { *x += 1; } for x in s.iter_mut() { *x *= 2; } s.retain(|x| *x != 4); s.len() }
 pub fn spelled(t: &Tag) -> String { let mut out = String::new(); out.push_str(t); if t.starts_with('u') && t.len() == 2 { out += &t.to_uppercase(); } for c in t.chars().rev() { out.push(c); } if &**t == "li" { out.push('!'); } format!("{}{out}", &t[1..]) }
 pub fn watched(w: &mut Watched) -> u32 { let n = w.len() as u32; w.push(n); w[0] += 7; let m = w[0] + w.iter().sum::<u32>(); w.sort(); if w.contains(&8) { w.clear(); } m }
+pub fn halved(s: &Section) -> (usize, u32) { let n = s.halves().count(); let mut l: Vec<u32> = s.halves().map(|x| x + 1).collect(); for (i, x) in s.halves().enumerate() { if i > 0 { l.push(*x); } } (n, l.iter().sum()) }
+pub struct Under(pub u32);
+impl goods::Judge for Under { fn good(&self, n: u32) -> bool { n < self.0 } }
+pub fn judge(n: u32) -> (usize, usize) { (goods::judged(Under(n), &[1, 5, 9]), goods::judged(&&Under(n), &[1, 2])) }
 
 pub fn text(n: u32) -> String {
     let s = shop();
@@ -61,6 +65,7 @@ mod tests {
         assert_eq!((total(&Section(vec![])), total(&Section(vec![2, 5]))), (100, 14 + 5 + 2));
         let mut s = Section(vec![2, 5]); assert_eq!((deeper(&mut s, 3), &s), (2, &Section(vec![10, 8])));
         assert_eq!((spelled(&Tag::new("ul")), spelled(&Tag::new("li"))), ("lulULlu".into(), "iliil!".into()));
+        assert_eq!(halved(&Section(vec![1, 2, 3])), (2, 2 + 4 + 3)); assert_eq!((judge(6), judge(2)), ((2, 102), (1, 1)));
         let mut w = Watched::default(); w.push(1); w.push(2); assert_eq!((watched(&mut w), w.times, w.len()), (8 + 8 + 2 + 2, 6, 0));
         let mut open = ["ul", "li", "p"].map(Tag::new).to_vec();
         assert_eq!((close(&mut open, "p"), close(&mut open, "ul"), close(&mut open, "b")), (2, 1, 0));

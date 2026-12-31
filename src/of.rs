@@ -409,7 +409,7 @@ pub struct Rows { pub x: &'static Vt, pub vec: &'static Vt, pub shared: TypeId, 
 pub fn row_at(v: &V, id: TypeId, size: usize) -> Option<(*const (), usize)> {
     // Maybe behind a pointer to it.
     let v = look(v.clone());
-    let V::A(a) = &v else { return None };
+    let V::A(a) = &v else { return if let V::Ext(x) = &v { x.list_of(id) } else { None } };
     if a.v.is_view() { return a.v.ends(id); }
     let a = a.v.borrow();
     let V::Ext(f) = a.first()? else { return None };

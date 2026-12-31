@@ -257,6 +257,8 @@ pub struct Prog {
     /// The traits that a type has: the module of the `impl`, and how the trait is written there.
     impls: HashMap<u32, Vec<(String, String)>>,
     imp: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>,
+    /// See `had_here`.
+    here: std::cell::RefCell<HashMap<String, bool>>,
     /// Types whose definition changed since the build.
     pub stale: Vec<String>,
     /// The types that compiled code knows, as they were when it was built.
@@ -729,6 +731,13 @@ impl Prog {
             let l: Vec<&str> = self.around(&at).collect(); l.into_iter().find_map(|m| self.used(m, name, false).cloned().or_else(|| if m == module { None } else { self.by_glob(m, name, deep + 1) }))
         })
     }
+    /// Does any type have a trait of ours with this method, other than for any `T`? If not, the ones that do are in other crates.
+    pub fn had_here(&self, method: &str) -> bool { if let Some(b) = self.here.borrow().get(method) { return *b; } let b = self.is_had(method); self.here.borrow_mut().insert(method.into(), b); b }
+    fn is_had(&self, method: &str) -> bool {
+        let last = |s: &str| s.rsplit("::").next().unwrap().to_string(); let Some(l) = self.trait_fns.get(method) else { return false }; let l: Vec<String> = l.iter().map(|t| last(t)).collect();
+        let open: std::collections::HashSet<String> = self.fns.iter().filter(|f| f.imp.is_some()).flat_map(type_params).collect();
+        self.types.iter().any(|t| (t.src.is_some() || !open.contains(&last(&t.key))) && t.traits.iter().any(|x| l.contains(x)))
+    }
     pub fn implements(&self, t: u32, name: &str) -> bool { let has = |t: &Ty| t.traits.iter().any(|t| t == name); self.types.get(t as usize).map_or(false, has) || self.kin_impls.get(&t).map_or(false, |l| l.iter().any(|k| self.tnames.get(k).map_or(false, |i| has(&self.types[*i as usize])))) }
     /// Does the type do this in its own way?
     pub fn way(&self, t: u32, what: u8) -> bool { self.ways.get(t as usize).map_or(false, |w| w & what != 0) }
@@ -1089,6 +1098,7 @@ impl Prog {
     }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
+        self.here.borrow_mut().clear();
         if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } }
         self.guards = self.types.iter().any(|t| t.traits.iter().any(|t| t == "DerefMut"));
         self.ways = self.types.iter().map(|t| {

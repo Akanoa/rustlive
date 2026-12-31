@@ -24,7 +24,9 @@ impl In {
         let r = if let (Some(on), V::Ext(_), M::clone | M::to_owned | M::into) = (&who.on, &r, m) { let mut r = r; while let V::Ext(x) = &r { if x.opens() || x.vt.prim || crate::sure::head(x.vt.rust()) == Some(on) { break; } x.sync(); match x.inner() { Some(i) => r = i, None => break } } r } else { r };
         if let (M::len, V::Ext(x), true) = (m, &r, an.is_empty()) { if let Some(n) = crate::list::count(x) { return Ok(us(n)); } }
         // Rustc said which wrapper it is, and only for the `T` at hand.
-        if let Some(w) = who.which.as_ref().filter(|w| w.starts_with('=')) { let mut a = self.args(an)?; let host = self.host.clone(); return host.method_bound(self, &r, w, &mut a, said).unwrap_or_else(|| un(format!("`{name}` for this type"))); }
+        // An iterator that we made is no `Peekable<T::IntoIter>`, but it can do all that one can.
+        let ours = |r: &V| matches!(r, V::It(_)) && (matches!(m, M::peek | M::next_if) || crate::lower::has_method("iter_method", name));
+        if let Some(w) = who.which.as_ref().filter(|w| w.starts_with('=') && !ours(&self.d(r.clone()))) { let mut a = self.args(an)?; let host = self.host.clone(); return host.method_bound(self, &r, w, &mut a, said).unwrap_or_else(|| un(format!("`{name}` for this type"))); }
         let exact = who.which.as_ref().and_then(|w| w.strip_prefix('~')).map(|w| format!("={w}")).filter(|w| { let h = self.host.clone(); h.bound_for(self, w, &r) });
         // User-defined methods first: inline cache keyed on the receiver's type.
         let me = if r.is_ptr() { self.strip(r.clone()) } else { r.clone() };
@@ -247,6 +249,8 @@ impl In {
         }
         // Nothing of its own, so it is one of what it derefs to.
         if let Some(t) = self.elsewhere(&r0, &me, name) { return self.again(t, m, name, a, h, who.to); }
+        // An iterator of another crate of ours: `found.lines().count()`.
+        if let (V::D(_), V::Ext(x)) = (&r0, &me) { let host = self.host.clone(); if crate::lower::has_method("iter_method", name) && host.fits("next", &V::Ext(x.clone())) { return self.finish_iter(It::Dyn(me.clone()), m, &mut a, h, name); } }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.

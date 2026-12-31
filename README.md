@@ -208,7 +208,7 @@ answers to 21 requests.
 ### mdBook, a workspace
 
 mdBook (github.com/rust-lang/mdBook, commit fa459cc) has 8 crates that the program
-uses. 277 of their 326 functions can be edited live, in all 8.
+uses. 320 of their 326 functions can be edited live, in all 8.
 
 | | rustlive | cargo |
 |---|---|---|
@@ -224,14 +224,13 @@ uses. 277 of their 326 functions can be edited live, in all 8.
 So a changed type in a crate that all others use takes twice as long as with cargo: rustc goes
 over each of them once more, to say what is new in there.
 
-Building the guide with each of the 277 interpreted alone:
+Building the guide with each of the 320 interpreted alone:
 
 | Functions | |
 |---|---|
-| 120 | reached, and all 78 files are identical |
-| 55 | refused before running, so they would be compiled |
-| 6 | got stuck and started over as compiled code, and all 78 files are identical |
-| 96 | not reached by this |
+| 151 | reached, and all 78 files are identical |
+| 66 | refused before running, so they would be compiled |
+| 103 | not reached by this |
 
 ### ripgrep
 
@@ -251,7 +250,7 @@ Each of the 2,131 interpreted alone, on 13 command lines, compared with the real
 
 ### just
 
-`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 510 of its 541
+`just` 1.42.4 has 20,000 lines, full of lifetimes and closures. 524 of its 541
 functions can be edited live.
 
 | | rustlive | cargo |
@@ -274,13 +273,13 @@ With everything interpreted at once that can be, the results are the same: 506 a
 If they are too much for the interpreter, most can be compiled alone: 383 of 447 when
 that was last counted. That they compile was checked, not that they behave the same.
 
-Interpreting each of the 510 alone, and running the 506 unit tests each time:
+Interpreting each of the 524 alone, and running the 506 unit tests each time:
 
 | Functions | |
 |---|---|
-| 282 | reached by these tests, and all 506 pass |
-| 170 | not reached by these tests |
-| 58 | refused before running, so they would be compiled |
+| 302 | reached by these tests, and all 506 pass |
+| 186 | not reached by these tests |
+| 36 | refused before running, so they would be compiled |
 
 ## Limits
 
@@ -294,6 +293,9 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
   else of a `T` is compiled. So is a function that hands one of its own closures to another generic
   function which cannot be interpreted: no compiled version of that knows the closure. A generic
   function is never compiled alone.
+- Some types notice that they are changed, like the `Mut<Health>` of a game engine: they have a
+  `DerefMut` of their own. rustc knows where that is called. For a new line that may do so, it is
+  asked first, so that edit is compiled.
 - The interpreter does not support closures handed to other threads, creating an
   `Rc` or `RefCell`, user macros, `format_args!`, `select!`, `join!`, calculations with
   128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a

@@ -337,6 +337,9 @@ impl std::ops::RangeBounds<usize> for Lines2 {
 }
 pub fn first_of<R: std::ops::RangeBounds<usize>>(r: &R) -> usize { match r.start_bound() { std::ops::Bound::Included(n) => *n, std::ops::Bound::Excluded(n) => *n + 1, std::ops::Bound::Unbounded => 0 } }
 pub fn within2<R: std::ops::RangeBounds<usize>>(l: &[u8], r: R) -> Vec<u8> { let from = first_of(&r); l.iter().enumerate().skip(from).filter(|x| r.contains(&x.0)).map(|x| *x.1).collect() }
+pub fn plus_between<I: IntoIterator<Item = G>, G: AsRef<str>>(l: I) -> Option<String> { let mut it = l.into_iter().peekable(); if it.peek().is_none() { return None; } let mut out = String::new(); while let Some(x) = it.next() { out += x.as_ref(); if it.peek().is_some() { out.push('+'); } } Some(out) }
+pub struct Path2<'a> { pub all: std::borrow::Cow<'a, [u8]>, pub name: std::borrow::Cow<'a, [u8]> }
+impl Path2<'_> { pub fn part(&self, name: bool) -> &[u8] { if name { &self.name } else { &self.all } } pub fn longer(&self, n: usize) -> bool { let l: &[u8] = &self.all; l.len() > n && self.name.iter().all(|b| l.contains(b)) } }
 pub fn nested<T: Unit + Copy + Default + Into<u32>>(l: &[T]) -> (u32, T) { fn sum<A: Copy + Into<u32>>(l: &[A]) -> u32 { l.iter().map(|a| (*a).into()).sum() } (sum(l), T::default()) }
 
 #[cfg(test)]
@@ -424,5 +427,7 @@ mod tests {
     #[test] fn put_there() { let mut a = Around { by: 1, v: vec![1, 2, 3] }; assert_eq!((put_around(&mut a, -1), put_around(&mut a, 0)), (11, 12)); assert_eq!(a.v, [7, 7, 5]); }
     #[test] fn from_the_back() { let mut l = vec![Line2::Name("a".into()), Line2::Name("b".into()), Line2::Rule]; let (i, n) = last_name(&mut l).unwrap(); n.push('!'); assert_eq!(i, 1); assert_eq!(format!("{l:?}"), r#"[Name("a"), Name("b!"), Rule]"#); assert!(last_name(&mut l[2..]).is_err()); }
     #[test] fn bounds_of_one() { use std::ops::Bound::*; let l = [1, 2, 3, 4]; assert_eq!((within2(&l, Lines2::Both(1..3)), within2(&l, Lines2::From(2..)), within2(&l, Lines2::To(..1)), within2(&l, Lines2::All(..))), (vec![2, 3], vec![3, 4], vec![1], l.to_vec())); assert_eq!(std::ops::RangeBounds::start_bound(&Lines2::From(2..)), Included(&2)); assert_eq!(first_of(&(3..5)), 3); assert_eq!(first_of(&(..5)), 0); }
+    #[test] fn a_look_ahead() { assert_eq!((plus_between(["a", "b"]), plus_between(vec!["x".to_string()]), plus_between::<_, &str>([])), (Some("a+b".into()), Some("x".into()), None)); }
+    #[test] fn a_name_in_bytes() { let p = Path2 { all: b"a/bc"[..].into(), name: b"bc".to_vec().into() }; assert_eq!((p.part(true), p.part(false), p.longer(3)), (&b"bc"[..], &b"a/bc"[..], true)); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

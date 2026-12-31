@@ -48,6 +48,11 @@ trait HasDeref { const F: Option<Next>; }
 impl<X> HasDeref for X { default const F: Option<Next> = None; }
 impl<X: Deref> HasDeref for X where X::Target: Sized { const F: Option<Next> = { unsafe fn f<X: Deref>(p: *const ()) -> *const () where X::Target: Sized { &**(p as *const X) as *const X::Target as *const () } Some((f::<X>, table::<X::Target>)) }; }
 
+/// It is a list for whoever wants a `&[E]`: a `Cow<[E]>`, or one with room for a few.
+trait HasRow { const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)>; }
+impl<X> HasRow for X { default const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)> = None; }
+impl<X: Deref<Target = [E]>, E> HasRow for X { const F: Option<(unsafe fn(*const ()) -> (*const (), usize), std::any::TypeId)> = { unsafe fn f<X: Deref<Target = [E]>, E>(p: *const ()) -> (*const (), usize) { let l: &[E] = &**(p as *const X); (l.as_ptr() as *const (), l.len()) } Some((f::<X, E>, id::<E>())) }; }
+
 trait HasDerefMut { const F: Option<unsafe fn(*mut ()) -> *const ()>; }
 impl<X> HasDerefMut for X { default const F: Option<unsafe fn(*mut ()) -> *const ()> = None; }
 impl<X: std::ops::DerefMut> HasDerefMut for X where X::Target: Sized { const F: Option<unsafe fn(*mut ()) -> *const ()> = { unsafe fn f<X: std::ops::DerefMut>(p: *mut ()) -> *const () where X::Target: Sized { &mut **(p as *mut X) as *mut X::Target as *const () } Some(f::<X>) }; }
@@ -76,7 +81,7 @@ impl<X> Known for X {
             // `*x` of a `Copy` type runs no `clone`, which may be one of the app's.
             clone: if <X as IsCopy>::F { None } else { <X as HasClone>::F }, display: <X as HasDisplay>::F, debug: <X as HasDebug>::F, eq: <X as HasEq>::F, cmp: <X as HasOrd>::F, part: <X as HasPart>::F,
             source: match <X as IsError>::F { None => <X as AsError>::F, s => s },
-            deref: <X as HasDeref>::F, deref_mut: <X as HasDerefMut>::F, text: <X as HasText>::F,
+            deref: <X as HasDeref>::F, deref_mut: <X as HasDerefMut>::F, text: <X as HasText>::F, list: <X as HasRow>::F,
             prim: matches!(plain, Some(Plain { text: false, .. })),
             open: match (plain, mine) { (Some(p), _) if p.text => Some(text_open), (_, Some(_)) => Some(by_table), _ => None },
             app: match (plain, mine) { (None, Some(m)) => Some(m.app), _ => None },
