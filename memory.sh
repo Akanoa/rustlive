@@ -12,6 +12,7 @@ some() {
     for n in 1 2; do
         valgrind --max-stackframe=100000000 --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$T/log.$$" 2>&1
         grep -aq "INTERNAL ERROR" "$T/log.$$" || break; echo "valgrind crashed (try $n): $*" | cut -c1-200
+        grep -a -A60 "INTERNAL ERROR" "$T/log.$$" | cut -c1-200
     done
 }
 export -f some

@@ -1,4 +1,4 @@
-# 182 right, 6 refused, 1 slow
+# 180 right, 6 refused, 3 slow
 # all at once: 311 right, 1 slow
 slow all at once: api@tests/api.rs deeply_nested_elements
 right char::is_xml_char
@@ -118,7 +118,7 @@ right parse::_normalize_attribute
 right parse::gen_qname_string
 right parse::get_ns_idx_by_prefix
 right parse::normalize_attribute
-right parse::parse
+slow parse::parse
 right parse::parse_next_chunk
 right parse::process_attribute
 right parse::process_cdata
@@ -169,7 +169,7 @@ right tokenizer::XmlEvents::resolve_entity
 right tokenizer::consume_decl
 right tokenizer::is_xml_str
 right tokenizer::is_xml_str_unicode
-right tokenizer::parse
+slow tokenizer::parse
 right tokenizer::parse_attribute
 right tokenizer::parse_cdata
 right tokenizer::parse_close_element

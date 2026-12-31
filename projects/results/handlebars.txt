@@ -1,4 +1,4 @@
-# 215 right, 31 refused
+# 216 right, 31 refused
 # all at once: 201 right
 right block::BlockContext::base_path
 right block::BlockContext::base_path_mut
@@ -62,6 +62,7 @@ refused helpers::helper_extras::compare_json
 right helpers::helper_extras::compare_json::cmp_num_str
 right helpers::helper_extras::compare_json::cmp_nums
 refused helpers::helper_extras::json_eq
+refused helpers::helper_extras::len::call_inner
 right helpers::helper_if::IfHelper::call
 refused helpers::helper_log::LogHelper::call
 refused helpers::helper_lookup::LookupHelper::call_inner
@@ -135,7 +136,7 @@ right registry::Registry::set_dev_mode
 right registry::Registry::set_prevent_indent
 right registry::Registry::set_recursive_lookup
 right registry::Registry::set_strict_mode
-refused registry::Registry::setup_builtins
+right registry::Registry::setup_builtins
 right registry::Registry::strict_mode
 refused registry::Registry::unregister_escape_fn
 right registry::Registry::unregister_helper

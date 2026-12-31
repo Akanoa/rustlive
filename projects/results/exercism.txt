@@ -1,4 +1,4 @@
-# 385 right, 14 refused, 5 slow
+# 389 right, 14 refused, 6 slow
 # all at once: 1654 right, 8 slow
 right accumulate::map
 right acronym::abbreviate
@@ -93,11 +93,16 @@ right custom_set::CustomSet::is_subset
 right custom_set::CustomSet::new
 right custom_set::CustomSet::union
 right decimal::Decimal.equalize_precision::expand
+right decimal::Decimal::add
+right decimal::Decimal::cmp
+right decimal::Decimal::eq
 right decimal::Decimal::equalize_precision
 right decimal::Decimal::fmt@Display
+right decimal::Decimal::mul
 right decimal::Decimal::new
 right decimal::Decimal::partial_cmp
 right decimal::Decimal::reduce
+right decimal::Decimal::sub
 right decimal::Decimal::try_from
 right diamond::get_diamond
 right diamond::get_letter_line
@@ -216,7 +221,7 @@ right minesweeper::Board::annotated_row
 right minesweeper::Board::count_neighbouring_mines_char
 right minesweeper::annotate
 right minesweeper::neighbouring_points
-right nth_prime::is_prime
+slow nth_prime::is_prime
 right nth_prime::nth
 right nucleotide_codons::CodonInfo::name_for
 right nucleotide_codons::parse

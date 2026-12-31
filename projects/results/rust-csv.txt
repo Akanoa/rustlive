@@ -1,4 +1,4 @@
-# 276 right, 17 refused
+# 276 right, 21 refused
 # all at once: 142 right
 right csv::Trim::should_trim_fields
 right csv::Trim::should_trim_headers
@@ -60,6 +60,8 @@ right csv::deserializer::DeRecordWrap::deserialize_bytes
 right csv::deserializer::DeRecordWrap::deserialize_char
 right csv::deserializer::DeRecordWrap::deserialize_enum
 right csv::deserializer::DeRecordWrap::deserialize_f64
+refused csv::deserializer::DeRecordWrap::deserialize_i128
+refused csv::deserializer::DeRecordWrap::deserialize_i32
 right csv::deserializer::DeRecordWrap::deserialize_map
 right csv::deserializer::DeRecordWrap::deserialize_option
 right csv::deserializer::DeRecordWrap::deserialize_seq
@@ -68,6 +70,8 @@ right csv::deserializer::DeRecordWrap::deserialize_string
 right csv::deserializer::DeRecordWrap::deserialize_struct
 right csv::deserializer::DeRecordWrap::deserialize_tuple
 right csv::deserializer::DeRecordWrap::deserialize_tuple_struct
+refused csv::deserializer::DeRecordWrap::deserialize_u32
+refused csv::deserializer::DeRecordWrap::deserialize_u8
 right csv::deserializer::DeRecordWrap::deserialize_unit
 right csv::deserializer::DeRecordWrap::deserialize_unit_struct
 right csv::deserializer::DeRecordWrap::error

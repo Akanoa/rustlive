@@ -145,33 +145,38 @@ What failed in serde_json is fixed. num-bigint is not done: with everything inte
 67 of its 170 tests fail, and some of that are wrong results without a word (issue #30). So be
 careful with code that calculates in the memory of a type of its own.
 
-These are 22 projects now, at commit bc65a2c:
+With five more, bitflags, uuid, chrono, http and httparse, only the unit tests of the library ran, with
+everything interpreted at once. What failed first is fixed, and of their 667 tests 664 pass now.
+Two take too long: they go through millions of names or bytes. One asks if a text is still at the
+same address, and it is not (issue #32).
+
+These are 22 projects now, at commit 6cc36c9:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
 | getopts | 39 | 37 | 2 | 0 |
 | rust-ini | 90 | 75 | 15 | 0 |
 | mailparse | 80 | 80 | 0 | 0 |
-| yaml-rust2 | 176 | 169 | 7 | 0 |
+| yaml-rust2 | 186 | 179 | 7 | 0 |
 | cron | 109 | 104 | 5 | 0 |
 | humantime | 26 | 26 | 0 | 0 |
 | evalexpr | 230 | 226 | 4 | 0 |
 | semver | 62 | 47 | 15 | 0 |
-| pastel | 166 | 142 | 24 | 0 |
-| rust-csv | 293 | 276 | 17 | 0 |
-| roxmltree | 189 | 182 | 6 | 1 |
-| handlebars | 246 | 215 | 31 | 0 |
-| tera | 459 | 365 | 94 | 0 |
+| pastel | 167 | 143 | 24 | 0 |
+| rust-csv | 297 | 276 | 21 | 0 |
+| roxmltree | 189 | 180 | 6 | 3 |
+| handlebars | 247 | 216 | 31 | 0 |
+| tera | 469 | 394 | 75 | 0 |
 | fancy-regex | 486 | 458 | 28 | 0 |
-| ron | 449 | 386 | 60 | 3 |
-| fend | 553 | 473 | 80 | 0 |
+| ron | 526 | 450 | 65 | 11 |
+| fend | 560 | 480 | 80 | 0 |
 | similar | 449 | 375 | 64 | 10 |
-| minijinja | 828 | 589 | 237 | 2 |
-| algorithms | 1,246 | 1,068 | 168 | 10 |
-| exercism | 404 | 385 | 14 | 5 |
+| minijinja | 986 | 809 | 174 | 3 |
+| algorithms | 1,260 | 1,090 | 160 | 10 |
+| exercism | 409 | 389 | 14 | 6 |
 | zero2prod | 70 | 53 | 17 | 0 |
-| serde_json | 1 | 1 | 0 | 0 |
-| **all** | **6,650** | **5,731** | **888** | **31** |
+| serde_json | 500 | 427 | 73 | 0 |
+| **all** | **7,437** | **6,514** | **880** | **43** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -180,15 +185,15 @@ each function. What each function did is in `projects/results`, and every pull r
 compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,556 tests, 8,532 are right,
-24 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,677 tests, 8,652 are right,
+25 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project. Of 300 edits, all give the same as with cargo, and 217 need no build.
+times in each project. Of 315 edits, all give the same as with cargo, and 228 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
@@ -366,6 +371,11 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - Some memory is never freed, for instance when compiled code wants a
   `&'static str`.
 - Interpreted code runs 3 to 70 times slower than a debug build.
+- Each function that can be edited checks first if it was. That shows where nearly everything is a call
+  to a tiny function: a test of httparse that reads 65,536 requests byte by byte takes 39 s
+  instead of 15 s, and 67 s once something is edited (issue #31).
+- A `&str` that compiled code returned and interpreted code stored has the same text, but it can be at
+  another address (issue #32).
 - A crate of a workspace is not live if it is a macro, if a macro or build script uses
   it, or if it has neither `src/lib.rs` nor `src/main.rs`. Changing it, or a
   `Cargo.toml`, builds the app again.

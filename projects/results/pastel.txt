@@ -1,4 +1,4 @@
-# 142 right, 24 refused
+# 143 right, 24 refused
 # all at once: 73 right
 right ansi::Brush::from_environment
 right ansi::Brush::from_mode
@@ -86,6 +86,7 @@ right lib::Color::green
 right lib::Color::lighten
 right lib::Color::lime
 right lib::Color::luminance
+right lib::Color::mix
 right lib::Color::olive
 right lib::Color::purple
 right lib::Color::red

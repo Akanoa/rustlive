@@ -1,8 +1,9 @@
-# 1068 right, 168 refused, 10 slow
-# all at once: 2581 right, 6 slow
+# 1090 right, 160 refused, 10 slow
+# all at once: 2584 right, 7 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
+slow all at once: the_algorithms_rust@src/lib.rs dynamic_programming::word_break::tests::performance_stress_test_large_valid
 slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
 slow all at once: the_algorithms_rust@src/lib.rs math::elliptic_curve::tests::group_law
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
@@ -123,7 +124,7 @@ right ciphers::base85::base85_encode
 right ciphers::base85::base85_to_10
 right ciphers::caesar::caesar
 right ciphers::caesar::shift_char
-refused ciphers::chacha::chacha20
+right ciphers::chacha::chacha20
 refused ciphers::diffie_hellman::DiffieHellman::generate_public_key
 refused ciphers::diffie_hellman::DiffieHellman::generate_shared_key
 refused ciphers::diffie_hellman::DiffieHellman::get_private_key
@@ -172,7 +173,7 @@ right ciphers::rsa_cipher::gcd
 right ciphers::rsa_cipher::generate_keypair
 right ciphers::rsa_cipher::mod_inverse
 refused ciphers::rsa_cipher::mod_pow
-refused ciphers::salsa::salsa20
+right ciphers::salsa::salsa20
 refused ciphers::tea::TeaContext::decrypt_block
 refused ciphers::tea::TeaContext::encrypt_block
 right ciphers::tea::TeaContext::new
@@ -558,6 +559,7 @@ right dynamic_programming::trapped_rainwater::create_iter
 right dynamic_programming::trapped_rainwater::trapped_rainwater
 right dynamic_programming::word_break::search
 right dynamic_programming::word_break::word_break
+right f64::mul
 right financial::depreciation::diminishing_balance_depreciation
 right financial::depreciation::double_declining_balance_depreciation
 right financial::depreciation::straight_line_depreciation
@@ -592,6 +594,10 @@ right general::huffman_encoding::HuffmanNode::cmp
 right general::huffman_encoding::HuffmanNode::get_alphabet
 right general::huffman_encoding::HuffmanNode::partial_cmp
 right general::kadane_algorithm::max_sub_array
+right general::kmeans::f64::distance
+right general::kmeans::f64::kmeans
+refused general::kmeans::f64::nearest_centroids
+right general::kmeans::f64::recompute_centroids
 right general::mex::mex_using_set
 right general::mex::mex_using_sort
 right general::permutations::heap::heap_permute
@@ -641,7 +647,7 @@ right graph::ant_colony_optimization::AntColonyOptimization::solve
 right graph::ant_colony_optimization::AntColonyOptimization::update_pheromones
 right graph::ant_colony_optimization::City::distance_to
 right graph::ant_colony_optimization::ant_colony_optimization
-slow graph::astar::Candidate::cmp
+right graph::astar::Candidate::cmp
 slow graph::astar::Candidate::partial_cmp
 refused graph::astar::astar
 right graph::bellman_ford::bellman_ford
@@ -776,7 +782,7 @@ right hashing::fletcher::fletcher
 right hashing::md5::md5
 right hashing::md5::md5_hex
 right hashing::sha1::ch
-right hashing::sha1::compress
+slow hashing::sha1::compress
 right hashing::sha1::maj
 right hashing::sha1::pad
 right hashing::sha1::parity
@@ -789,26 +795,35 @@ right hashing::sha2::sha256
 right hashing::sha2::sha256_compress
 right hashing::sha2::sha256_hash
 right hashing::sha2::sha256_pad
+right hashing::sha2::sha384
+right hashing::sha2::sha512
+right hashing::sha2::sha512_224
+right hashing::sha2::sha512_256
 right hashing::sha2::sha512_compress
 right hashing::sha2::sha512_hash
 refused hashing::sha2::sha512_pad
 right hashing::sha3::b2h
-refused hashing::sha3::chi
+right hashing::sha3::chi
 right hashing::sha3::h2b
 right hashing::sha3::iota
 right hashing::sha3::keccak
 right hashing::sha3::keccak_f
 right hashing::sha3::pad101
-refused hashing::sha3::pi
+right hashing::sha3::pi
 right hashing::sha3::rc
 right hashing::sha3::rho
 right hashing::sha3::rnd
+right hashing::sha3::sha3_224
+right hashing::sha3::sha3_256
+right hashing::sha3::sha3_384
+right hashing::sha3::sha3_512
 right hashing::sha3::sponge
-refused hashing::sha3::state_copy
-refused hashing::sha3::state_dump
-refused hashing::sha3::state_fill
+right hashing::sha3::state_copy
+right hashing::sha3::state_dump
+right hashing::sha3::state_fill
 right hashing::sha3::state_new
-refused hashing::sha3::theta
+right hashing::sha3::theta
+right i32::mul
 right machine_learning::cholesky::cholesky
 right machine_learning::decision_tree::DecisionTree::fit
 right machine_learning::decision_tree::DecisionTree::predict
@@ -904,7 +919,7 @@ refused math::elliptic_curve::EllipticCurve::cardinality_counted_table
 right math::elliptic_curve::EllipticCurve::contains
 right math::elliptic_curve::EllipticCurve::eq
 right math::elliptic_curve::EllipticCurve::hash
-refused math::elliptic_curve::EllipticCurve::infinity
+right math::elliptic_curve::EllipticCurve::infinity
 right math::elliptic_curve::EllipticCurve::neg
 refused math::elliptic_curve::EllipticCurve::new
 right math::elliptic_curve::EllipticCurve::points

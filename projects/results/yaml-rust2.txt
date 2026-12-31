@@ -1,4 +1,4 @@
-# 169 right, 7 refused
+# 179 right, 7 refused
 # all at once: 164 right
 right char_traits::as_hex
 right char_traits::is_alpha
@@ -153,12 +153,22 @@ right scanner::Scanner::unroll_non_block_indents
 right scanner::SimpleKey::new
 right scanner::SkipTabs::found_tabs
 right scanner::SkipTabs::has_valid_yaml_ws
+right yaml::Yaml::as_bool
 right yaml::Yaml::as_f64
+right yaml::Yaml::as_hash
+right yaml::Yaml::as_i64
+right yaml::Yaml::as_str
+right yaml::Yaml::as_vec
 right yaml::Yaml::from_str
 right yaml::Yaml::index
 right yaml::Yaml::index#2
+right yaml::Yaml::into_bool
 right yaml::Yaml::into_f64
+right yaml::Yaml::into_hash
+right yaml::Yaml::into_i64
 right yaml::Yaml::into_iter
+right yaml::Yaml::into_string
+right yaml::Yaml::into_vec
 right yaml::Yaml::is_array
 right yaml::Yaml::is_badvalue
 right yaml::Yaml::is_null

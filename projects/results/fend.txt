@@ -1,4 +1,4 @@
-# 473 right, 80 refused
+# 480 right, 80 refused
 # all at once: 1169 right, 2 slow
 right String::deserialize
 right Vec::serialize
@@ -74,6 +74,8 @@ right eval::evaluate_to_spans
 refused eval::evaluate_to_value
 right eval::parse_attrs
 right format::Format::fm
+right i32::deserialize
+right i32::serialize
 right ident::Ident::as_str
 right ident::Ident::deserialize
 right ident::Ident::fmt@Display
@@ -527,6 +529,9 @@ right serialize::Serialize::serialize_with_tag
 right serialize::serialize_int
 right str::serialize
 right test_utils::DummyCurrencyHandler::relative_to_base_currency
+right u64::serialize
+right u8::deserialize
+right u8::serialize
 right units::builtin::lookup_default_unit
 right units::builtin::query_unit
 refused units::construct_prefixed_unit
@@ -535,6 +540,8 @@ right units::query_unit
 right units::query_unit_case_sensitive
 right units::query_unit_internal
 right units::query_unit_static
+right usize::deserialize
+right usize::serialize
 refused value::Value::apply
 right value::Value::apply_built_in_function
 right value::Value::as_bool
