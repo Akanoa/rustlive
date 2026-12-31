@@ -747,10 +747,7 @@ pub fn init(me: &'static Me, s: Setup) {
     let l = list(&src);
     let known: HashMap<String, String> = std::fs::read_to_string(base.join("../stamps.txt")).unwrap_or_default().lines().filter_map(|l| l.split_once('\t').map(|x| (x.0.into(), x.1.into()))).collect();
     let seen: Vec<(PathBuf, Option<Stamp>)> = l.into_iter().map(|f| { let s = stamp(&f); (f, s) }).collect();
-    let macros = std::cell::OnceCell::new();
-    // As it was built, the macros of the project are written out.
-    let out = |f: &Path, t: String| macros.get_or_init(|| macros_at(&src, &base)).write_out(&Macros::file(&src, f), &t).map_or(t, |x| x.0);
-    let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); s.map_or(false, |s| known.get(&*r.to_string_lossy()) == Some(&crate::stamp_text(s))) || { let (a, b) = (std::fs::read_to_string(f).ok(), std::fs::read_to_string(base.join(r)).ok()); a == b || a.zip(b).map_or(false, |(a, b)| out(f, a) == b) } };
+    let same = |(f, s): &(PathBuf, Option<Stamp>)| { let r = f.strip_prefix(&src).unwrap(); known.get(&*r.to_string_lossy()).is_some_and(|k| crate::untouched(k, f, *s)) };
     let edited = !seen.iter().all(same);
     if edited { GEN.fetch_add(1, Relaxed); }
     // Nothing changes any more while tests run, so there is nothing to do for this crate.
@@ -792,7 +789,6 @@ fn provided(g: &Reg) -> std::collections::HashSet<String> { g.locals.values().fl
 /// Macros of the project that rustc did not take the way we write them out.
 fn not_out(base: &Path) -> std::collections::HashSet<String> { std::fs::read_to_string(base.join("../macros.txt")).unwrap_or_default().lines().map(String::from).collect() }
 /// All macros of this crate, as they are now.
-fn macros_at(src: &Path, base: &Path) -> Macros { let mut m = Macros::in_folder(src, &not_out(base).into_iter().collect::<Vec<_>>().join("\n")); for k in app().setup.kin { m.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default()); } m }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());
@@ -812,8 +808,7 @@ fn start() -> Live {
         if let Ok(mut x) = crate::hand::read(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
         text.insert(Path::new(s.src).join(rel), t);
     }
-    let macros = Macros::of(text.iter().filter(|x| x.1.contains("macro_rules!")).map(|(f, t)| (Macros::file(Path::new(s.src), f), t.as_str())), not_out(&base));
-    let mut macros = macros; let theirs = s.kin.iter().flat_map(|k| macros.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default())).collect();
+    let mut macros = Macros::known(&std::fs::read_to_string(base.join("../own.macros")).unwrap_or_default(), not_out(&base)); let theirs = s.kin.iter().flat_map(|k| macros.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default())).collect();
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
     for (m, x) in l { p.load(&m, x); }
     crate::hand::done(); p.finish(); p.stale.clear();

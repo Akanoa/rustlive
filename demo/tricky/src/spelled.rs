@@ -60,6 +60,10 @@ impl From<&str> for Cell { fn from(t: &str) -> Cell { Cell::Text(t.into()) } }
 impl From<String> for Cell { fn from(t: String) -> Cell { Cell::Text(t + "!") } }
 impl<T: Into<Cell>> From<Vec<T>> for Cell { fn from(l: Vec<T>) -> Cell { Cell::Row(l.into_iter().map(Into::into).collect()) } }
 impl<T: Into<Cell>, const N: usize> From<[T; N]> for Cell { fn from(l: [T; N]) -> Cell { let mut l: Vec<Cell> = l.into_iter().map(Into::into).collect(); l.reverse(); Cell::Row(l) } }
+impl From<&Cell> for bool { fn from(c: &Cell) -> bool { !matches!(c, Cell::Nil) } }
+impl From<&mut Cell> for bool { fn from(c: &mut Cell) -> bool { let there = From::<&Cell>::from(c); *c = Cell::Nil; there } }
+impl From<&&mut Cell> for bool { fn from(c: &&mut Cell) -> bool { !<bool as From<&Cell>>::from(*c) } }
+pub fn emptied(mut c: Cell) -> (bool, bool, bool, Cell) { let a = bool::from(&c); let b = (&mut c).into(); let r = &mut c; (a, b, From::from(&r), c) }
 pub fn constant(t: &str) -> Cell {
     macro_rules! cell { ($e:expr) => { Some(Cell::from($e)) }; }
     let c = match t { "none" => cell!(()), "yes" => cell!(true), "two" => cell!([1u8, 2]), "pair" => cell!((7u32, "x")), "list" => cell!(vec!["a", "b"]), t => match t.parse::<u64>() { Ok(n) => cell!(n), Err(_) => cell!(t.to_string()) } };
@@ -153,5 +157,6 @@ mod tests {
     #[test] fn t_texts() { assert_eq!(texts(), ["a", "a +b.c", "vec![1, 2]", "f(x)?", "\"t\""]); }
     #[test] fn t_walked() { assert_eq!(walked('a').iter().map(|p| (p.from, p.to)).collect::<Vec<_>>(), [(1, 2), (5, 6), (3, 4), (5, 6), (0, 0), (0, 0), (5, 6), (3, 4), (1, 2), (11, 12), (11, 17), (11, 22)]); }
     #[test] fn t_rights() { assert_eq!((rights(true), rights(false)), ((vec!["WRITE", "RUN"], vec!["READ", "RUN"], true), (vec!["RUN"], vec!["READ", "WRITE", "RUN"], true))); }
+    #[test] fn t_emptied() { assert_eq!((emptied(Cell::Num(1)), emptied(Cell::Nil)), ((true, true, true, Cell::Nil), (false, false, true, Cell::Nil))); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

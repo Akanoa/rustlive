@@ -57,6 +57,11 @@ pub fn module(root: &Path, p: &Path) -> String {
 }
 pub type Stamp = (SystemTime, u64);
 pub fn stamp_text(s: Stamp) -> String { format!("{} {}", s.0.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()), s.1) }
+/// A line of `stamps.txt`, behind the name: when the file was changed, and what was in it.
+pub fn stamp_line(f: &Path) -> Option<String> { let s = stamp_text(stamp(f)?); Some(format!("{s}\t{:x}", text_id(&std::fs::read_to_string(f).unwrap_or_default()))) }
+pub fn text_id(t: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); t.hash(&mut h); h.finish() }
+/// Is it as it was when that line was written?
+pub fn untouched(line: &str, f: &Path, now: Option<Stamp>) -> bool { let (s, t) = line.split_once('\t').unwrap_or((line, "")); now.is_some_and(|n| s == stamp_text(n)) || std::fs::read_to_string(f).is_ok_and(|x| format!("{:x}", text_id(&x)) == t) }
 pub fn stamp(f: &Path) -> Option<Stamp> { let m = std::fs::metadata(f).ok()?; Some((m.modified().ok()?, m.len())) }
 pub fn parse(f: &Path) -> Result<Option<syn::File>, String> {
     let src = std::fs::read_to_string(f).unwrap_or_default();

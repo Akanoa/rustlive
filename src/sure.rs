@@ -75,7 +75,10 @@ pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceC
 
 /// The last name of a path as rustc prints it.
 /// The name at the end of a path. `add#2` is the second `add`, and `fmt@Debug` that of a trait.
-pub fn last(path: &str) -> &str { let l = last_in(path); l.split(['#', '@']).next().unwrap() }
+pub fn last(path: &str) -> &str {
+    // One of ours: `value::Kind::from@value::Value`.
+    let path = path.find('@').filter(|i| !path[..*i].contains(['<', '{'])).map_or(path, |i| &path[..i]); let l = last_in(path); l.split(['#', '@']).next().unwrap()
+}
 fn last_in(path: &str) -> &str {
     let mut e = path.len(); let mut deep = 0;
     // The arrow in `impl Fn(&str) -> bool` closes nothing.

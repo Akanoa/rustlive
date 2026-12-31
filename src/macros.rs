@@ -16,7 +16,8 @@ type At = (usize, usize);
 fn at(l: LineColumn) -> At { (l.line, l.column) }
 
 /// `macro_rules! ok { ($e:expr) => { .. } }`
-struct Def { name: String, file: String, /** Another crate of the workspace that it is from. */ of: Option<String>, /** For other crates as well. */ export: bool, from: At, to: At, /** The end of the block that it is in, if that is not a module. */ until: Option<At>, arms: Vec<(Vec<TokenTree>, Vec<TokenTree>)>, text: String }
+struct Def { name: String, file: String, /** Another crate of the workspace that it is from. */ of: Option<String>, /** For other crates as well. */ export: bool, from: At, to: At, /** The end of the block that it is in, if that is not a module. */ until: Option<At>, /** Only read when somebody uses it. */ arms: std::cell::OnceCell<Vec<(Vec<TokenTree>, Vec<TokenTree>)>>, text: String }
+impl Def { fn arms(&self) -> &[(Vec<TokenTree>, Vec<TokenTree>)] { self.arms.get_or_init(|| self.text.parse().ok().and_then(arms).unwrap_or_default()) } }
 /// All of them in a crate.
 #[derive(Default)]
 pub struct Macros { defs: Vec<Def>, names: HashSet<String>, /** Those that rustc did not like the way we write them. */ pub skip: HashSet<String> }
@@ -95,7 +96,7 @@ impl Macros {
                     let (Some(n), true) = (&m.ident, m.mac.path.is_ident("macro_rules")) else { return };
                     let export = m.attrs.iter().any(|a| a.path().is_ident("macro_export")); if self.3.is_some() && !export { return; }
                     let Some(arms) = arms(m.mac.tokens.clone()) else { return };
-                    self.0.push(Def { name: n.to_string(), file: self.1.into(), of: self.3.map(String::from), export, from: at(m.span().start()), to: at(m.span().end()), until: self.2, arms, text: m.mac.tokens.to_string() });
+                    self.0.push(Def { name: n.to_string(), file: self.1.into(), of: self.3.map(String::from), export, from: at(m.span().start()), to: at(m.span().end()), until: self.2, arms: arms.into(), text: m.mac.tokens.to_string() });
                 }
             }
             F(&mut self.defs, file, None, of).visit_file(&f);
@@ -103,6 +104,22 @@ impl Macros {
         self.names = self.defs.iter().map(|d| d.name.clone()).collect();
     }
     pub fn of<'a>(l: impl IntoIterator<Item = (String, &'a str)>, skip: HashSet<String>) -> Macros { let mut m = Macros { skip, ..Macros::default() }; for (f, t) in l { m.read(&f, t); } m }
+    /// All that is known, so that nobody has to go through the sources for it: see `known`.
+    pub fn list(&self) -> String {
+        let mut out = String::new();
+        for d in self.defs.iter().filter(|d| d.of.is_none()) { let u = d.until.unwrap_or((0, 0)); out += &format!("{}\t{}\t{}\t{} {} {} {} {} {}\t{}\n{}\n", d.file, d.name, d.export, d.from.0, d.from.1, d.to.0, d.to.1, u.0, u.1, d.text.len(), d.text); }
+        out
+    }
+    pub fn known(mut t: &str, skip: HashSet<String>) -> Macros {
+        let mut m = Macros { skip, ..Macros::default() };
+        while let Some((h, rest)) = t.split_once('\n') {
+            let l: Vec<&str> = h.split('\t').collect(); let [file, name, export, at, n] = l[..] else { break };
+            let a: Vec<usize> = at.split(' ').filter_map(|n| n.parse().ok()).collect(); let (Ok(n), &[a, b, c, d, e, f]) = (n.parse::<usize>(), &a[..]) else { break };
+            let Some(text) = rest.get(..n) else { break }; t = rest.get(n + 1..).unwrap_or("");
+            m.defs.push(Def { name: name.into(), file: file.into(), of: None, export: export == "true", from: (a, b), to: (c, d), until: (e != 0).then_some((e, f)), arms: Default::default(), text: text.into() });
+        }
+        m.names = m.defs.iter().map(|d| d.name.clone()).collect(); m
+    }
     /// How a file is called here.
     pub fn file(src: &std::path::Path, f: &std::path::Path) -> String { f.strip_prefix(src).unwrap_or(f).to_string_lossy().replace('\\', "/") }
     /// All of a folder. `skip`: a name in each line.
@@ -314,6 +331,11 @@ enum Bit { Own(TokenTree), Open(Delimiter), Close(Delimiter), Given(Given) }
 fn write_in(body: &[TokenTree], had: &Had, of: Option<&str>, out: &mut Vec<Bit>) -> Option<()> {
     let mut i = 0;
     while i < body.len() {
+        // `{ #![allow(non_snake_case)] .. }`: an expression may only have that in a macro, and it is about warnings.
+        if is_punct(Some(&body[i]), '#') {
+            let n = if is_punct(body.get(i + 1), '!') { 2 } else { 1 };
+            if let Some(TokenTree::Group(g)) = body.get(i + n).filter(|g| matches!(g, TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket)) { if matches!(g.stream().into_iter().next(), Some(TokenTree::Ident(l)) if l == "allow" || l == "warn" || l == "expect") { i += n + 1; continue; } }
+        }
         if is_punct(Some(&body[i]), '$') {
             match body.get(i + 1)? {
                 TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
@@ -408,7 +430,7 @@ impl Written<'_> {
         if deep > DEEP { return None; }
         let (of, n) = self.m.whose(u.mac, self.foreign)?; let d = self.m.find(self.file, of.as_deref(), &n, here)?;
         let given: Vec<TokenTree> = u.mac.tokens.clone().into_iter().collect();
-        let (had, body) = d.arms.iter().find_map(|(p, b)| { let mut steps = 0; Some((fits(&wants(p)?, &given, &Had::new(), &mut steps, &mut |rest, had, _| rest.is_empty().then(|| had.clone()))?, b)) })?;
+        let (had, body) = d.arms().iter().find_map(|(p, b)| { let mut steps = 0; Some((fits(&wants(p)?, &given, &Had::new(), &mut steps, &mut |rest, had, _| rest.is_empty().then(|| had.clone()))?, b)) })?;
         let mut l = vec![]; write_in(body, &had, d.of.as_deref(), &mut l)?;
         // What belongs to the expression, and not to what is around it.
         if u.sort == Sort::Expr || matches!(u.sort, Sort::Stmt(false, true)) { while matches!(l.last(), Some(Bit::Own(t)) if is_punct(Some(t), ';')) && !l[..l.len() - 1].iter().scan(0, |d, b| { match b { Bit::Open(_) => *d += 1, Bit::Close(_) => *d -= 1, _ => {} } Some((*d, b)) }).any(|(d, b)| d == 0 && matches!(b, Bit::Own(t) if is_punct(Some(t), ';'))) { l.pop(); } }
@@ -536,7 +558,7 @@ fn rename(p: &Page, sort: Sort, yours: &HashSet<String>, name: &str, same: &dyn 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn out(t: &str) -> String { let m = Macros::of([("a.rs".to_string(), t)], HashSet::new()); let s = m.write_out("a.rs", t).map_or(t.to_string(), |s| s.0); assert_eq!(s.lines().count(), t.lines().count()); syn::parse_file(&s).unwrap(); s }
+    fn out(t: &str) -> String { let m = Macros::of([("a.rs".to_string(), t)], HashSet::new()); let m = Macros::known(&m.list(), HashSet::new()); assert_eq!(m.list(), Macros::of([("a.rs".to_string(), t)], HashSet::new()).list()); let s = m.write_out("a.rs", t).map_or(t.to_string(), |s| s.0); assert_eq!(s.lines().count(), t.lines().count()); syn::parse_file(&s).unwrap(); s }
     /// The text of `f` afterwards, without spaces.
     fn f(t: &str) -> String { let s = out(t); let i = s.rfind("fn f").unwrap(); s[i..].split_whitespace().collect::<String>() }
     #[test] fn simple() {
@@ -584,6 +606,7 @@ mod tests {
         assert_eq!(f("macro_rules! small { () => { 1 | 2 }; }\nfn f(x: u8) { matches!(x, small!() if x > 1) }"), "fnf(x:u8){matches!(x,(1|2)ifx>1)}");
         assert_eq!(f("macro_rules! is { ($e:expr, $p:pat) => { match $e { $p => true, _ => false } }; }\nfn f(x: u8) { is!(x, Some(1) | None) }"), "fnf(x:u8){(matchx{(Some(1)|None)=>true,_=>false})}");
         assert_eq!(f("macro_rules! go { ($f:expr, $x:expr) => { $f($x) }; }\nfn f() { go!(self.f, 1 as u8) }"), "fnf(){(self.f)(1asu8)}");
+        assert_eq!(f("macro_rules! one { ($n:ident) => {{ #![allow(non_snake_case)] #[allow(unused)] let $n = 1; $n }}; }\nfn f() { let A = one!(A); }"), "fnf(){letA=({letA=1;A});}");
         assert_eq!(f("macro_rules! at { () => { (line!(), column!()) }; }\nfn f() { at!() }"), "fnf(){at!()}");
         assert_eq!(f("macro_rules! at { ($($t:tt)*) => { (line!(), $($t)*) }; }\nfn f() { at!(1); at!(\n1) }"), "fnf(){(line!(),1);at!(1)}");
         assert_eq!(f("macro_rules! say { ($e:expr) => { stringify!($e) }; }\nfn f() { say!(a+b) }"), "fnf(){stringify!(a+b)}");

@@ -1297,7 +1297,7 @@ impl Gen {
     }
     /// `Checked<Map<Iter<u8>, {closure@..}>>`, with a `Checked` of ours.
     fn holds_closure(&self, t: &str) -> bool {
-        t.contains("{closure@") && t.match_indices('<').any(|(i, _)| { let of = t[..i].rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap(); self.types.contains(of) && close(t, i).map_or(false, |e| t[i..e].contains("{closure@")) })
+        t.contains("{closure@") && t.match_indices('<').any(|(i, _)| { let of = t[..i].rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap(); of.contains("::") && self.is_app(of) && close(t, i).map_or(false, |e| t[i..e].contains("{closure@")) })
     }
     /// `flag.into()` is the `from` of what comes out of it, if it is known here what `flag` is.
     fn own_into(&self, c: &Call) -> Option<String> {
@@ -3073,7 +3073,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     crate::quick::forget(ws);
     // Taken before the copy: what changes after this moment counts as an edit.
     let made = crate::quick::now(ws, &stamp, base);
-    let stamps: Vec<String> = ws.units.iter().map(|u| { let src = ws.src(u); let mut l = vec![]; files(&src, &mut l); l.iter().filter_map(|f| Some(format!("{}\t{}\n", f.strip_prefix(&src).ok()?.display(), crate::stamp_text(crate::stamp(f)?)))).collect() }).collect();
+    let stamps: Vec<String> = ws.units.iter().map(|u| { let src = ws.src(u); let mut l = vec![]; files(&src, &mut l); l.iter().filter_map(|f| Some(format!("{}\t{}\n", f.strip_prefix(&src).ok()?.display(), crate::stamp_line(f)?))).collect() }).collect();
     let (base, app) = (ws.out.join(base), ws.out.join("app"));
     // 1. Ask rustc for types.
     let next = ws.look()?;
@@ -3088,7 +3088,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         let base = base.join(&u.at);
         crate::ws::follow(&u.code_in(&next), &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
-        put(&base.join("macros.txt"), &ws.not_out(u))?;
+        put(&base.join("macros.txt"), &ws.not_out(u))?; put(&base.join("own.macros"), &crate::macros::Macros::in_folder(&base.join("src"), "").list())?;
         let c = ws.cfgs(u); put(&base.join("cfg.txt"), &c)?;
         if u.lib { put(&kin.join(format!("{}.macros", u.name)), &crate::macros::Macros::exports(&ws.src(u)))?; put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
         cfgs.push(c);
