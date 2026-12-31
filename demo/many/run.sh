@@ -24,6 +24,10 @@ app "a function there that nobody called"            'format!("sum {}", s.sum())
 # Only noticed when it happens. That one call fails, and the next one is right.
 app "a type that compares in its own way"            'format!("equal {}", Code("a".into()) == Code("A".into()))' '^equal true'
 printf '%s\n' "$a" > $A; sees "^start 14" > /dev/null
+app "a macro of another crate"                       'format!("worth {}", worth(&s))'         '^worth 670 7'
+printf '%s\n' "${g/'n / 10 * 10'/'n'}" > $G; printf '%-52s' "a function that this macro uses"; sees "^worth 678 7" || bad=1
+printf '%s\n' "${g/'n += $e;'/'n += $e * 2;'}" > $G; printf '%-52s' "and the macro itself"; sees "^worth 1350 7" || bad=1
+printf '%s\n' "$g" > $G; sees "^worth 670" > /dev/null
 app "prices"                                         'format!("pay {}", s.pay("tea").unwrap())'         '^pay 100'
 printf '%s\n' "${g/'Kind::Plain => self.price,'/'Kind::Plain => self.price + 5,'}" > $G; printf '%-52s' "an edit two crates below"; sees "^pay 105" || bad=1
 printf '%s\n' "${s/'Ok(self.find(name)?.pay())'/'Ok(self.find(name)?.pay() * 2)'}" > $S; printf '%-52s' "and one in between"; sees "^pay 210" || bad=1

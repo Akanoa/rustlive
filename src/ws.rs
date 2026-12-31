@@ -231,6 +231,12 @@ impl Ws {
         Err("too many macros of the project do not compile when they are written out".into())
     }
     fn keep_macros(&self, l: Vec<String>) -> Res<()> { for (u, s) in self.units.iter().zip(l) { put(&self.memory(u).join("macros.txt"), &s)?; } Ok(()) }
+    /// Those of a crate, and those that the crates it uses have for others. `src`: where the source of each is.
+    pub fn macros(&self, u: &Unit, src: &dyn Fn(&Unit) -> PathBuf) -> Macros {
+        let mut m = Macros::in_folder(&src(u), &self.not_out(u));
+        for k in self.units.iter().filter(|k| u.kin.contains(&k.name)) { m.import(&k.name, &Macros::exports(&src(k))); }
+        m
+    }
     /// What is not to be written out in this crate.
     pub fn not_out(&self, u: &Unit) -> String { read(&self.memory(u).join("macros.txt")) }
     /// `had`: which macros were written out in which lines, for each crate and file.
@@ -257,7 +263,7 @@ impl Ws {
         if whole { for u in &self.units { let _ = std::fs::remove_dir_all(self.memory(u).join("dump")); let _ = std::fs::remove_dir_all(u.code_in(&next)); } let _ = std::fs::remove_dir_all(self.out.join("target/debug/incremental")); }
         let old: Vec<HashMap<String, String>> = self.units.iter().map(|u| texts(&u.code_in(&next))).collect();
         for (k, u) in self.units.iter().enumerate() {
-            let _ = std::fs::remove_file(mark(u)); let src = self.src(u); let m = Macros::in_folder(&src, &self.not_out(u)); let l = std::cell::RefCell::new(vec![]);
+            let _ = std::fs::remove_file(mark(u)); let src = self.src(u); let m = self.macros(u, &|u| self.src(u)); let l = std::cell::RefCell::new(vec![]);
             follow_as(&src, &u.code_in(&next), |_| true, &|p, s| { let f = Macros::file(&src, p); match std::str::from_utf8(&s).ok().and_then(|t| m.write_out(&f, t)) { Some((t, h)) => { l.borrow_mut().push((k, format!("{}/{f}", u.at.join(&u.code).display()).trim_start_matches('/').replace('\\', "/"), h)); t.into_bytes() } None => s } })?;
             had.extend(l.into_inner());
         }

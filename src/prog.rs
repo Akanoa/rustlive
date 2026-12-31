@@ -1197,7 +1197,8 @@ impl Prog {
     /// The same with what rustc knows about it: the whole type, and `Add<f64>`, which a type
     /// may have next to its `Add<Point>`.
     pub fn method_for(&self, ty: &str, whole: Option<&Type>, trait_: &PathSegment, name: &str) -> Option<u32> {
-        let l = self.every(ty, name);
+        // `Value::from@bool`: these have their type in the name.
+        let l = if name == "from" && trait_.ident == "From" { let p = format!("{ty}::from@"); self.fnames.iter().filter(|x| x.0.starts_with(&p)).map(|x| *x.1).collect() } else { self.every(ty, name) };
         let same = |a: &Ident, b: &Ident| a.to_string().trim_start_matches("r#") == b.to_string().trim_start_matches("r#");
         let of: Vec<u32> = l.into_iter().filter(|i| self.fns[*i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| same(&s.ident, &trait_.ident))).collect();
         if of.is_empty() { return self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()); }

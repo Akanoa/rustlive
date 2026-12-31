@@ -47,6 +47,8 @@ pub fn halved(s: &Section) -> (usize, u32) { let n = s.halves().count(); let mut
 pub struct Under(pub u32);
 impl goods::Judge for Under { fn good(&self, n: u32) -> bool { n < self.0 } }
 pub fn judge(n: u32) -> (usize, usize) { (goods::judged(Under(n), &[1, 5, 9]), goods::judged(&&Under(n), &[1, 2])) }
+/// With a macro of another crate, and an `n` of its own.
+pub fn worth(s: &Shop) -> String { let n = 7; format!("{} {}", goods::add_up!(s.iter(), i => i.pay() + n), n) }
 
 pub fn text(n: u32) -> String {
     let s = shop();
@@ -66,6 +68,7 @@ mod tests {
         let mut s = Section(vec![2, 5]); assert_eq!((deeper(&mut s, 3), &s), (2, &Section(vec![10, 8])));
         assert_eq!((spelled(&Tag::new("ul")), spelled(&Tag::new("li"))), ("lulULlu".into(), "iliil!".into()));
         assert_eq!(halved(&Section(vec![1, 2, 3])), (2, 2 + 4 + 3)); assert_eq!((judge(6), judge(2)), ((2, 102), (1, 1)));
+        assert_eq!(worth(&shop()), "670 7");
         let mut w = Watched::default(); w.push(1); w.push(2); assert_eq!((watched(&mut w), w.times, w.len()), (8 + 8 + 2 + 2, 6, 0));
         let mut open = ["ul", "li", "p"].map(Tag::new).to_vec();
         assert_eq!((close(&mut open, "p"), close(&mut open, "ul"), close(&mut open, "b")), (2, 1, 0));

@@ -53,11 +53,14 @@ fn unit(ws: &Ws, u: &Unit, base: &Path) -> Result<bool, String> {
     let known = std::fs::read_to_string(base.join(&u.at).join("stamps.txt")).unwrap_or_default();
     let known: std::collections::HashMap<&str, &str> = known.lines().filter_map(|l| l.split_once('\t')).collect();
     let mut same = true;
-    let macros = std::cell::OnceCell::new(); let macros = || macros.get_or_init(|| (crate::macros::Macros::in_folder(&src, &ws.not_out(u)), crate::macros::Macros::in_folder(&old, "")));
+    let macros = std::cell::OnceCell::new(); let macros = || macros.get_or_init(|| (ws.macros(u, &|u| ws.src(u)), ws.macros(u, &|u| base.join(&u.at).join("src"))));
     // Another macro is another text for everybody who uses it.
     let touched = |f: &PathBuf| !known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(f)).is_some_and(|s| *k == stamp_text(s)));
-    let all = now.iter().any(|f| touched(f) && [&src, &old].iter().any(|d| std::fs::read_to_string(d.join(f)).is_ok_and(|t| t.contains("macro_rules!")))) && { let (a, b) = macros(); a.says() != b.says() };
+    let any = |f: &Path| [&src, &old].iter().any(|d| std::fs::read_to_string(d.join(f)).is_ok_and(|t| t.contains("macro_rules!")));
+    let theirs = ws.units.iter().filter(|k| u.kin.contains(&k.name)).any(|k| crate::macros::Macros::exports(&ws.src(k)) != std::fs::read_to_string(base.join("kin").join(format!("{}.macros", k.name))).unwrap_or_default());
+    let all = (theirs || now.iter().any(|f| touched(f) && any(f))) && { let (a, b) = macros(); a.says() != b.says() };
     let left = if all { let l: Vec<(String, String)> = now.iter().map(|f| (f.to_string_lossy().replace('\\', "/"), std::fs::read_to_string(old.join(f)).unwrap_or_default())).collect(); let (_, b) = macros(); b.left(l.iter().map(|(f, t)| (f.clone(), t.as_str()))) } else { Default::default() };
+    if all { let (a, b) = macros(); let (a, b) = (a.says(), b.says()); if let Some(x) = a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).find(|x| left.contains(x.1)) { return Err(format!("the macro {} changed", x.1)); } }
     for f in now {
         if !all && known.get(&*f.to_string_lossy()).is_some_and(|k| stamp(&src.join(&f)).is_some_and(|s| *k == stamp_text(s))) { continue; }
         let (new, was) = (std::fs::read_to_string(src.join(&f)).unwrap_or_default(), std::fs::read_to_string(old.join(&f)).unwrap_or_default());

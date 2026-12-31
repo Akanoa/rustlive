@@ -1277,6 +1277,13 @@ impl Gen {
         if let Some(k) = self.keys.borrow().get(path) { return k.clone(); }
         let k = self.key_of(path); self.keys.borrow_mut().insert(path.into(), k.clone()); k
     }
+    /// `flag.into()` is the `from` of what comes out of it, if it is known here what `flag` is.
+    fn own_into(&self, c: &Call) -> Option<String> {
+        let (a, r) = c.path.strip_prefix('<')?.split_once(" as std::convert::Into<")?; let r = r.strip_suffix(">>::into")?;
+        let of = self.generics(&c.file, (c.line, c.col));
+        if a.starts_with("impl ") || a.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.contains(w)) { return None; }
+        self.own_key(&format!("<{r} as std::convert::From<{a}>>::from"))
+    }
     fn key_of(&self, path: &str) -> Option<String> {
         let mut p = path.to_string();
         while let Some(i) = generics_at(&p) { let e = close(&p, i + 2)?; p.replace_range(i..e, ""); }
@@ -2480,7 +2487,7 @@ impl Gen {
             // A generic one is interpreted even if there is a wrapper for the types at hand.
             // Unless there is one for the `T` at hand: `self.ser.serialize_str(v)` with a `S: Serializer`. In there, nobody knows that `T`.
             let at_hand = n.local.as_ref().map_or(false, |l| l.contains(" method ") && !bad.contains(l));
-            let own = if !at_hand && matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_key(&c.path).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
+            let own = if !at_hand && matches!(kind, '?' | 'i' | 'w') && (c.path.starts_with('<') || c.path.contains("::<impl ")) { self.own_into(c).or_else(|| self.own_key(&c.path)).filter(|k| kind != 'w' || self.p.fnames.get(k).map_or(false, |i| !crate::prog::type_params(&self.p.fns[*i as usize]).is_empty())) } else { None };
             if kind == 'g' && c.path.starts_with("core::fmt::rt::Argument::") { put(&c.file, (c.line, c.col), format!("d\ta text of a `{}` like `{}`", one(c.params.first().map_or("", |p| behind(p))), last_seg(&c.path).trim_start_matches("new_"))); continue; }
             if let Some(k) = own { let which = match (compiled(), framed()) { (None, None) => String::new(), (v, f) => format!("\t{}{}", v.unwrap_or_default(), f.map_or(String::new(), |f| format!("/{f}"))) }; put(&c.file, (c.line, c.col), format!("c\t{}\t{}\t{}\t{}\tf\t{}\t{}\t{}{which}", c.line, c.col, c.end.0, c.end.1, one(&k), one(&c.params.join(" ; ")), one(&c.ret))); continue; }
             let kind = if kind == 'i' && n.local.as_ref().map_or(false, |l| l.contains(" value site!") && bad.contains(l)) { 'g' } else { kind };
@@ -3052,7 +3059,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         put(&base.join("stamps.txt"), stamps)?;
         put(&base.join("macros.txt"), &ws.not_out(u))?;
         let c = ws.cfgs(u); put(&base.join("cfg.txt"), &c)?;
-        if u.lib { put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
+        if u.lib { put(&kin.join(format!("{}.macros", u.name)), &crate::macros::Macros::exports(&ws.src(u)))?; put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
         cfgs.push(c);
         let old = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default();
         let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();

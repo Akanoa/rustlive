@@ -16,3 +16,7 @@ impl Item {
 impl fmt::Display for Item { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{} for {}", self.name, self.pay()) } }
 #[derive(Debug, PartialEq)]
 pub struct Missing(pub String);
+/// Other crates use this one.
+#[macro_export]
+macro_rules! add_up { ($l:expr, $i:ident => $e:expr) => {{ let mut n = 0; for $i in $l { n += $e; } $crate::item::rounded(n) }}; }
+pub fn rounded(n: u32) -> u32 { n / 10 * 10 }

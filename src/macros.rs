@@ -16,7 +16,7 @@ type At = (usize, usize);
 fn at(l: LineColumn) -> At { (l.line, l.column) }
 
 /// `macro_rules! ok { ($e:expr) => { .. } }`
-struct Def { name: String, file: String, from: At, to: At, /** The end of the block that it is in, if that is not a module. */ until: Option<At>, arms: Vec<(Vec<TokenTree>, Vec<TokenTree>)>, text: String }
+struct Def { name: String, file: String, /** Another crate of the workspace that it is from. */ of: Option<String>, /** For other crates as well. */ export: bool, from: At, to: At, /** The end of the block that it is in, if that is not a module. */ until: Option<At>, arms: Vec<(Vec<TokenTree>, Vec<TokenTree>)>, text: String }
 /// All of them in a crate.
 #[derive(Default)]
 pub struct Macros { defs: Vec<Def>, names: HashSet<String>, /** Those that rustc did not like the way we write them. */ pub skip: HashSet<String> }
@@ -31,7 +31,7 @@ const LONG: usize = 1 << 18;
 
 /// Where a piece of code is, and what it is read as.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Sort { Expr, /** Has it a `;`? Is it what the block gives? */ Stmt(bool, bool), Pat, Type }
+enum Sort { Expr, /** Has it a `;`? Is it what the block gives? */ Stmt(bool, bool), Pat, Type, /** Functions and the like. */ Items, /** Those of an `impl`. */ Members }
 
 /// A text, and where its lines begin.
 struct Text<'a> { s: &'a str, lines: Vec<usize> }
@@ -42,27 +42,30 @@ impl<'a> Text<'a> {
 }
 
 /// One use of a macro.
-struct Use<'a> { mac: &'a Macro, sort: Sort }
-struct Finder<'a, 'm> { m: &'m Macros, out: Vec<Use<'a>>, /** In a function, or in something that was in one. */ on: bool, /** Parsed out of the brackets of others. */ more: Vec<More> }
+struct Use<'a> { mac: &'a Macro, sort: Sort, /** With its `;`. */ end: At }
+struct Finder<'a, 'm> { m: &'m Macros, foreign: &'m Foreign, out: Vec<Use<'a>>, /** In a function, or in something that was in one. */ on: bool, /** Parsed out of the brackets of others. */ more: Vec<More> }
 enum More { Expr(Expr), Pat(Pat) }
 fn test(a: &[syn::Attribute]) -> bool { a.iter().any(|a| a.path().segments.last().map_or(false, |s| s.ident.to_string().contains("test")) || a.path().is_ident("cfg") && crate::prog::idents(a.meta.to_token_stream()).iter().any(|i| i == "test")) }
 impl<'a> Finder<'a, '_> {
     /// Is it one that we know? Otherwise, what is in it may be.
     fn one(&mut self, mac: &'a Macro, sort: Sort) {
         if !self.on { return; }
-        let l = &mac.path.segments; let n = l.last().unwrap().ident.to_string();
-        let own = l.len() == 1 || matches!(l[0].ident.to_string().as_str(), "crate" | "self" | "super");
-        if own && self.m.names.contains(&n) { self.out.push(Use { mac, sort }); return; }
+        self.any(mac, sort, None);
+    }
+    fn any(&mut self, mac: &'a Macro, sort: Sort, semi: Option<proc_macro2::Span>) {
+        if self.m.whose(mac, self.foreign).is_some() { self.out.push(Use { mac, sort, end: at(semi.unwrap_or(mac.delimiter.span().close()).end()) }); return; }
+        let n = mac.path.segments.last().unwrap().ident.to_string();
         if PLAIN.contains(&n.as_str()) { for e in crate::sure::inside(mac) { self.more.push(More::Expr(e)); } }
         if n == "matches" { if let Ok(p) = mac.parse_body_with(|i: ParseStream| { i.parse::<Expr>()?; i.parse::<syn::Token![,]>()?; let p = Pat::parse_multi_with_leading_vert(i)?; i.parse::<TokenStream>()?; Ok(p) }) { self.more.push(More::Pat(p)); } }
     }
 }
 impl<'a> Visit<'a> for Finder<'a, '_> {
     fn visit_item(&mut self, i: &'a Item) {
-        match i { Item::Fn(f) if test(&f.attrs) => return, Item::Mod(m) if test(&m.attrs) || m.ident == "tests" => return, Item::Impl(x) if test(&x.attrs) => return, Item::Macro(_) => return, _ => {} }
+        match i { Item::Fn(f) if test(&f.attrs) => return, Item::Mod(m) if test(&m.attrs) || m.ident == "tests" => return, Item::Impl(x) if test(&x.attrs) => return, Item::Macro(m) => { if m.ident.is_none() && m.attrs.is_empty() { self.any(&m.mac, Sort::Items, m.semi_token.map(|s| s.span)); } return } _ => {} }
         // What is in a constant or a type is not run by anybody.
         let was = std::mem::replace(&mut self.on, false); visit::visit_item(self, i); self.on = was;
     }
+    fn visit_impl_item(&mut self, i: &'a syn::ImplItem) { match i { syn::ImplItem::Macro(m) => if m.attrs.is_empty() { self.any(&m.mac, Sort::Members, m.semi_token.map(|s| s.span)); }, syn::ImplItem::Fn(f) if test(&f.attrs) => {} i => visit::visit_impl_item(self, i) } }
     fn visit_block(&mut self, b: &'a Block) {
         let was = std::mem::replace(&mut self.on, true);
         for (i, s) in b.stmts.iter().enumerate() { match s {
@@ -80,19 +83,22 @@ impl<'a> Visit<'a> for Finder<'a, '_> {
 
 impl Macros {
     /// Reads those of a file. `file` is a name for it.
-    pub fn read(&mut self, file: &str, text: &str) {
-        self.defs.retain(|d| d.file != file);
+    pub fn read(&mut self, file: &str, text: &str) { self.read_of(None, file, text) }
+    /// `of`: a crate that this one uses. Only what it gives to others.
+    pub fn read_of(&mut self, of: Option<&str>, file: &str, text: &str) {
+        self.defs.retain(|d| d.file != file || d.of.as_deref() != of);
         if text.contains("macro_rules!") { if let Ok(f) = syn::parse_file(text) {
-            struct F<'x>(&'x mut Vec<Def>, &'x str, Option<At>);
+            struct F<'x>(&'x mut Vec<Def>, &'x str, Option<At>, Option<&'x str>);
             impl<'a> Visit<'a> for F<'_> {
                 fn visit_block(&mut self, b: &'a Block) { let was = self.2.replace(at(b.brace_token.span.close().end())); visit::visit_block(self, b); self.2 = was; }
                 fn visit_item_macro(&mut self, m: &'a syn::ItemMacro) {
                     let (Some(n), true) = (&m.ident, m.mac.path.is_ident("macro_rules")) else { return };
+                    let export = m.attrs.iter().any(|a| a.path().is_ident("macro_export")); if self.3.is_some() && !export { return; }
                     let Some(arms) = arms(m.mac.tokens.clone()) else { return };
-                    self.0.push(Def { name: n.to_string(), file: self.1.into(), from: at(m.span().start()), to: at(m.span().end()), until: self.2, arms, text: m.mac.tokens.to_string() });
+                    self.0.push(Def { name: n.to_string(), file: self.1.into(), of: self.3.map(String::from), export, from: at(m.span().start()), to: at(m.span().end()), until: self.2, arms, text: m.mac.tokens.to_string() });
                 }
             }
-            F(&mut self.defs, file, None).visit_file(&f);
+            F(&mut self.defs, file, None, of).visit_file(&f);
         } }
         self.names = self.defs.iter().map(|d| d.name.clone()).collect();
     }
@@ -105,9 +111,20 @@ impl Macros {
         let l: Vec<(String, String)> = l.iter().filter_map(|f| Some((Self::file(src, f), std::fs::read_to_string(f).ok().filter(|t| t.contains("macro_rules!"))?))).collect();
         Self::of(l.iter().map(|(f, t)| (f.clone(), t.as_str())), skip.lines().map(String::from).collect())
     }
+    /// Those of a crate that others can use: from which file, when that was, and what they are.
+    pub fn exports(src: &std::path::Path) -> String {
+        let mut l = vec![]; if src.exists() { crate::files(src, &mut l); } let mut out = String::new();
+        for f in l { let Ok(t) = std::fs::read_to_string(&f) else { continue }; if !t.contains("macro_export") { continue; } let mut m = Macros::default(); m.read("", &t); let l: Vec<&Def> = m.defs.iter().filter(|d| d.export).collect(); if l.is_empty() { continue; }
+            out += &format!("\u{1}{}\t{}\n", f.display(), crate::stamp(&f).map_or(String::new(), crate::stamp_text)); for d in l { out += &format!("#[macro_export] macro_rules! {} {{ {} }}\n", d.name, d.text.replace('\n', " ")); } }
+        out
+    }
+    /// What `exports` said. Gives the files, to look at them again.
+    pub fn import(&mut self, of: &str, text: &str) -> Vec<(String, std::path::PathBuf, String)> {
+        text.split('\u{1}').skip(1).filter_map(|p| { let (h, t) = p.split_once('\n')?; let (f, s) = h.split_once('\t')?; self.read_of(Some(of), f, t); Some((of.to_string(), f.into(), s.to_string())) }).collect()
+    }
     pub fn is_empty(&self) -> bool { self.defs.is_empty() }
     /// What they are, to see whether one of them has changed.
-    pub fn says(&self) -> Vec<(&str, &str, &str)> { let mut l: Vec<_> = self.defs.iter().map(|d| (d.file.as_str(), d.name.as_str(), d.text.as_str())).collect(); l.sort(); l }
+    pub fn says(&self) -> Vec<(&str, &str, &str)> { let mut l: Vec<_> = self.defs.iter().map(|d| (d.of.as_deref().unwrap_or(&d.file), d.name.as_str(), d.text.as_str())).collect(); l.sort(); l }
     /// Those that are still used somewhere, so that an edit of one of them is nothing for the interpreter. `l`: the files, written out.
     pub fn left<'a>(&self, l: impl IntoIterator<Item = (String, &'a str)>) -> HashSet<String> {
         let mut out = HashSet::new();
@@ -117,10 +134,17 @@ impl Macros {
         }
         loop { let n = out.len(); for d in &self.defs { if out.contains(&d.name) { let more: Vec<String> = self.names.iter().filter(|m| d.text.contains(m.as_str())).cloned().collect(); out.extend(more); } } if out.len() == n { return out; } }
     }
+    /// The crate that a macro is from, if that is not this one, and its name. `None`: nothing of the project.
+    fn whose(&self, mac: &Macro, foreign: &Foreign) -> Option<(Option<String>, String)> {
+        let l = &mac.path.segments; let (f, n) = (l[0].ident.to_string(), l.last().unwrap().ident.to_string());
+        let (of, n) = if l.len() == 1 { match foreign.get(&n) { Some((f, n)) => (Some(f.clone()), n.clone()), None => (None, n) } } else if matches!(f.as_str(), "crate" | "self" | "super") { (None, n) } else { (Some(f), n) };
+        (self.names.contains(&n) && self.defs.iter().any(|d| d.of == of && d.name == n)).then_some((of, n))
+    }
     /// The one that is meant there.
-    fn find(&self, file: &str, name: &str, here: At) -> Option<&Def> {
+    fn find(&self, file: &str, of: Option<&str>, name: &str, here: At) -> Option<&Def> {
         if self.skip.contains(name) { return None; }
-        let l: Vec<&Def> = self.defs.iter().filter(|d| d.name == name && (d.until.is_none() || d.file == file && d.from < here && d.until.map_or(true, |e| here < e))).collect();
+        if of.is_some() { let mut l = self.defs.iter().filter(|d| d.of.as_deref() == of && d.name == name); let d = l.next(); return if l.next().is_some() { None } else { d }; }
+        let l: Vec<&Def> = self.defs.iter().filter(|d| d.name == name && d.of.is_none() && (d.until.is_none() || d.file == file && d.from < here && d.until.map_or(true, |e| here < e))).collect();
         // The last one before it. One in the same function comes before those around it.
         let near = l.iter().filter(|d| d.file == file && d.from < here).max_by_key(|d| (d.until.is_some(), d.from)).copied();
         if near.is_some() { return near; }
@@ -130,9 +154,9 @@ impl Macros {
     pub fn write_out(&self, file: &str, text: &str) -> Option<(String, Vec<(String, usize, usize)>)> {
         if self.defs.is_empty() || !self.names.iter().any(|n| used(text, n)) { return None; }
         let f = syn::parse_file(text).ok()?;
-        let mut m = Written { m: self, file, all: &f, foreign: foreign(&f.items), had: vec![], names: Default::default() };
+        let foreign = foreign(&f.items); let mut m = Written { m: self, file, all: &f, foreign: &foreign, had: vec![], names: Default::default() };
         let mut l = vec![];
-        let mut v = Finder { m: self, out: vec![], on: false, more: vec![] }; v.visit_file(&f);
+        let mut v = Finder { m: self, foreign: &foreign, out: vec![], on: false, more: vec![] }; v.visit_file(&f);
         let t = Text::new(text); m.all(&v.out, &v.more, &t, None, 0, &mut l);
         if l.is_empty() { return None; }
         Some((put(text, l)?, m.had))
@@ -141,18 +165,20 @@ impl Macros {
 /// Is `name!` somewhere in there, other than where it is made?
 fn used(text: &str, name: &str) -> bool { uses(text, name).next().is_some() }
 fn uses<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a { text.match_indices(name).map(|x| x.0).filter(move |i| { let r = text[i + name.len()..].trim_start(); r.starts_with('!') && !r.starts_with("!=") && !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_') }) }
-/// Macros of other crates that this file has a name for.
-fn foreign(l: &[Item]) -> HashSet<String> {
-    fn go(t: &syn::UseTree, own: Option<bool>, out: &mut HashSet<String>) {
+/// Macros of other crates that this file has a name for: from which one, and what it is called there.
+type Foreign = HashMap<String, (String, String)>;
+fn foreign(l: &[Item]) -> Foreign {
+    fn go(t: &syn::UseTree, from: Option<&str>, out: &mut Foreign) {
+        let theirs = from.filter(|f| !matches!(*f, "crate" | "self" | "super"));
         match t {
-            syn::UseTree::Path(p) => go(&p.tree, Some(own.unwrap_or(matches!(p.ident.to_string().as_str(), "crate" | "self" | "super"))), out),
-            syn::UseTree::Name(n) => if own == Some(false) { out.insert(n.ident.to_string()); },
-            syn::UseTree::Rename(n) => if own == Some(false) { out.insert(n.rename.to_string()); },
-            syn::UseTree::Group(g) => g.items.iter().for_each(|t| go(t, own, out)),
+            syn::UseTree::Path(p) => { let n = p.ident.to_string(); go(&p.tree, Some(from.unwrap_or(&n)), out) }
+            syn::UseTree::Name(n) => if let Some(f) = theirs { out.insert(n.ident.to_string(), (f.into(), n.ident.to_string())); },
+            syn::UseTree::Rename(n) => if let Some(f) = theirs { out.insert(n.rename.to_string(), (f.into(), n.ident.to_string())); },
+            syn::UseTree::Group(g) => g.items.iter().for_each(|t| go(t, from, out)),
             syn::UseTree::Glob(_) => {}
         }
     }
-    let mut out = HashSet::new(); for i in l { match i { Item::Use(u) => go(&u.tree, None, &mut out), Item::Mod(syn::ItemMod { content: Some((_, l)), .. }) => out.extend(foreign(l)), _ => {} } } out
+    let mut out = Foreign::new(); for i in l { match i { Item::Use(u) => go(&u.tree, None, &mut out), Item::Mod(syn::ItemMod { content: Some((_, l)), .. }) => out.extend(foreign(l)), _ => {} } } out
 }
 /// Puts the new pieces where the old ones were.
 fn put(text: &str, mut l: Vec<(usize, usize, String)>) -> Option<String> {
@@ -284,7 +310,8 @@ fn fits(p: &[Want<'_>], t: &[TokenTree], had: &Had, steps: &mut usize, then: &mu
 /// A token of the result: what is written in the macro, or what it was given.
 #[derive(Clone, Debug)]
 enum Bit { Own(TokenTree), Open(Delimiter), Close(Delimiter), Given(Given) }
-fn write_in(body: &[TokenTree], had: &Had, out: &mut Vec<Bit>) -> Option<()> {
+/// `of`: what `$crate` is, if not this one.
+fn write_in(body: &[TokenTree], had: &Had, of: Option<&str>, out: &mut Vec<Bit>) -> Option<()> {
     let mut i = 0;
     while i < body.len() {
         if is_punct(Some(&body[i]), '$') {
@@ -299,10 +326,10 @@ fn write_in(body: &[TokenTree], had: &Had, out: &mut Vec<Bit>) -> Option<()> {
                     for k in 0..times {
                         if k > 0 { out.extend(sep.iter().cloned().map(Bit::Own)); }
                         let one: Had = had.iter().map(|(n, g)| (n.clone(), match g { Got::Many(m) if l.contains(n) => m[k].clone(), g => g.clone() })).collect();
-                        write_in(&inner, &one, out)?;
+                        write_in(&inner, &one, of, out)?;
                     }
                 }
-                TokenTree::Ident(n) if n == "crate" => { out.push(Bit::Own(TokenTree::Ident(proc_macro2::Ident::new("crate", n.span())))); i += 2; }
+                TokenTree::Ident(n) if n == "crate" => { if let Some(c) = of { for s in [Spacing::Joint, Spacing::Alone] { out.push(Bit::Own(proc_macro2::Punct::new(':', s).into())); } out.push(Bit::Own(proc_macro2::Ident::new(c, n.span()).into())); i += 2; continue; } out.push(Bit::Own(TokenTree::Ident(proc_macro2::Ident::new("crate", n.span())))); i += 2; }
                 TokenTree::Ident(n) => match had.get(&n.to_string()) { Some(Got::One(g)) => { out.push(Bit::Given(g.clone())); i += 2; } Some(Got::Many(_)) => return None, None => { out.push(Bit::Own(body[i].clone())); i += 1; } },
                 // `$$`, `${count(x)}`
                 _ => return None,
@@ -310,7 +337,7 @@ fn write_in(body: &[TokenTree], had: &Had, out: &mut Vec<Bit>) -> Option<()> {
             continue;
         }
         match &body[i] {
-            TokenTree::Group(g) => { out.push(Bit::Open(g.delimiter())); write_in(&g.stream().into_iter().collect::<Vec<_>>(), had, out)?; out.push(Bit::Close(g.delimiter())); }
+            TokenTree::Group(g) => { out.push(Bit::Open(g.delimiter())); write_in(&g.stream().into_iter().collect::<Vec<_>>(), had, of, out)?; out.push(Bit::Close(g.delimiter())); }
             t => out.push(Bit::Own(t.clone())),
         }
         i += 1;
@@ -363,29 +390,29 @@ impl<'a> Visit<'a> for Scopes {
 }
 impl Scopes { fn of(&mut self, s: &syn::Signature, b: &Block) { for a in &s.inputs { if let syn::FnArg::Typed(t) = a { self.pat(&t.pat, at(b.brace_token.span.open().start()), at(b.brace_token.span.close().end())); } } } }
 
-struct Written<'m> { m: &'m Macros, file: &'m str, all: &'m syn::File, foreign: HashSet<String>, had: Vec<(String, usize, usize)>, names: std::cell::OnceCell<Scopes> }
+struct Written<'m> { m: &'m Macros, file: &'m str, all: &'m syn::File, foreign: &'m Foreign, had: Vec<(String, usize, usize)>, names: std::cell::OnceCell<Scopes> }
 impl Written<'_> {
     /// Each of these, and what is in the brackets of others. `around`: where all of this comes from, if not from the file itself.
     fn all(&mut self, l: &[Use<'_>], more: &[More], t: &Text<'_>, around: Option<At>, deep: usize, out: &mut Vec<(usize, usize, String)>) {
         for u in l {
-            let (a, b) = (at(u.mac.path.span().start()), at(u.mac.delimiter.span().close().end()));
+            let (a, b) = (at(u.mac.path.span().start()), u.end);
             let Some((i, e)) = t.cut(a, b) else { continue };
             let n = u.mac.path.segments.last().unwrap().ident.to_string();
             let s = self.one(u, t, around.unwrap_or(a), deep);
             match s { Some(s) => { if around.is_none() { self.had.push((n, a.0, b.0)); } out.push((i, e, s)); } None => {} }
         }
-        for e in more { let mut v = Finder { m: self.m, out: vec![], on: true, more: vec![] }; match e { More::Expr(e) => v.visit_expr(e), More::Pat(p) => v.visit_pat(p) } let (o, m) = (v.out, v.more); self.all(&o, &m, t, around, deep, out); }
+        for e in more { let mut v = Finder { m: self.m, foreign: self.foreign, out: vec![], on: true, more: vec![] }; match e { More::Expr(e) => v.visit_expr(e), More::Pat(p) => v.visit_pat(p) } let (o, m) = (v.out, v.more); self.all(&o, &m, t, around, deep, out); }
     }
     fn one(&mut self, u: &Use<'_>, t: &Text<'_>, here: At, deep: usize) -> Option<String> {
         let name = u.mac.path.segments.last().unwrap().ident.to_string();
-        if deep > DEEP || u.mac.path.segments.len() == 1 && self.foreign.contains(&name) { return None; }
-        let d = self.m.find(self.file, &name, here)?;
+        if deep > DEEP { return None; }
+        let (of, n) = self.m.whose(u.mac, self.foreign)?; let d = self.m.find(self.file, of.as_deref(), &n, here)?;
         let given: Vec<TokenTree> = u.mac.tokens.clone().into_iter().collect();
         let (had, body) = d.arms.iter().find_map(|(p, b)| { let mut steps = 0; Some((fits(&wants(p)?, &given, &Had::new(), &mut steps, &mut |rest, had, _| rest.is_empty().then(|| had.clone()))?, b)) })?;
-        let mut l = vec![]; write_in(body, &had, &mut l)?;
+        let mut l = vec![]; write_in(body, &had, d.of.as_deref(), &mut l)?;
         // What belongs to the expression, and not to what is around it.
         if u.sort == Sort::Expr || matches!(u.sort, Sort::Stmt(false, true)) { while matches!(l.last(), Some(Bit::Own(t)) if is_punct(Some(t), ';')) && !l[..l.len() - 1].iter().scan(0, |d, b| { match b { Bit::Open(_) => *d += 1, Bit::Close(_) => *d -= 1, _ => {} } Some((*d, b)) }).any(|(d, b)| d == 0 && matches!(b, Bit::Own(t) if is_punct(Some(t), ';'))) { l.pop(); } }
-        let top = u.mac.path.span().start().line; let lines = u.mac.delimiter.span().close().end().line - top;
+        let top = u.mac.path.span().start().line; let lines = u.end.0 - top;
         let mut p = Page { s: String::new(), line: 0, own: vec![], says: vec![], glue: false };
         // Names that you gave it.
         let mut yours = HashSet::new();
@@ -427,6 +454,8 @@ impl Written<'_> {
             Sort::Stmt(semi, _) => { Block::parse_within.parse_str(&format!("{s};")).ok()?; if semi && s.trim_end().ends_with(';') { let i = s.rfind(';').unwrap(); format!("{}{}", &s[..i], &s[i + 1..]) } else { s } }
             Sort::Pat => { let p = Pat::parse_multi_with_leading_vert.parse_str(&s).ok()?; if matches!(p, Pat::Or(_)) { format!("({s})") } else { s } }
             Sort::Type => { syn::parse_str::<Type>(&s).ok()?; s }
+            Sort::Items => { syn::parse_file(&s).ok()?; s }
+            Sort::Members => { members(&s)?; s }
         };
         Some(s + &"\n".repeat(lines - has))
     }
@@ -438,20 +467,23 @@ impl Written<'_> {
     }
     fn inner(&mut self, s: &str, sort: Sort, here: At, deep: usize) -> Option<String> {
         if !self.m.names.iter().any(|n| used(s, n)) { return Some(s.into()); }
-        let mut v = Finder { m: self.m, out: vec![], on: true, more: vec![] };
+        let mut v = Finder { m: self.m, foreign: self.foreign, out: vec![], on: true, more: vec![] };
         // It lives as long as what was found in it.
-        let (e, b, p, t);
+        let (e, b, p, t, i, m);
         match sort {
             Sort::Expr => { e = syn::parse_str::<Expr>(s).ok()?; v.visit_expr(&e); }
             Sort::Stmt(semi, last) => { let stmts = Block::parse_within.parse_str(s).ok()?; b = Block { brace_token: Default::default(), stmts }; v.visit_block(&b); if !last || semi { if let Some(Use { sort: x @ Sort::Stmt(false, true), .. }) = v.out.last_mut() { if matches!(b.stmts.last(), Some(Stmt::Macro(_) | Stmt::Expr(Expr::Macro(_), _))) { *x = Sort::Stmt(false, false); } } } }
             Sort::Pat => { p = Pat::parse_multi_with_leading_vert.parse_str(s).ok()?; v.visit_pat(&p); }
             Sort::Type => { t = syn::parse_str::<Type>(s).ok()?; v.visit_type(&t); }
+            Sort::Items => { i = syn::parse_file(s).ok()?; v.on = false; v.visit_file(&i); }
+            Sort::Members => { m = members(s)?; v.on = false; for i in &m { v.visit_impl_item(i); } }
         }
         let mut l = vec![]; let (o, m) = (v.out, v.more); self.all(&o, &m, &Text::new(s), Some(here), deep + 1, &mut l);
         put(s, l)
     }
 }
 
+fn members(s: &str) -> Option<Vec<syn::ImplItem>> { (|i: ParseStream| { let mut l = vec![]; while !i.is_empty() { l.push(i.parse()?); } Ok(l) }).parse_str(s).ok() }
 /// Variables that the macro makes for itself are not yours, also if they have the same name. `same`: this one, which it does not make, is what it is around the macro.
 fn rename(p: &Page, sort: Sort, yours: &HashSet<String>, name: &str, same: &dyn Fn(&str) -> bool) -> Option<String> {
     if p.own.is_empty() || matches!(sort, Sort::Pat | Sort::Type) { return Some(p.s.clone()); }
@@ -468,14 +500,18 @@ fn rename(p: &Page, sort: Sort, yours: &HashSet<String>, name: &str, same: &dyn 
             if m.path.segments.last().map_or(false, |s| { let n = s.ident.to_string(); PLAIN.contains(&n.as_str()) || STD.contains(&n.as_str()) }) { self.says.extend(l.iter().filter_map(|t| if let TokenTree::Literal(l) = t { Some(at(l.span().start())) } else { None })); } }
     }
     let t = Text::new(&p.s); let mut v = V::default();
-    let stmts = matches!(sort, Sort::Stmt(..)) && syn::parse_str::<Expr>(&p.s).is_err();
-    if stmts { for s in &Block::parse_within.parse_str(&p.s).or_else(|_| Block::parse_within.parse_str(&format!("{};", p.s))).ok()? { v.visit_stmt(s); } }
+    let stmts = matches!(sort, Sort::Stmt(..)) && syn::parse_str::<Expr>(&p.s).is_err(); let items = matches!(sort, Sort::Items | Sort::Members);
+    if sort == Sort::Items { v.visit_file(&syn::parse_file(&p.s).ok()?); }
+    else if sort == Sort::Members { for i in &members(&p.s)? { v.visit_impl_item(i); } }
+    else if stmts { for s in &Block::parse_within.parse_str(&p.s).or_else(|_| Block::parse_within.parse_str(&format!("{};", p.s))).ok()? { v.visit_stmt(s); } }
     else { v.visit_expr(&syn::parse_str::<Expr>(&p.s).ok()?); }
     let own: HashMap<usize, usize> = p.own.iter().copied().collect();
     let spot = |a: At| t.byte(a);
     // A label of the macro, and one of yours that is called the same.
     if v.marks.iter().any(|(a, n)| spot(*a).map_or(false, |i| own.contains_key(&(i + 1))) && yours.contains(n)) { return None; }
-    let made: HashSet<String> = v.made.into_iter().filter(|(a, _)| spot(*a).map_or(false, |i| own.contains_key(&i))).map(|x| x.1).collect();
+    let made: HashSet<String> = v.made.into_iter().filter(|(a, _)| spot(*a).map_or(false, |i| own.contains_key(&i))).map(|x| x.1).filter(|n| !items || yours.contains(n)).collect();
+    // A function is never called like one of its variables.
+    if items && p.own.iter().any(|(a, b)| made.contains(&p.s[*a..*b]) && p.s[..*a].trim_end().ends_with("fn")) { return None; }
     let (short, label, says): (HashSet<usize>, HashSet<usize>, HashSet<usize>) = (v.short.into_iter().filter_map(spot).collect(), v.label.into_iter().filter_map(spot).collect(), v.says.into_iter().filter_map(spot).collect());
     let new = |n: &str| { let mut s = format!("{}__{name}", n.trim_start_matches("r#")); while yours.contains(&s) { s.push('_'); } s };
     let mut l = vec![];
@@ -483,7 +519,7 @@ fn rename(p: &Page, sort: Sort, yours: &HashSet<String>, name: &str, same: &dyn 
         let n = &p.s[*a..*b]; if label.contains(a) || n.starts_with(|c: char| c.is_uppercase()) || matches!(n, "self" | "crate" | "super") { continue; }
         let (before, after) = (p.s[..*a].trim_end(), p.s[*b..].trim_start());
         if before.ends_with('.') && !before.ends_with("..") || before.ends_with("::") || after.starts_with("::") || after.starts_with('!') && !after.starts_with("!=") || before.ends_with('\'') { continue; }
-        if !made.contains(n) { if !same(n) { return None; } continue; }
+        if !made.contains(n) { if !items && !same(n) { return None; } continue; }
         l.push((*a, *b, if short.contains(a) { format!("{n}: {}", new(n)) } else { new(n) }));
     }
     // `{x}` in a text of the macro is its own `x`, too.
@@ -548,12 +584,21 @@ mod tests {
         assert_eq!(f("macro_rules! go { ($f:expr, $x:expr) => { $f($x) }; }\nfn f() { go!(self.f, 1 as u8) }"), "fnf(){(self.f)(1asu8)}");
         assert_eq!(f("macro_rules! say { ($e:expr) => { stringify!($e) }; }\nfn f() { say!(a+b) }"), "fnf(){stringify!(a+b)}");
     }
+    #[test] fn whole_functions() {
+        assert_eq!(out("macro_rules! get { ($($n:ident: $t:ty),*) => { $(pub fn $n(&self) -> &$t { &self.$n })* }; }\nimpl X { get!(a: u8, b: Vec<u8>); fn c(&self) { } }").split_whitespace().skip(14).collect::<String>(), "})*};}implX{pubfna(&self)->&u8{&self.a}pubfnb(&self)->&Vec<u8>{&self.b}fnc(&self){}}");
+        let s = out("macro_rules! op { ($n:ident, $($t:ty)*, $e:expr) => { $(impl Op for $t { fn $n(self, a: $t) -> $t { let b = $e; b(a) } })* }; }\n\nop!(add, u8 u16, |x| {\n    let b = 1;\n    x + b\n});\nfn last() {}");
+        assert_eq!((s.matches("impl Op for").count(), s.lines().position(|l| l.contains("fn last")), s.contains("let b__op = (|x| {")), (3, Some(6), true));
+        assert_eq!(f("macro_rules! ok { ($e:expr) => { match $e { Ok(v) => v, Err(e) => return Err(e) } }; }\nmacro_rules! def { ($n:ident) => { fn $n() -> R { ok!(g()) } }; }\ndef! { f }"), "fnf()->R{(matchg(){Ok(v__ok)=>v__ok,Err(e__ok)=>returnErr(e__ok)})}");
+    }
     #[test] fn whose() {
         // One of `std` with that name is meant, unless it is made just before.
         assert!(Macros::of([("b.rs".into(), "macro_rules! vec { () => { 1 }; }")], HashSet::new()).write_out("a.rs", "fn f() { vec!() }").is_none());
         assert!(Macros::of([("b.rs".into(), "macro_rules! ensure { () => { 1 }; }")], HashSet::new()).write_out("a.rs", "use anyhow::ensure;\nfn f() { ensure!() }").is_none());
         assert!(Macros::of([("b.rs".into(), "macro_rules! x { () => { 1 }; }"), ("c.rs".into(), "macro_rules! x { () => { 2 }; }")], HashSet::new()).write_out("a.rs", "fn f() { x!() }").is_none());
         assert_eq!(Macros::of([("b.rs".into(), "macro_rules! x { () => { $crate::y() }; }")], HashSet::new()).write_out("a.rs", "fn f() { crate::x!() }").unwrap().0.replace(' ', ""), "fnf(){crate::y()}");
+        // One of another crate of the workspace.
+        let mut m = Macros::default(); m.read_of(Some("core"), "c.rs", "#[macro_export] macro_rules! re { ($n:ident) => { let $n = $crate::new!(1); }; }\n#[macro_export] macro_rules! new { ($e:expr) => { $crate::Re($e) }; }\nmacro_rules! hid { () => { 1 }; }");
+        assert_eq!(m.write_out("a.rs", "use core::{re as r, hid};\nfn f() { r!(a); core::re!(b); re!(c); hid!() }").unwrap().0.split_whitespace().skip(5).collect::<String>(), "fnf(){leta=::core::Re(1);letb=::core::Re(1);re!(c);hid!()}");
         assert!(out("macro_rules! x { () => { 1 }; }\n#[test]\nfn f() { x!(); }").contains("x!()"));
     }
 }

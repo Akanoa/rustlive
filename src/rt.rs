@@ -526,7 +526,7 @@ fn held(g: u64) -> Option<String> {
     }
     last.1.clone()
 }
-struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, /** Those of the project, as they are now. */ macros: Macros, broken: BTreeMap<PathBuf, String> }
+struct Live { /** Files of the program next to the library. */ other: std::collections::HashSet<PathBuf>, gen: u64, edit: u64, /** What the last edit changed. */ last: Vec<String>,  list: Vec<PathBuf>, root: PathBuf, prog: std::mem::ManuallyDrop<Rc<Prog>>, seen: HashMap<PathBuf, Stamp>, /** What we have loaded of each file. */ text: HashMap<PathBuf, String>, /** Those of the project, as they are now. */ macros: Macros, /** Those of other crates: from which file, and when that was. */ theirs: Vec<(String, PathBuf, String)>, broken: BTreeMap<PathBuf, String> }
 // A tree as deep as the code, which may be too deep for what the thread has left.
 impl Drop for Live { fn drop(&mut self) { let p = unsafe { std::mem::ManuallyDrop::take(&mut self.prog) }; roomy(move || drop(p)); } }
 /// What a thread has when it ends, for the next one: see `hand.rs`.
@@ -787,7 +787,7 @@ fn provided(g: &Reg) -> std::collections::HashSet<String> { g.locals.values().fl
 /// Macros of the project that rustc did not take the way we write them out.
 fn not_out(base: &Path) -> std::collections::HashSet<String> { std::fs::read_to_string(base.join("../macros.txt")).unwrap_or_default().lines().map(String::from).collect() }
 /// All macros of this crate, as they are now.
-fn macros_at(src: &Path, base: &Path) -> Macros { Macros::in_folder(src, &not_out(base).into_iter().collect::<Vec<_>>().join("\n")) }
+fn macros_at(src: &Path, base: &Path) -> Macros { let mut m = Macros::in_folder(src, &not_out(base).into_iter().collect::<Vec<_>>().join("\n")); for k in app().setup.kin { m.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default()); } m }
 fn start() -> Live {
     let s = &app().setup;
     let (base, reg) = (base(), reg());
@@ -808,6 +808,7 @@ fn start() -> Live {
         text.insert(Path::new(s.src).join(rel), t);
     }
     let macros = Macros::of(text.iter().filter(|x| x.1.contains("macro_rules!")).map(|(f, t)| (Macros::file(Path::new(s.src), f), t.as_str())), not_out(&base));
+    let mut macros = macros; let theirs = s.kin.iter().flat_map(|k| macros.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default())).collect();
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
     for (m, x) in l { p.load(&m, x); }
     crate::hand::done(); p.finish(); p.stale.clear();
@@ -831,7 +832,7 @@ fn start() -> Live {
     if std::env::var_os("LIVE_LIST").is_some() { let mut l: Vec<_> = reg.entries.iter().collect(); l.sort(); for k in l { println!("{}", full(k)); } if s.name.is_empty() { std::process::exit(0); } }
     let root = PathBuf::from(s.src);
     begins();
-    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, macros, broken: BTreeMap::new() }
+    Live { other: other.iter().map(|f| root.join(f.strip_prefix(&base).unwrap())).collect(), gen: 0, edit: u64::MAX, last: vec![], list: list(&root), root, prog: std::mem::ManuallyDrop::new(Rc::new(p)), seen: HashMap::new(), text, macros, theirs, broken: BTreeMap::new() }
 }
 fn sync(l: &mut Live) {
     let g = GEN.load(Relaxed);
@@ -849,6 +850,7 @@ fn sync(l: &mut Live) {
     // Another macro is another text for everybody who uses it.
     let was: Vec<(String, String, String)> = l.macros.says().into_iter().map(|x| (x.0.into(), x.1.into(), x.2.into())).collect();
     for f in &new { let t = std::fs::read_to_string(f).unwrap_or_default(); if !t.is_empty() && (t.contains("macro_rules!") || was.iter().any(|w| w.0 == Macros::file(&l.root, f))) { l.macros.read(&Macros::file(&l.root, f), &t); } }
+    for (k, f, s) in &mut l.theirs { let now = stamp(f).map_or(String::new(), crate::stamp_text); if now != *s && !now.is_empty() { *s = now; l.macros.read_of(Some(k), &f.to_string_lossy(), &std::fs::read_to_string(&*f).unwrap_or_default()); } }
     let other: Vec<String> = if l.macros.is_empty() && was.is_empty() { vec![] } else { let now = l.macros.says(); let old: Vec<_> = was.iter().map(|x| (x.0.as_str(), x.1.as_str(), x.2.as_str())).collect(); now.iter().filter(|x| !old.contains(x)).chain(old.iter().filter(|x| !now.contains(x))).map(|x| x.1.to_string()).collect() };
     if !other.is_empty() { new = l.list.clone(); }
     for f in &new {

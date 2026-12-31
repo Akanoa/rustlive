@@ -7,7 +7,13 @@ cd "$(dirname "$0")/demo/tricky"; T=$(mktemp -d)
 export T B=$(sed -n 's/.*Executable .*(\(.*\))$/\1/p' $T/build | tail -1)
 [ -x "$B" ] || { cat $T/build; echo "no program with the tests"; exit 1; }
 export LIVE=all LIVE_QUIET=1 LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take
-some() { valgrind --max-stackframe=100000000 --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$T/log.$$" 2>&1; }
+some() {
+    # Valgrind itself crashes now and then with several threads, which says nothing about the tests.
+    for n in 1 2; do
+        valgrind --max-stackframe=100000000 --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$T/log.$$" 2>&1
+        grep -aq "INTERNAL ERROR" "$T/log.$$" || break; echo "valgrind crashed (try $n): $*" | cut -c1-200
+    done
+}
 export -f some
 # `PART=1/2` takes every second one, for two machines.
 at=${PART:-1/1}
