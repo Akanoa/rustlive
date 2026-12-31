@@ -598,7 +598,7 @@ impl In {
                 if let (Some(b), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = element(b, *k) { return Ok(v); } }
                 let b = self.ev(b)?; let i = self.evd(i)?;
                 if let V::Int(k, _) = &i { if let Some(v) = element(&b, *k) { return Ok(v); } }
-                let b = if b.is_ptr() { self.d(b) } else { b };
+                let b = if b.is_ptr() { let v = self.d(b.clone()); if self.own_index(&v, &b) { return self.user(&v, "index", vec![b, i]); } v } else { b };
                 self.index(b, i)
             }
             N::Field(b, f) => {
@@ -696,8 +696,7 @@ impl In {
             }
             N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
             N::Index(b, i) => { let me = self.ev(b)?; let b = self.d(me.clone()); let i = self.evd(i)?; let b = if went_any() { self.d(b) } else { b };
-                // One of ours that is in the memory of the app: it goes there as it is.
-                if let (V::D(d), V::Ext(_)) = (&b, &me) { if self.deref_fn(d.tid).is_none() && self.p.method(&self.p.types[d.tid as usize].key, "index").is_some() { return self.user(&b, "index", vec![me, i]); } }
+                if self.own_index(&b, &me) { return self.user(&b, "index", vec![me, i]); }
                 return self.index(b, i); }
             N::Part(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
@@ -1041,6 +1040,9 @@ impl In {
     pub fn type_name(&self, v: &V) -> String {
         match v { V::Int(_, t) => t.name().into(), V::F(_) => "f64".into(), V::F32(_) => "f32".into(), V::Bool(_) => "bool".into(), V::Char(_) => "char".into(), V::Str(_) => "str".into(), V::S(_) => "String".into(), V::A(_) => "Vec".into(), V::D(d) if d.tid == ERROR => str_of(&d.f.borrow()[1]).unwrap().to_string(), V::D(d) => self.p.types[d.tid as usize].key.clone(), V::M(_) => "HashMap".into(), V::Range(r) => if r.2 { "RangeInclusive" } else { "Range" }.into(), V::Ext(x) if !x.vt.key.is_empty() => x.vt.name().into(), V::Ext(x) => self.p.ours(x.vt.rust()), _ => "?".into() }
     }
+    /// `me[i]`, with one of ours that is in the memory of the app: it goes to its `index` as it is.
+    #[inline(never)]
+    fn own_index(&self, v: &V, me: &V) -> bool { matches!((v, me), (V::D(d), V::Ext(_)) if self.deref_fn(d.tid).is_none() && self.p.method(&self.p.types[d.tid as usize].key, "index").is_some()) }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
         // `impl Neg for Point` and `impl Neg for &Point`: for a `T` nobody says which, and they do the same.

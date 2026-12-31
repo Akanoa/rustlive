@@ -425,6 +425,8 @@ fn apart(g: &syn::Generics) -> syn::Generics {
 /// Not an operator, or what a loop or a `?` calls by itself.
 fn ident_like(path: &str) -> bool { !path.contains(" as std::ops::") && !matches!(last_seg(path), "into_iter" | "next" | "from_residual" | "branch" | "eq" | "ne" | "partial_cmp" | "lt" | "le" | "gt" | "ge" | "from") }
 fn only_there(code: &str) -> String { code.replacen(", full: \"\",", ", full: \"!\",", 1) }
+/// Rust 1.101 says for a whole function what it has said for the wrappers in it already. That is no reason to throw away all of them.
+fn sums_up(m: &serde_json::Value) -> bool { m["message"].as_str().map_or(false, |m| m.starts_with("one or more lifetime errors were found")) }
 /// Rustc says that something does not live as long as it should. The same with other lifetimes may do.
 fn about_lifetimes(m: &serde_json::Value) -> bool {
     matches!(m["code"]["code"].as_str(), Some("E0107" | "E0309" | "E0310" | "E0478" | "E0491" | "E0505" | "E0515" | "E0521" | "E0597" | "E0621" | "E0716")) || m["message"].as_str().map_or(false, |m| m.contains("lifetime") || m.contains("long enough"))
@@ -877,7 +879,8 @@ fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
     for (k, c) in i.char_indices() { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, ' ' if d == 0 && i[k..].starts_with(" as ") => return Some((&i[..k], &i[k + 4..], p[e..].strip_prefix("::")?)), _ => {} } prev = c; }
     None
 }
-fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ")) }
+/// `sort::<impl Fn(u8)>` has one, and `page::<impl Name for u8>::name` is a place.
+fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ") || close(p, i + 2).map_or(false, |e| !p[e..].starts_with("::"))) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
 impl Gen {
     fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (calls, consts, futs, clos, vars, mut coerced, errs): Dump) -> Res<Gen> {
@@ -2907,9 +2910,9 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
             return Ok(so);
         }
         let before = bad.len();
-        for l in String::from_utf8_lossy(&r.stderr).lines() {
+        for (l, sum) in String::from_utf8_lossy(&r.stderr).lines().map(|l| (l, false)).chain(String::from_utf8_lossy(&r.stderr).lines().map(|l| (l, true))) {
             let Ok(m) = serde_json::from_str::<serde_json::Value>(l) else { continue };
-            if m["level"] != "error" { continue; }
+            if m["level"] != "error" || sums_up(&m) != sum || sum && bad.len() != before { continue; }
             let mut ids = HashSet::new(); blame(&m, Path::new("/"), &mut ids);
             if verbose { for i in &ids { eprintln!("dropped {i}\n  {}", m["rendered"].as_str().unwrap_or("").lines().take(2).collect::<Vec<_>>().join(" ")); } }
             if !about_lifetimes(&m) { bad.extend(ids.iter().filter(|i| !i.starts_with("method next ")).map(|i| format!("!{i}"))); }
@@ -3101,10 +3104,10 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         // Errors in lines that are not ours, by crate.
         let mut first: BTreeMap<usize, String> = BTreeMap::new();
         let mut news = false;
-        for l in String::from_utf8_lossy(&r.stdout).lines() {
+        for (l, sum) in String::from_utf8_lossy(&r.stdout).lines().map(|l| (l, false)).chain(String::from_utf8_lossy(&r.stdout).lines().map(|l| (l, true))) {
             let Ok(j) = serde_json::from_str::<serde_json::Value>(l) else { continue };
             let m = &j["message"];
-            if m["level"] != "error" { continue; }
+            if m["level"] != "error" || sums_up(m) != sum || sum && news { continue; }
             let dir = Path::new(j["manifest_path"].as_str().unwrap_or("")).parent().and_then(|d| d.strip_prefix(&app).ok().map(|d| d.to_path_buf())).unwrap_or_default();
             let k = ws.units.iter().position(|u| u.at == dir).unwrap_or(ws.units.len() - 1);
             let bad = &mut parts[k].bad;
