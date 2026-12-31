@@ -55,7 +55,7 @@ impl<'a> Finder<'a, '_> {
     }
     fn any(&mut self, mac: &'a Macro, sort: Sort, semi: Option<proc_macro2::Span>) {
         if self.m.whose(mac, self.foreign).is_some() { self.out.push(Use { mac, sort, end: at(semi.unwrap_or(mac.delimiter.span().close()).end()) }); return; }
-        let n = mac.path.segments.last().unwrap().ident.to_string();
+        let n = name_of(mac);
         if PLAIN.contains(&n.as_str()) { for e in crate::sure::inside(mac) { self.more.push(More::Expr(e)); } }
         if n == "matches" { if let Ok(p) = mac.parse_body_with(|i: ParseStream| { i.parse::<Expr>()?; i.parse::<syn::Token![,]>()?; let p = Pat::parse_multi_with_leading_vert(i)?; i.parse::<TokenStream>()?; Ok(p) }) { self.more.push(More::Pat(p)); } }
     }
@@ -153,7 +153,7 @@ impl Macros {
     }
     /// The crate that a macro is from, if that is not this one, and its name. `None`: nothing of the project.
     fn whose(&self, mac: &Macro, foreign: &Foreign) -> Option<(Option<String>, String)> {
-        let l = &mac.path.segments; let (f, n) = (l[0].ident.to_string(), l.last().unwrap().ident.to_string());
+        let l = &mac.path.segments; let (f, n) = (l[0].ident.to_string(), name_of(mac));
         let (of, n) = if l.len() == 1 { match foreign.get(&n) { Some((f, n)) => (Some(f.clone()), n.clone()), None => (None, n) } } else if matches!(f.as_str(), "crate" | "self" | "super") { (None, n) } else { (Some(f), n) };
         (self.names.contains(&n) && self.defs.iter().any(|d| d.of == of && d.name == n)).then_some((of, n))
     }
@@ -179,6 +179,7 @@ impl Macros {
         Some((put(text, l)?, m.had))
     }
 }
+fn name_of(m: &Macro) -> String { m.path.segments.last().map_or_else(String::new, |s| s.ident.to_string()) }
 /// Is `name!` somewhere in there, other than where it is made?
 fn used(text: &str, name: &str) -> bool { uses(text, name).next().is_some() }
 fn uses<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a { text.match_indices(name).map(|x| x.0).filter(move |i| { let r = text[i + name.len()..].trim_start(); r.starts_with('!') && !r.starts_with("!=") && !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_') }) }
@@ -419,14 +420,14 @@ impl Written<'_> {
         for u in l {
             let (a, b) = (at(u.mac.path.span().start()), u.end);
             let Some((i, e)) = t.cut(a, b) else { continue };
-            let n = u.mac.path.segments.last().unwrap().ident.to_string();
+            let n = name_of(u.mac);
             let s = self.one(u, t, around.unwrap_or(a), deep);
             match s { Some(s) => { if around.is_none() { self.had.push((n, a.0, b.0)); } out.push((i, e, s)); } None => {} }
         }
         for e in more { let mut v = Finder { m: self.m, foreign: self.foreign, out: vec![], on: true, more: vec![] }; match e { More::Expr(e) => v.visit_expr(e), More::Pat(p) => v.visit_pat(p) } let (o, m) = (v.out, v.more); self.all(&o, &m, t, around, deep, out); }
     }
     fn one(&mut self, u: &Use<'_>, t: &Text<'_>, here: At, deep: usize) -> Option<String> {
-        let name = u.mac.path.segments.last().unwrap().ident.to_string();
+        let name = name_of(u.mac);
         if deep > DEEP { return None; }
         let (of, n) = self.m.whose(u.mac, self.foreign)?; let d = self.m.find(self.file, of.as_deref(), &n, here)?;
         let given: Vec<TokenTree> = u.mac.tokens.clone().into_iter().collect();
@@ -475,7 +476,7 @@ impl Written<'_> {
             Sort::Expr | Sort::Stmt(false, true) if s.trim().is_empty() => if u.sort == Sort::Expr { return None } else { s },
             Sort::Expr => { let e = syn::parse_str::<Expr>(&s).ok()?; if close(&e) { s } else { format!("({s})") } }
             Sort::Stmt(false, true) => match syn::parse_str::<Expr>(&s) { Ok(e) if close(&e) => s, Ok(_) => format!("({s})"), Err(_) => { Block::parse_within.parse_str(&s).ok()?; s } },
-            Sort::Stmt(semi, _) => { Block::parse_within.parse_str(&format!("{s};")).ok()?; if semi && s.trim_end().ends_with(';') { let i = s.rfind(';').unwrap(); format!("{}{}", &s[..i], &s[i + 1..]) } else { s } }
+            Sort::Stmt(semi, _) => { Block::parse_within.parse_str(&format!("{s};")).ok()?; match s.rfind(';').filter(|_| semi && s.trim_end().ends_with(';')) { Some(i) => format!("{}{}", &s[..i], &s[i + 1..]), None => s } }
             Sort::Pat => { let p = Pat::parse_multi_with_leading_vert.parse_str(&s).ok()?; if matches!(p, Pat::Or(_)) { format!("({s})") } else { s } }
             Sort::Type => { syn::parse_str::<Type>(&s).ok()?; s }
             Sort::Items => { syn::parse_file(&s).ok()?; s }

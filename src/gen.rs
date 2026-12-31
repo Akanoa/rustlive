@@ -835,7 +835,7 @@ fn said_after(src: &[&str], line: usize, col: usize, name: &str) -> Option<Strin
     let part = |c: char| c.is_alphanumeric() || c == '_';
     src.iter().enumerate().skip(line - 1).take(8).find_map(|(i, l)| {
         let l = if i == line - 1 { &l[l.char_indices().nth(col - 1)?.0..] } else { l };
-        l.match_indices(name).find_map(|(i, _)| { if !l[..i].ends_with("::") || l[i + name.len()..].starts_with(part) { return None; } let a = l[..i].rfind(|c: char| !part(c) && c != ':').map_or(0, |i| i + l[i..].chars().next().unwrap().len_utf8()); Some(l[a..i + name.len()].to_string()) })
+        l.match_indices(name).find_map(|(i, _)| { if !l[..i].ends_with("::") || l[i + name.len()..].starts_with(part) { return None; } let a = l[..i].rfind(|c: char| !part(c) && c != ':').map_or(0, |i| i + l[i..].chars().next().map_or(1, char::len_utf8)); Some(l[a..i + name.len()].to_string()) })
     })
 }
 /// `fn(&'a mut u64) -> &'a mut [u64]`, like `slice::from_mut`. A number of ours only has a place in memory
@@ -843,7 +843,7 @@ fn said_after(src: &[&str], line: usize, col: usize, name: &str) -> Option<Strin
 fn keeps(params: &[String], ret: &str) -> bool {
     params.iter().any(|p| p.match_indices('&').any(|(i, _)| {
         let r = p[i + 1..].trim_start(); let (name, r) = if r.starts_with('\'') { r.split_once(' ').unwrap_or((r, "")) } else { ("", r) };
-        let Some(t) = r.trim_start().strip_prefix("mut ") else { return false }; let t = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap();
+        let Some(t) = r.trim_start().strip_prefix("mut ") else { return false }; let t = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap_or("");
         if !(crate::value::T::parse(t).is_some() || matches!(t, "f64" | "f32" | "bool" | "char")) { return false; }
         if name.is_empty() || name == "'_" { return ret.contains("'_") || ret.match_indices('&').any(|(i, _)| !ret[i + 1..].starts_with('\'')); }
         ret.match_indices(name).any(|(i, _)| !ret[i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
@@ -1317,7 +1317,7 @@ impl Gen {
     }
     /// `Checked<Map<Iter<u8>, {closure@..}>>`, with a `Checked` of ours.
     fn holds_closure(&self, t: &str) -> bool {
-        t.contains("{closure@") && t.match_indices('<').any(|(i, _)| { let of = t[..i].rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap(); of.contains("::") && self.is_app(of) && close(t, i).map_or(false, |e| t[i..e].contains("{closure@")) })
+        t.contains("{closure@") && t.match_indices('<').any(|(i, _)| { let of = t[..i].rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap_or(""); of.contains("::") && self.is_app(of) && close(t, i).map_or(false, |e| t[i..e].contains("{closure@")) })
     }
     /// `flag.into()` is the `from` of what comes out of it, if it is known here what `flag` is.
     fn own_into(&self, c: &Call) -> Option<String> {

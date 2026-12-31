@@ -978,7 +978,7 @@ impl<'p> Lw<'p> {
         let mut a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
         self.mine = kind == 'i';
         // `i64::try_from(small)`, which cannot fail.
-        if let (Some(k), "try_from", 1) = (&site, s.last().unwrap().as_str(), a.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
+        if let (Some(k), "try_from", 1) = (&site, s.last().map_or("", |s| s.as_str()), a.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
             if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
         } }
         match self.static_call(&t, s.last().unwrap(), a, hint.as_ref()) {
@@ -1036,7 +1036,7 @@ impl<'p> Lw<'p> {
     fn operator_of(&self, at: ((usize, usize), (usize, usize))) -> Option<(Rc<str>, Who)> {
         let s = self.known.get(&at)?;
         // `n == *cell`, with an `impl PartialEq<Cell> for i64`: nothing about an `i64` says that there is one.
-        if s.kind == 'f' && s.which.is_none() { let f = *self.p.fnames.get(&s.path)?; self.p.fns[f as usize].self_ty.as_ref().filter(|t| !self.p.has(t) || self.p.one_of_several(&s.path))?; return Some((Rc::from(crate::sure::last(&s.path).split(['@', '#']).next().unwrap()), Who { to: To::Ours(f), ..Who::any() })); }
+        if s.kind == 'f' && s.which.is_none() { let f = *self.p.fnames.get(&s.path)?; self.p.fns[f as usize].self_ty.as_ref().filter(|t| !self.p.has(t) || self.p.one_of_several(&s.path))?; return Some((Rc::from(crate::sure::last(&s.path)), Who { to: To::Ours(f), ..Who::any() })); }
         s.which.as_ref()?;
         // `Mod<u64, Q>`, with a `Q` of this function: it has a wrapper for that.
         if s.kind == '?' { let t = s.path.strip_prefix('<')?; let t = t[..t.find(['<', ' '])?].trim_start_matches('&'); if s.exact().is_none() || !self.p.tnames.contains_key(t) { return None; } return Some((Rc::from(crate::sure::last(&s.path)), Who { to: To::Bound, which: s.exact().cloned(), ..Who::any() })); }
