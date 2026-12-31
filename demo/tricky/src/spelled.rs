@@ -136,6 +136,23 @@ pub trait Sums { type Bits: Hex + PartialEq + Copy; fn bits(&self) -> Self::Bits
 impl Sums for Vec<u8> { type Bits = u8; fn bits(&self) -> u8 { self.iter().sum() } }
 pub fn handed<B: Sums>(b: &B, mut to: impl std::fmt::Write) -> std::fmt::Result { let n = b.bits(); if n != B::Bits::EMPTY { to.write_str("0x")?; n.hex(to)?; } Ok(()) }
 pub fn hexed(l: &[&[u8]]) -> String { let mut out = String::new(); for l in l { handed(&l.to_vec(), &mut out).unwrap(); out.push('.'); } out }
+/// Iterators of the standard library that compiled code made, and this uses up.
+#[derive(Debug)] pub struct Slot<T> { key: String, value: T }
+pub struct Names<'a, T> { inner: std::slice::Iter<'a, Slot<T>> }
+impl<'a, T> Iterator for Names<'a, T> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> { self.inner.next().map(|s| &*s.key) }
+    fn count(self) -> usize { self.inner.count() }
+    fn last(self) -> Option<&'a str> { self.inner.last().map(|s| &*s.key) }
+    fn fold<B, F: FnMut(B, &'a str) -> B>(self, b: B, mut f: F) -> B { let mut b = b; for s in self.inner { b = f(b, &s.key); } b }
+}
+pub struct Taken<T> { all: std::vec::IntoIter<Slot<T>>, left: std::vec::IntoIter<u8> }
+impl<T: Copy> Taken<T> { pub fn values(self) -> Vec<T> { self.all.map(|s| s.value).collect() } pub fn rest(self) -> usize { self.left.rev().skip(1).map(|b| b as usize).sum::<usize>() + self.all.count() } }
+pub struct Letters<'a> { chars: std::str::Chars<'a>, ats: std::slice::Iter<'a, u32> }
+impl Letters<'_> { pub fn number(self) -> (usize, u32) { (self.chars.count(), self.ats.sum()) } pub fn both(self) -> String { self.chars.zip(self.ats).map(|(c, n)| format!("{c}{n}")).collect() } }
+pub fn how_many(l: std::slice::Iter<'_, Slot<char>>, more: std::slice::Iter<'_, u8>) -> (usize, Option<u8>) { (l.count(), more.max().copied()) }
+pub fn slots<T: Copy>(l: &[(&str, T)]) -> Vec<Slot<T>> { l.iter().map(|(k, v)| Slot { key: k.to_string(), value: *v }).collect() }
+pub fn names<T>(l: &[Slot<T>]) -> Names<'_, T> { Names { inner: l.iter() } }
 /// `!0` is all the bits of whatever type it turns out to have.
 #[derive(Clone, Copy, Debug, PartialEq)] pub struct Spot { index: u16, hash: u32 }
 impl Spot { pub fn nowhere(&self) -> bool { self.index == !0 } pub fn none() -> Spot { Spot { index: !0, hash: !0 } } pub fn after(&self) -> bool { self.hash < !1 && !0 != self.index } }
@@ -230,6 +247,11 @@ mod tests {
     #[test] fn t_order() { assert_eq!((order(1.0, 2.0), order(f32::NAN, 1.0)), ((Some(std::cmp::Ordering::Less), Ok(true), std::cmp::Ordering::Less), (None, Ok(false), std::cmp::Ordering::Greater))); }
     #[test] fn t_handed() { let mut out = String::from("<"); handed(&vec![200u8, 1], &mut out).unwrap(); assert_eq!((out.as_str(), hexed(&[&[1, 9], &[], &[16]])), ("<0xc9", "0xa..0x10.".into())); }
     #[test] fn t_times() { assert_eq!((times(107), times(104)), ([110, 84].map(|at| Time { at, zone: 'z' }).to_vec(), [100, 81].map(|at| Time { at, zone: 'z' }).to_vec())); assert_eq!(clock(7, 45), Ok("07:45".into())); }
+    #[test] fn t_used_up() {
+        let l = slots(&[("a", 'x'), ("bc", 'y'), ("d", 'z')]); assert_eq!((names(&l).count(), names(&l).last(), names(&l).fold(0, |n, s| n * 10 + s.len())), (3, Some("d"), 121)); assert_eq!(how_many(l.iter(), [3, 9, 4].iter()), (3, Some(9)));
+        let t = || Taken { all: slots(&[("a", 1), ("b", 2)]).into_iter(), left: vec![4, 5, 6].into_iter() }; assert_eq!((t().values(), t().rest()), (vec![1, 2], 11));
+        let l = || Letters { chars: "aéz".chars(), ats: [1, 2, 3].iter() }; assert_eq!((l().number(), l().both()), ((3, 6), "a1é2z3".into()));
+    }
     #[test] fn t_all_bits() {
         let s = Spot { index: 3, hash: 4 }; assert_eq!((s.nowhere(), Spot::none().nowhere(), s.after(), Spot::none().after(), Spot::none()), (false, true, true, false, Spot { index: 65535, hash: u32::MAX }));
         assert_eq!((halves(u32::MAX), halves(5)), ((u32::MAX / 2, u32::MAX / 2), (5, 5))); assert_eq!(halved(&Spot { index: 5, hash: u32::MAX }, &[1]), (u32::MAX / 2, 1, 126, u32::MAX, 1)); assert_eq!(halved(&Spot { index: 4, hash: 9 }, &[1]), (9, 1, 126, u32::MAX >> 3, 1)); assert!(low(&Spot { index: 4, hash: 9 }) && !low(&Spot { index: 5, hash: 9 })); assert_eq!(kept_bits(u32::MAX, 4), 0x0fff_ffff); assert_eq!(all_bits(0xffff_0000, 4), [0x0fff_0000, 0xffff]);

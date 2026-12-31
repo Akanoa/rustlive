@@ -880,6 +880,19 @@ fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
     Some((out, dot(l[..i].trim_end()) || l[..i].trim().is_empty() && before()))
 }
 
+/// Whether an iterator has a name, as in `self.inner.zip(more)`, on the left and in the brackets: nobody knows then who made it.
+/// That of `l.iter().count()` is ours.
+fn on_names(src: &[&str], (line, col): At, method: &str) -> [bool; 2] {
+    let name = |t: &str| t.starts_with(|c: char| c.is_alphabetic() || c == '_') && t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    let mut before = String::new();
+    for i in (line.saturating_sub(6)..line).rev() {
+        let Some(t) = src.get(i) else { break }; let t: String = if i + 1 == line { t.chars().take(col - 1).collect() } else { t.split("//").next().unwrap_or("").trim_end().into() };
+        before = t + before.trim_start(); if before.trim().len() > 1 && !before.trim_start().starts_with('.') { break; }
+    }
+    let on = before.trim_end().strip_suffix('.').map_or("", |b| b.trim_end().rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != '.').next().unwrap_or(""));
+    let after: String = src.get(line - 1).map_or(String::new(), |t| t.chars().skip(col - 1).collect());
+    [name(on), after.strip_prefix(method).and_then(|a| a.strip_prefix('(')).and_then(|a| a.split_once(')')).map_or(false, |a| name(a.0))]
+}
 /// Is there another way to write the wrapper that rustc took?
 fn bad_alt(g: &Gen, id: &str, bad: &HashSet<String>) -> bool { g.locals.borrow().iter().any(|(k, l)| l.iter().any(|l| format!("local {k} {}", l.id) == id && { let mut x = l.alt.as_deref(); let mut any = false; while let Some(a) = x { any |= !bad.contains(&format!("local {k} {}", a.id)); x = a.alt.as_deref(); } any })) }
 /// The one that rustc took: this wrapper of a generic function, or another way to write it.
@@ -1053,7 +1066,8 @@ impl Gen {
             if (c.path.contains(" as std::iter::Iterator>::") || c.path.starts_with("std::iter::")) && !matches!(fname, "collect" | "sum" | "product") && crate::lower::has_method("iter_method", fname) && c.params.first().map_or(false, |p| { let p = behind(p).trim_start_matches("mut "); p.starts_with("std::iter::") && p.contains("{closure@") }) && c.params[1..].iter().all(|p| p.starts_with("{closure@")) { note('i', ""); continue; }
             // Whatever `I` is, to go over it takes its `next`.
             if c.path.contains(" as std::iter::Iterator>::") && fname != "next" && self.vague(c, &n.generics) {
-                for p in &c.params { self.goes_over(&c.file, (c.line, c.col), behind(p).trim_start_matches("mut "), p.starts_with('&'), &n.generics, &mut seen); }
+                let named = lines.get(&c.file).map_or([false; 2], |l| on_names(l, (c.line, c.col), fname));
+                for (k, p) in c.params.iter().enumerate() { self.goes_over(&c.file, (c.line, c.col), behind(p).trim_start_matches("mut "), p.starts_with('&') || named.get(k) == Some(&true), &n.generics, &mut seen); }
                 // `.flat_map(|op| self.changes(op))`: what the closure gives, too.
                 let inner = match fname { "flat_map" => c.path.rfind("::flat_map::<").and_then(|i| split(&c.path[i + 13..c.path.len() - 1], ',').first().map(|t| t.trim().to_string())), "flatten" => c.params.first().and_then(|p| self.item_of(p)), _ => None };
                 if let Some(t) = inner { self.goes_over(&c.file, (c.line, c.col), &t, true, &n.generics, &mut seen); }
@@ -1130,11 +1144,11 @@ impl Gen {
             if self.is_app(&c.path) && !self.vague(c, &n.generics) { if let Some(k) = self.own_generic(&c.path) { /* An `impl Iterator` of ours has a `next` of ours, which would run interpreted. */ let l = if c.ret.starts_with("impl std::iter::") { None } else { self.shim(c, &n, &format!("fn {k}"), method).map(|mut l| { if !Self::told(c) { let mut x = Some(&mut l); while let Some(l) = x { l.code = only_there(&l.code); x = l.alt.as_deref_mut(); } } l }) }; if !has { self.notes.borrow_mut()[at_].local = Some(l.as_ref().map_or(String::new(), |l| l.id.clone())); } if let Some(l) = l { if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } } } else if self.is_app(&c.path) && self.own_generic(&c.path).is_some() && self.notes.borrow()[at_].local.is_none() { self.notes.borrow_mut()[at_].local = Some(String::new()); }
             // Any iterator of another crate that we go over ourselves: what comes out, rustc knows.
             if c.path.contains(" as std::iter::Iterator>::") && !self.vague(c, &n.generics) {
-                let mut first = false;
+                let mut first = false; let named = lines.get(&c.file).map_or([false; 2], |l| on_names(l, (c.line, c.col), fname));
                 for (k, p) in c.params.iter().enumerate() {
                     // `chars.take(2)` with the `&mut Chars` of somebody else: not one that we made.
                     let lent = p.strip_prefix("&mut ").or_else(|| p.strip_prefix("&'").and_then(|p| p.split_once(" mut ")).map(|x| x.1)).filter(|p| k == 0 && fname != "next" && p.contains("::") && !p.contains(['{', '?']) && !p.contains("dyn ") && !p.starts_with("impl "));
-                    let theirs = lent.is_some(); let p = lent.unwrap_or(p);
+                    let theirs = lent.is_some() || fname != "next" && named.get(k) == Some(&true); let p = lent.unwrap_or(p);
                     if p.starts_with(['&', '{', '[', '(']) || p.contains(['{', '?']) || p.contains("rustlive") || !p.contains("::") || ["std::vec::", "std::ops::", "std::option::Option<", "std::string::", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "impl "].iter().any(|s| p.starts_with(s) && !(theirs && p.starts_with("std::vec::IntoIter"))) || !theirs && we_make(p) { continue; }
                     let Some(t) = clean(p, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) else { continue };
                     let l = Self::next_of(&t);
