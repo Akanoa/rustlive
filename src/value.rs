@@ -870,10 +870,11 @@ impl Ext { /// Something was moved out of it, and nothing is there instead.
 fn hole_in(v: &V) -> bool {
     if MOVED.with(|m| m.borrow().is_empty()) { return false; }
     match v {
-        V::Ext(x) => !x.shared && (x.ptr.get().is_null() || vacant_at(x.ptr.get() as usize, x.vt.size) || x.vt.drops() && x.open().is_some_and(|o| hole_in(&o))),
+        V::Ext(x) => !x.shared && (x.ptr.get().is_null() || vacant_at(x.ptr.get() as usize, x.vt.size) || x.vt.drops() && if x.vt.book.is_some() { crate::list::in_map(x, &mut hole_in) } else { x.open().is_some_and(|o| hole_in(&o)) }),
         V::D(d) => d.f.borrow().iter().any(hole_in),
         V::A(a) => (0..a.v.len()).any(|i| a.v.get(i).is_some_and(|v| hole_in(&v))),
-        V::M(m) => m.m.borrow().values().any(hole_in),
+        // One that is a place in memory was looked at there.
+        V::M(m) => !m.m.is_view() && m.m.borrow().values().any(hole_in),
         _ => false,
     }
 }

@@ -10,6 +10,8 @@ fn functions(x: f32) -> Vec<String> { vec![x.sin(), x.exp(), x.ln(), x.powf(0.3)
 fn both(x: f32, y: f64) -> (f64, f32, i32, bool) { (f64::from(x) * y, x * y as f32, (x * 1e10) as i32, x as f64 == 0.1) }
 fn sorted(mut l: Vec<f32>) -> Vec<f32> { l.sort_by(|a, b| b.partial_cmp(a).unwrap()); l.dedup(); l }
 
+/// Its `V` is not the struct `V` of another module.
+pub type NumMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<crate::bound::PlainHash>>;
 #[cfg(test)]
 mod tests {
     use super::*;

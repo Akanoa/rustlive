@@ -32,7 +32,7 @@ jobs:
       # Another rustc may reject other wrappers. What it says about those made for the types of one function:
       - name: What rustc rejects
         if: failure()
-        run: cd demo/tricky && find target/rustlive/crates -name rejected.txt -delete && (LIVE_LOG=2 ../../target/release/rustlive hybrid . test --no-run --lib 2>&1 || true) | grep -A3 "dropped local.*call!" | cut -c1-1200 | head -120
+        run: cd demo/tricky && find target/rustlive/crates -name rejected.txt -delete && (LIVE_LOG=2 ../../target/release/rustlive hybrid . test --no-run --lib 2>&1 || true) | grep -A3 "dropped locals\|dropped local.*call!" | cut -c1-1200 | head -120
   # Nothing is read or written after it was freed: see memory.sh.
   memory:
     strategy:

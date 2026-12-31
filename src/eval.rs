@@ -337,7 +337,7 @@ impl In {
         let (k, i) = f.cache.get();
         if k == key { return Ok((d.clone(), i)); }
         let i = if let Ok(n) = f.name.parse::<u32>() { n } else {
-            match self.p.types[d.tid as usize].variants.get(d.var.get() as usize).and_then(|v| v.fields.iter().position(|x| **x == *f.name)) { Some(i) => i as u32, None => return un(format!("field `{}`", f.name)) }
+            match self.p.types[d.tid as usize].variants.get(d.var.get() as usize).and_then(|v| v.fields.iter().position(|x| **x == *f.name)) { Some(i) => i as u32, None => return un(format!("field `{}` of {}", f.name, self.p.types[d.tid as usize].key)) }
         };
         f.cache.set((key, i));
         Ok((d.clone(), i))

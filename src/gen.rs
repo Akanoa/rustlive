@@ -429,6 +429,13 @@ fn only_there(code: &str) -> String { code.replacen(", full: \"\",", ", full: \"
 fn about_lifetimes(m: &serde_json::Value) -> bool {
     matches!(m["code"]["code"].as_str(), Some("E0107" | "E0309" | "E0310" | "E0478" | "E0491" | "E0505" | "E0515" | "E0521" | "E0597" | "E0621" | "E0716")) || m["message"].as_str().map_or(false, |m| m.contains("lifetime") || m.contains("long enough"))
 }
+/// `Map<u8, T>` with a `type Map<K, V> = HashMap<K, V, Fast>`. `from`: what the names in there are for somebody else.
+/// The `V` of the alias is none of them, even if there is a `struct V`.
+fn stands_for(a: &syn::ItemType, given: &[Type], from: impl Fn(&Type) -> Type) -> Type {
+    let names: Vec<_> = a.generics.type_params().collect(); let hidden = |k: usize| quote::format_ident!("Param{k}__");
+    let t = from(&subst(&a.ty, &names.iter().enumerate().map(|(k, g)| (g.ident.to_string(), hidden(k).to_token_stream())).collect()));
+    subst(&t, &names.iter().enumerate().map(|(k, g)| (hidden(k).to_string(), given.get(k).map(|t| t.to_token_stream()).or(g.default.as_ref().map(|t| from(t).to_token_stream())).unwrap_or_else(|| g.ident.to_token_stream()))).collect())
+}
 fn version(id: &str) -> String { format!("{:x}", crate::ws::hash(&id)) }
 /// Is there more in it than numbers, texts and what `std` puts around them?
 fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && crate::value::T::parse(i).is_none()) }
@@ -1811,9 +1818,7 @@ impl Gen {
                     // `use goods::Items;`, a name another crate of ours has for something.
                     let whole: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
                     if p.path.leading_colon.is_none() && (whole.len() > 1 || self.0.p.alias_of(self.1, &q[0]).map_or(true, |a| a.0 != self.1)) { if let Some((m, a)) = self.0.kin.kin_alias(self.1, &whole) {
-                        let given = args(t);
-                        let with = a.generics.type_params().enumerate().filter_map(|(k, g)| Some((g.ident.to_string(), given.get(k).map(|t| t.to_token_stream()).or(g.default.as_ref().map(|t| t.to_token_stream()))?))).collect();
-                        *t = subst(&self.0.kin.outward(m, &a.ty), &with);
+                        *t = stands_for(a, &args(t), |t| self.0.kin.outward(m, t));
                         continue;
                     } }
                     // `anyhow::Result<T>` is short for `Result<T, anyhow::Error>`, and most
@@ -1837,9 +1842,7 @@ impl Gen {
                     let given = args(t);
                     // The `Result<T>` of some other module is not our `Result<T, E>`.
                     if m != self.1 && given.len() > a.generics.type_params().count() { break; }
-                    let mut with = HashMap::new();
-                    for (k, g) in a.generics.type_params().enumerate() { let v = given.get(k).map(|t| t.to_token_stream()).or(g.default.as_ref().map(|t| t.to_token_stream())); if let Some(v) = v { with.insert(g.ident.to_string(), v); } }
-                    let n = subst(&if m == self.1 { (*a.ty).clone() } else { self.0.qualify(m, &a.ty) }, &with);
+                    let n = stands_for(a, &given, |t| if m == self.1 { t.clone() } else { self.0.qualify(m, t) });
                     if txt(&n) == txt(t) { break; }
                     *t = n;
                 }
