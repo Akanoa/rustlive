@@ -1,0 +1,15 @@
+# rustlive uses a dense, compact code style.
+# These settings allow long lines and single-line functions.
+max_width = 400
+fn_single_line = true
+where_single_line = true
+struct_lit_single_line = true
+struct_lit_width = 100
+array_width = 100
+chain_width = 100
+single_line_if_else_max_width = 100
+single_line_let_else_max_width = 100
+use_small_heuristics = "Max"
+binop_separator = "Front"
+reorder_imports = false
+reorder_modules = false

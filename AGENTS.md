@@ -16,15 +16,16 @@ The codebase uses a **dense, compact style** — long lines, minimal vertical wh
 ### Formatting
 
 ```bash
-# Check formatting (CI runs this)
+# Check formatting (advisory in CI — reports but doesn't block)
 cargo fmt --check
 
 # Apply formatting
 cargo fmt
 ```
 
-The project does **not** yet enforce `rustfmt` strictly — the dense style may conflict with default rustfmt settings. When editing:
+The project uses a **dense style** that doesn't match default rustfmt. A `rustfmt.toml` is provided with permissive settings, but `cargo fmt --check` may still report differences. CI runs it as **advisory** (`continue-on-error: true`) — it reports but doesn't block merges.
 
+When editing:
 - Match the surrounding code's density and naming conventions
 - Don't reformat unrelated code
 - Keep lines long if the surrounding code does so
@@ -32,14 +33,11 @@ The project does **not** yet enforce `rustfmt` strictly — the dense style may 
 ### Linting
 
 ```bash
-# Run clippy
+# Run clippy (advisory in CI — reports but doesn't block)
 cargo clippy --release
-
-# CI runs with warnings denied
-cargo clippy --release -- -D warnings
 ```
 
-Clippy is not yet enforced in CI. Some existing patterns may trigger warnings — this is expected and tracked in issue #27.
+Clippy runs as **advisory** in CI. The crate has `#![allow()]` for many lints that conflict with the dense style (see `src/lib.rs`). Deny-by-default lints that flag intentional patterns (raw pointer derefs, interior mutability) have targeted `#[allow()]` attributes.
 
 ## Build
 
