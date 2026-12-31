@@ -896,6 +896,30 @@ impl<'p> Lw<'p> {
         Some(if f == "swap" { let b = at(b)?; syn::parse_quote!({ let old__ = #a; #a = #b; #b = old__; }) } else { syn::parse_quote!({ let old__ = #a; #a = #b; old__ }) })
     }
     fn call_of(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
+        // In bare mode (no rustc analysis in `p.book`), `by_reference` cannot rewrite
+        // `mem::replace`/`mem::swap` on `&mut` reference fields as assignments.
+        // The generic builtin path gives wrong results for nested `&mut` field access
+        // inside closures, so refuse these calls instead. Only field accesses
+        // (e.g. `self.field`) are refused; bare local variables may hold non-reference
+        // types that the builtin path handles correctly.
+        if self.p.book.is_none() {
+            if let Expr::Path(p) = &*c.func {
+                let path = p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::");
+                let last = p.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+                if matches!(last.as_str(), "replace" | "swap") && (path.contains("mem::") || path == "replace" || path == "swap") {
+                    fn is_mut_field(e: &Expr) -> bool {
+                        match e {
+                            Expr::Reference(r) if r.mutability.is_some() => matches!(&*r.expr, Expr::Field(_)),
+                            Expr::Paren(p) => is_mut_field(&p.expr),
+                            _ => false,
+                        }
+                    }
+                    if c.args.first().map_or(false, is_mut_field) {
+                        return N::Unsupported(format!("`mem::{last}` on a `&mut` field, which needs rustc analysis (use `hybrid` mode)"));
+                    }
+                }
+            }
+        }
         if let Some(e) = self.by_reference(c) { return self.e(&e, h); }
         if let Expr::Path(p) = &*c.func { if self.vague(&p.path) && self.find(&p.path.segments[0].ident.to_string()).is_none() { return N::Unsupported(format!("`{}`, which several enums have", p.path.segments[0].ident)); } }
         if let (Expr::Path(p), true) = (&*c.func, c.args.is_empty()) { let s = p.path.segments[0].ident.span().start(); if let Some(d) = site_name(self.key, &self.at, (s.line, s.column)).filter(|d| self.p.provided.contains(d)) { return N::Host(Rc::from(d), vec![], None); } }
