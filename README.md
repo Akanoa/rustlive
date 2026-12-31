@@ -166,7 +166,7 @@ has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects w
 
 The same for `std`: `demo/matrix` writes small functions, one for each method in daily use, with
 values of many types, in every way that a value can get into a function, and calls of functions with
-type parameters. Of 17,293, 16,845 are right, 438 are refused and would be compiled, 10
+type parameters. Of 17,293, 16,990 are right, 292 are refused and would be compiled, 11
 start over, and none is wrong. `./std.sh` runs them, and so does every pull request.
 
 ### actix-web + sqlx + Postgres

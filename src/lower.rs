@@ -331,7 +331,7 @@ impl<'p> Lw<'p> {
         match name { "None" => return Ok(Some((OPTION, 0))), "Some" => return Ok(Some((OPTION, 1))), "Ok" => return Ok(Some((RESULT, 0))), "Err" => return Ok(Some((RESULT, 1))), _ => {} }
         let far = |m: &str, path: &str| { let i = self.p.kin_at(m, &path.split("::").map(String::from).collect::<Vec<_>>())?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
         let l: Vec<(u32, u32)> = self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum && !t.1.kin).filter_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32))).collect();
-        let is = |t: u32, path: &str| { let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
+        let is = |t: u32, path: &str| { if self.of_others(path) { return false; } let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
         for m in self.p.around(self.module) {
             if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); if let Some(x) = far(m, e) { return Ok(Some(x)); } return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
             if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).copied().chain(g.iter().filter_map(|g| far(m, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(*x)), _ => return Err(()) } }
@@ -341,12 +341,14 @@ impl<'p> Lw<'p> {
         if let Some(x) = self.p.imported(self.module, name, &at) { return Ok(Some(x)); }
         Ok(None)
     }
+    /// `termcolor::ColorChoice` is not our own `ColorChoice`.
+    fn of_others(&self, path: &str) -> bool { let s: Vec<String> = path.split("::").map(String::from).collect(); s.len() > 1 && self.p.type_at(self.module, &s).is_none() && self.p.other_crate(self.module, &s[0]) }
     /// A variant that some `use` brings in closer to here than any type of that name.
     fn nearer_variant(&self, name: &str) -> Option<(u32, u32)> {
         // A type that is not in scope at all is no reason either.
         let far = self.p.distance(self.module, name).unwrap_or(usize::MAX);
         for m in self.p.around(self.module).take(far) {
-            let of = |path: &str| { let i = self.p.kin_at(self.module, &path.split("::").map(String::from).collect::<Vec<_>>()).or_else(|| self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap()))?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
+            let of = |path: &str| { let i = self.p.kin_at(self.module, &path.split("::").map(String::from).collect::<Vec<_>>()).or_else(|| if self.of_others(path) { None } else { self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap()) })?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
             if let Some(v) = self.p.uses.get(m).and_then(|u| u.get(name)).and_then(|u| of(u.rsplit_once("::")?.0)) { return Some(v); }
             if let Some(v) = self.p.globs.get(m).and_then(|g| g.iter().find_map(|g| of(g))) { return Some(v); }
         }
@@ -386,8 +388,7 @@ impl<'p> Lw<'p> {
             if let Some(i) = self.p.kin_at(self.module, &s) { let t = &self.p.types[i as usize]; return if t.is_enum || t.variants.is_empty() { None } else { Some((i, 0)) }; }
             if let Some(i) = self.p.type_at(self.module, &s) { let t = &self.p.types[i as usize]; if !t.is_enum && !t.variants.is_empty() && i > ERROR { return Some((i, 0)); } }
             let t = self.p.ty_id(&self.ty_at(&s[..s.len() - 1]))?;
-            // `termcolor::ColorChoice::Never` is not that of our own `ColorChoice`.
-            if s.len() > 2 && self.p.types[t as usize].src.is_some() && self.p.type_at(self.module, &s[..s.len() - 1]).is_none() && self.p.other_crate(self.module, &s[0]) { return None; }
+            if self.p.types[t as usize].src.is_some() && self.of_others(&s[..s.len() - 1].join("::")) { return None; }
             return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
         }
         // `use Error::*` in a function hides a `struct Config` of the module around it.
