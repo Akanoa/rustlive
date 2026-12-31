@@ -1491,13 +1491,16 @@ impl Gen {
         if fname == "write_fmt" { let _open = Open::new(generics.iter().map(|g| ours(g)).collect()); let n = self.names(generics); return Some((f.key.clone(), self.written(c, &n)?)); }
         let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
         let of_fn = Self::of_fn(c);
-        let (id, method) = if of_fn { ("call!".to_string(), true) } else if looped { (fname.to_string(), true) } else { match ident_at(src, c.line, c.col).filter(|i| i.0.rsplit("::").next() == Some(fname)) { Some(x) => x, /* `a - b`, with an `a: T` */ None if c.path.contains(" as std::ops::") && !matches!(fname, "deref" | "deref_mut") || operator(c, fname, &self.types) => (fname.to_string(), true), None => return None } };
+        // `new[i] == old[j]`, whose types may only be known to whoever calls this.
+        let apart = c.path.contains(" as std::cmp::PartialEq<") && matches!(fname, "eq" | "ne") && c.params.len() == 2 && no_lifetimes(behind(behind(&c.params[0]))) != no_lifetimes(behind(behind(&c.params[1])));
+        let (id, method) = if of_fn { ("call!".to_string(), true) } else if looped { (fname.to_string(), true) } else { match ident_at(src, c.line, c.col).filter(|i| i.0.rsplit("::").next() == Some(fname)) { Some(x) => x, /* `a - b`, with an `a: T` */ None if c.path.contains(" as std::ops::") && !matches!(fname, "deref" | "deref_mut") || operator(c, fname, &self.types) || apart => (fname.to_string(), true), None => return None } };
         if !of_fn && id.rsplit("::").next() != Some(fname) { return None; }
         let id = if of_fn { id } else if self.is_app(&c.path) && !self.macro_made(&c.path) { format!("fn {}", self.own_generic(&c.path)?) }
             // `<&mut Serializer<W> as serde::Serializer>::serialize_f64`, which is ours as well.
             // What `T::name()` is, only the `T` says, even if the trait has one of its own.
             else if let Some(k) = self.own_key(&c.path).filter(|k| c.path.starts_with('<') && !as_trait(&c.path).map_or(false, |t| generics.contains(t.0) || t.0.starts_with('<')) && self.p.fnames.get(k).map_or(false, |i| crate::prog::is_generic(&self.p.fns[*i as usize]))) { format!("fn {k}") }
-            else { if builtin(c, fname, method, &self.types) && !(fname == "collect" && Self::asks(c, &generics)) { return None; } id };
+            else { 
+                if builtin(c, fname, method, &self.types) && !apart && !(fname == "collect" && Self::asks(c, &generics)) { return None; } id };
         let _open = Open::new(generics.iter().map(|g| ours(g)).collect());
         self.may_be_large(f);
         let n = self.names(generics);
@@ -1596,7 +1599,8 @@ impl Gen {
         let nameless = !wait && it.is_none() && c.ret.contains("{closure@");
         let ret: Type = if nameless { syn::parse_quote!(()) } else { syn::parse_str(&clean(it.as_ref().unwrap_or(&out), n, free)?).ok()? };
         // `Options<'a>` in a function with an `'a`. Nobody outside can name that, and nobody has to.
-        let longer = if free && !wait && it.is_none() && !nameless && c.ret.contains('\'') && !matches!(ret, Type::Reference(_)) && !open(&ret) { syn::parse_str::<Type>(&clean(&out, n, false)?).ok() } else { None };
+        // And an `Option<&dyn Error>` of an `Impl0`, which may not live as long as we say.
+        let longer = if free && !wait && it.is_none() && !nameless && c.ret.contains(['\'', '&']) && !matches!(ret, Type::Reference(_)) && !open(&ret) { syn::parse_str::<Type>(&clean(&out, n, false)?).ok() } else { None };
         let ret = longer.clone().unwrap_or(ret);
         let tie = ret_borrows(&ret);
         let leak = last_generics(&c.path) > 0 && c.path[c.path.len() - last_generics(&c.path)..].contains("&str");

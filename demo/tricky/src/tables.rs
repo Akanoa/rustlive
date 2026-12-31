@@ -143,6 +143,9 @@ pub fn more() -> [String; 3] { let mut m = More::default(); m.m.insert(1, 5u32);
 }
 
 // ---- check.sh edits this one: `at` is a `usize` then, too, and one less than 0 is nothing ----
+pub struct Slip { name: String, n: u32 }
+/// What was in there is taken out before there is something new.
+fn rename(s: &mut Slip) { let had = std::mem::take(&mut s.name); s.name = had + "!"; s.n += 1; }
 fn before(l: &[u32]) -> Option<usize> {
     let mut at = 0;
     for x in l { if *x > 2 || at == l.len() { break; } at += 1; }
@@ -176,6 +179,7 @@ mod tests {
     #[test] fn t_document() { assert_eq!(places::doc::kids("a b cc").unwrap(), r#"a b cc [(1, Some(0), 0..1), (2, Some(0), 1..2), (3, Some(0), 2..3)] [("a", 1), ("b", 1), ("cc", 1)] Some("xml")"#); assert_eq!(places::doc::kids("a  c").unwrap_err(), "empty"); }
     #[test] fn t_print() { assert_eq!((known(), show(4)), (r#"Known { a: ["x"], b: [1] }"#.into(), "4/2 a/b 1.5/2.5".into())); }
     #[test] fn t_ways() { assert_eq!(ways::all("n"), "alias n := x::y; alias n -> y; alias n -> y; alias n := x::y; [alias n -> y][alias n -> y]"); }
+    #[test] fn t_rename() { let mut s = Slip { name: "a".into(), n: 1 }; rename(&mut s); assert_eq!((&*s.name, s.n), ("a!", 2)); }
     #[test] fn t_before() { assert_eq!((before(&[]), before(&[1, 2, 3]), before(&[7])), (None, Some(1), None)); }
     #[test] fn t_helped() { assert_eq!(helped(2), 6); }
     #[test] fn t_ways_deep() { assert_eq!(ways::more(), ["1 numbers", "1 texts", "2 paths"]); }

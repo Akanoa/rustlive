@@ -19,13 +19,15 @@ export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Des
 # After an edit, tests that are built already start right away. What rustc said about a function holds for
 # all of it that is as it was. A type error is found, although the interpreter does not look for any.
 edited() { # WHAT FOR TO HAS_TO_SAY
-  sed "s|$2|$3|" $T/tables.rs > tricky/src/tables.rs; $R hybrid tricky test --lib tables::tests::t_before > $T/edited 2>&1
+  sed "s|$2|$3|" $T/tables.rs > tricky/src/tables.rs; $R hybrid tricky test --lib tables::tests::${TEST:-t_before} > $T/edited 2>&1
   cmp -s $T/tables.rs tricky/src/tables.rs || ! grep -q "$4" $T/edited || ! grep -q "$5" $T/edited && { wrong "an edit, tested: $1"; tail -30 $T/edited; } || echo "an edit, tested: $1: ok"
 }
 cp tricky/src/tables.rs $T/tables.rs; N="nothing was built, interpreted: tables::before"
 edited "a line more" "    let one = 1;" "    let one = 1; let _more = 2;" "1 passed" "$N"
 edited "a mistake" "l.len() { break; } at += 1;" "l.len() { break; } at += 2;" "1 failed" "$N"
 edited "a type error" "    let one = 1;" "    let one = 1; let _more: u32 = \"2\";" "mismatched types" "1 passed"
+# A number where a text was, which had been taken out: nobody may drop that text once more.
+TEST=t_rename edited "a value of another type" "s.name = had + \"!\";" "s.name = had.len();" "mismatched types" "writing a changed"
 cp $T/tables.rs tricky/src/tables.rs
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.

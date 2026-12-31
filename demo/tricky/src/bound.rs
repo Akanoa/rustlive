@@ -244,6 +244,16 @@ fn chest(n: u8) -> Chest { Chest { name: "chest".into(), by: (1..=n).map(|i| (Ke
 /// Only a part of it goes on, and the rest is dropped here.
 pub fn name_of(c: Chest) -> (String, usize) { let n = c.by.len(); (c.name, n) }
 pub fn egg_in(n: u8) -> Egg { let c = chest(n); if c.name.is_empty() { return Egg(99); } c.egg }
+/// What went wrong, and why, down to the first reason.
+pub fn chain_fmt(e: &impl std::error::Error, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { writeln!(f, "{}\n", e)?; let mut current = e.source(); while let Some(cause) = current { writeln!(f, "Caused by:\n\t{}", cause)?; current = cause.source(); } Ok(()) }
+pub enum Failed { Wrong(String), Deep(Box<dyn std::error::Error + Send + Sync>) }
+impl std::fmt::Display for Failed { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { match self { Failed::Wrong(s) => write!(f, "{s}"), Failed::Deep(_) => write!(f, "deep") } } }
+impl std::fmt::Debug for Failed { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { chain_fmt(self, f) } }
+impl std::error::Error for Failed { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { match self { Failed::Wrong(_) => None, Failed::Deep(e) => Some(&**e) } } }
+pub struct Thrown(Failed);
+impl std::fmt::Display for Thrown { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "thrown") } }
+impl std::fmt::Debug for Thrown { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { chain_fmt(self, f) } }
+impl std::error::Error for Thrown { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(&self.0) } }
 pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
 impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
@@ -382,5 +392,8 @@ mod tests {
     }
     #[test] fn a_range_changes() { assert_eq!(anchored(b"abcXdef", b"abYYef"), (4, 2..5, 2..4)); assert_eq!(anchored(b"aa", b"aa"), (2, 2..2, 2..2)); assert_eq!(both_ways::<[u8]>(b"-abc", 0..4, b"abd", 0..3), (2, 7, 3)); let mut s = Span2 { at: 1..3, n: 0 }; assert_eq!(s.cut(b"aaab"), 2 + 2); assert_eq!(s, Span2 { at: 3..3, n: 1 }); }
     #[test] fn few_or_many() { let l = [5usize, 6, 5, 7, 5]; let m = places::<[usize]>(&l, 0..5).unwrap(); assert_eq!((m.len(), m[&5].len()), (3, 3)); assert_eq!(pairs_of::<[usize]>(&[7, 5, 9], 0..3, &m), (3 + 1 + 3, vec![3, 4])); assert!(places::<[usize]>(&[1, 0], 0..2).is_none()); }
+    #[test] fn a_chain_of_errors() { let e = Thrown(Failed::Deep("x".parse::<u8>().unwrap_err().into())); assert_eq!(format!("{e:?}"), "thrown\n\nCaused by:\n\tdeep\nCaused by:\n\tinvalid digit found in string\n"); assert_eq!(format!("{:?}", Failed::Wrong("no".into())), "no\n\n"); }
+    #[test] fn of_two_kinds() { #[derive(Clone)] struct Old(u8, String); struct New(String); impl PartialEq<Old> for New { fn eq(&self, o: &Old) -> bool { self.0 == o.1 } }
+        let old = ["a", "b", "x", "d"].map(|t| Old(0, t.to_string())); let new = ["a", "b", "c", "c", "d"].map(|t| New(t.to_string())); let (mut x, mut y) = (0..4, 0..5); assert_eq!((anchor::<[Old], [New]>(&old, &mut x, &new, &mut y), x, y), (3, 2..3, 2..4)); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }
