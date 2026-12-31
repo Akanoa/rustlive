@@ -20,7 +20,7 @@ struct Def { name: String, file: String, /** Another crate of the workspace that
 impl Def { fn arms(&self) -> &[(Vec<TokenTree>, Vec<TokenTree>)] { self.arms.get_or_init(|| self.text.parse().ok().and_then(arms).unwrap_or_default()) } }
 /// All of them in a crate.
 #[derive(Default)]
-pub struct Macros { defs: Vec<Def>, names: HashSet<String>, /** Those that rustc did not like the way we write them. */ pub skip: HashSet<String> }
+pub struct Macros { defs: Vec<Def>, names: HashSet<String>, /** Those that rustc did not like the way we write them. */ pub skip: HashSet<String>, /** Files and folders that are only there for tests, as their `mod` says: nobody checks those before the app is built. */ tests: Vec<String> }
 
 /// Somebody else has one of that name, and most code means that one.
 const STD: &[&str] = &["assert", "assert_eq", "assert_ne", "cfg", "column", "compile_error", "concat", "dbg", "debug_assert", "debug_assert_eq", "debug_assert_ne", "env", "eprint", "eprintln", "file", "format", "format_args", "include", "include_bytes", "include_str", "is_x86_feature_detected", "line", "matches", "module_path", "option_env", "panic", "print", "println", "stringify", "thread_local", "todo", "try", "unimplemented", "unreachable", "vec", "write", "writeln"];
@@ -106,14 +106,14 @@ impl Macros {
     pub fn of<'a>(l: impl IntoIterator<Item = (String, &'a str)>, skip: HashSet<String>) -> Macros { let mut m = Macros { skip, ..Macros::default() }; for (f, t) in l { m.read(&f, t); } m }
     /// All that is known, so that nobody has to go through the sources for it: see `known`.
     pub fn list(&self) -> String {
-        let mut out = String::new();
+        let mut out: String = self.tests.iter().map(|t| format!("test\t{t}\n")).collect();
         for d in self.defs.iter().filter(|d| d.of.is_none()) { let u = d.until.unwrap_or((0, 0)); out += &format!("{}\t{}\t{}\t{} {} {} {} {} {}\t{}\n{}\n", d.file, d.name, d.export, d.from.0, d.from.1, d.to.0, d.to.1, u.0, u.1, d.text.len(), d.text); }
         out
     }
     pub fn known(mut t: &str, skip: HashSet<String>) -> Macros {
         let mut m = Macros { skip, ..Macros::default() };
         while let Some((h, rest)) = t.split_once('\n') {
-            let l: Vec<&str> = h.split('\t').collect(); let [file, name, export, at, n] = l[..] else { break };
+            let l: Vec<&str> = h.split('\t').collect(); if let ["test", f] = l[..] { m.tests.push(f.into()); t = rest; continue; } let [file, name, export, at, n] = l[..] else { break };
             let a: Vec<usize> = at.split(' ').filter_map(|n| n.parse().ok()).collect(); let (Ok(n), &[a, b, c, d, e, f]) = (n.parse::<usize>(), &a[..]) else { break };
             let Some(text) = rest.get(..n) else { break }; t = rest.get(n + 1..).unwrap_or("");
             m.defs.push(Def { name: name.into(), file: file.into(), of: None, export: export == "true", from: (a, b), to: (c, d), until: (e != 0).then_some((e, f)), arms: Default::default(), text: text.into() });
@@ -125,8 +125,10 @@ impl Macros {
     /// All of a folder. `skip`: a name in each line.
     pub fn in_folder(src: &std::path::Path, skip: &str) -> Macros {
         let mut l = vec![]; if src.exists() { crate::files(src, &mut l); }
-        let l: Vec<(String, String)> = l.iter().filter_map(|f| Some((Self::file(src, f), std::fs::read_to_string(f).ok().filter(|t| t.contains("macro_rules!"))?))).collect();
-        Self::of(l.iter().map(|(f, t)| (f.clone(), t.as_str())), skip.lines().map(String::from).collect())
+        let l: Vec<(String, String)> = l.iter().filter_map(|f| Some((Self::file(src, f), std::fs::read_to_string(f).ok()?))).collect();
+        let tests = l.iter().filter(|x| x.1.contains("test") && x.1.contains("mod ")).flat_map(|(f, t)| for_tests(f, t)).collect();
+        let l: Vec<(String, String)> = l.into_iter().filter(|x| x.1.contains("macro_rules!")).collect();
+        let mut m = Self::of(l.iter().map(|(f, t)| (f.clone(), t.as_str())), skip.lines().map(String::from).collect()); m.tests = tests; m
     }
     /// Those of a crate that others can use: from which file, when that was, and what they are.
     pub fn exports(src: &std::path::Path) -> String {
@@ -178,7 +180,7 @@ impl Macros {
     }
     /// This file with everything written out that can be, and in which lines that is which macro. `None`: there is nothing.
     pub fn write_out(&self, file: &str, text: &str) -> Option<(String, Vec<(String, usize, usize)>)> {
-        if self.defs.is_empty() || !self.names.iter().any(|n| used(text, n)) { return None; }
+        if self.defs.is_empty() || !self.names.iter().any(|n| used(text, n)) || self.tests.iter().any(|t| if t.ends_with('/') { file.starts_with(t.as_str()) } else { file == t }) { return None; }
         let f = syn::parse_file(text).ok()?;
         let foreign = foreign(&f.items); let mut m = Written { m: self, file, all: &f, foreign: &foreign, had: vec![], names: Default::default() };
         let mut l = vec![];
@@ -187,6 +189,13 @@ impl Macros {
         if l.is_empty() { return None; }
         Some((put(text, l)?, m.had))
     }
+}
+/// `tests.rs` and `tests/`, if this file says `#[cfg(test)] mod tests;`.
+fn for_tests(file: &str, text: &str) -> Vec<String> {
+    let Ok(f) = syn::parse_file(text) else { return vec![] };
+    let (dir, name) = file.rsplit_once('/').map_or(("", file), |x| x); let dir = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    let dir = if matches!(name, "lib.rs" | "main.rs" | "mod.rs") { dir } else { format!("{dir}{}/", name.trim_end_matches(".rs")) };
+    f.items.iter().filter_map(|i| if let Item::Mod(m) = i { Some(m) } else { None }).filter(|m| m.content.is_none() && (test(&m.attrs) || m.ident == "tests")).flat_map(|m| [format!("{dir}{}.rs", m.ident), format!("{dir}{}/", m.ident)]).collect()
 }
 fn name_of(m: &Macro) -> String { m.path.segments.last().map_or_else(String::new, |s| s.ident.to_string()) }
 /// Is `name!` somewhere in there, other than where it is made?
@@ -633,6 +642,7 @@ mod tests {
     #[test] fn whose() {
         // One of `std` with that name is meant, unless it is made just before.
         assert!(Macros::of([("b.rs".into(), "macro_rules! vec { () => { 1 }; }")], HashSet::new()).write_out("a.rs", "fn f() { vec!() }").is_none());
+        assert_eq!(for_tests("a/b.rs", "#[cfg(test)] mod tests;\n#[cfg(test)]\nmod x { mod y; }\nmod z;"), ["a/b/tests.rs", "a/b/tests/"]); assert_eq!(for_tests("lib.rs", "#[cfg(test)] mod of;"), ["of.rs", "of/"]);
         assert!(Macros::of([("b.rs".into(), "macro_rules! ensure { () => { 1 }; }")], HashSet::new()).write_out("a.rs", "use anyhow::ensure;\nfn f() { ensure!() }").is_none());
         assert!(Macros::of([("b.rs".into(), "macro_rules! x { () => { 1 }; }"), ("c.rs".into(), "macro_rules! x { () => { 2 }; }")], HashSet::new()).write_out("a.rs", "fn f() { x!() }").is_none());
         assert_eq!(Macros::of([("b.rs".into(), "macro_rules! x { () => { $crate::y() }; }")], HashSet::new()).write_out("a.rs", "fn f() { crate::x!() }").unwrap().0.replace(' ', ""), "fnf(){crate::y()}");

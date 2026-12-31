@@ -129,6 +129,13 @@ impl<'a> Iterator for Pairs<'a> { type Item = (&'a str, u32); fn next(&mut self)
 pub struct Stock(BTreeMap<String, u32>);
 impl Stock { pub fn pairs(&self) -> Pairs<'_> { Pairs { it: self.0.iter() } } pub fn all(&self) -> u32 { self.pairs().map(|x| x.1).sum() } }
 pub fn order(a: f32, b: f32) -> (Option<std::cmp::Ordering>, Result<bool, std::convert::Infallible>, std::cmp::Ordering) { (a.partial_cmp(&b), TryFrom::try_from(a < b), a.total_cmp(&b)) }
+/// Hands on the writer that it was given, which may be a `&mut String`.
+pub trait Hex { const EMPTY: Self; fn hex<W: std::fmt::Write>(&self, to: W) -> std::fmt::Result; }
+impl Hex for u8 { const EMPTY: u8 = 0; fn hex<W: std::fmt::Write>(&self, mut to: W) -> std::fmt::Result { write!(to, "{self:x}") } }
+pub trait Sums { type Bits: Hex + PartialEq + Copy; fn bits(&self) -> Self::Bits; }
+impl Sums for Vec<u8> { type Bits = u8; fn bits(&self) -> u8 { self.iter().sum() } }
+pub fn handed<B: Sums>(b: &B, mut to: impl std::fmt::Write) -> std::fmt::Result { let n = b.bits(); if n != B::Bits::EMPTY { to.write_str("0x")?; n.hex(to)?; } Ok(()) }
+pub fn hexed(l: &[&[u8]]) -> String { let mut out = String::new(); for l in l { handed(&l.to_vec(), &mut out).unwrap(); out.push('.'); } out }
 /// A set of flags, with all that a macro gives it.
 macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
@@ -201,5 +208,6 @@ mod tests {
     #[test] fn t_key_kinds() { assert_eq!(key_kinds(&tree! { "ab" => 1u8, "c" => 2 }), [(true, 2), (true, 1), (true, 3), (false, 3)]); }
     #[test] fn t_stock() { let s = Stock(tree! { "a" => 1u32, "b" => 5 }); assert_eq!((s.all(), s.pairs().last()), (6, Some(("b", 5)))); }
     #[test] fn t_order() { assert_eq!((order(1.0, 2.0), order(f32::NAN, 1.0)), ((Some(std::cmp::Ordering::Less), Ok(true), std::cmp::Ordering::Less), (None, Ok(false), std::cmp::Ordering::Greater))); }
+    #[test] fn t_handed() { let mut out = String::from("<"); handed(&vec![200u8, 1], &mut out).unwrap(); assert_eq!((out.as_str(), hexed(&[&[1, 9], &[], &[16]])), ("<0xc9", "0xa..0x10.".into())); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

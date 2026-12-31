@@ -533,6 +533,8 @@ pub struct Row<X>(*mut X, usize);
 impl<X> Row<X> { pub fn long<'a>(&self) -> &'a [X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } pub fn long_mut<'a>(&mut self) -> &'a mut [X] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
 impl<X> std::ops::Deref for Row<X> { type Target = [X]; fn deref(&self) -> &[X] { unsafe { std::slice::from_raw_parts(self.0, self.1) } } }
 impl<X> std::ops::DerefMut for Row<X> { fn deref_mut(&mut self) -> &mut [X] { unsafe { std::slice::from_raw_parts_mut(self.0, self.1) } } }
+thread_local!(/** What compiled code gets a `&mut` to as a part of what it is given, a `W` that is a `&mut String`, say. While somebody wants to know that. */ static LENT_MUTS: std::cell::RefCell<Option<Vec<V>>> = const { std::cell::RefCell::new(None) });
+pub fn lent_mut(v: &V) { LENT_MUTS.with(|l| if let Some(l) = &mut *l.borrow_mut() { l.push(v.clone()); }) }
 impl Args {
     #[inline(never)] pub fn new(a: Vec<V>) -> Args { Args { l: a.into_iter(), own: None, tied: false, held: vec![] } }
     /// The result borrows from them.
@@ -544,7 +546,9 @@ impl Args {
     /// By value.
     pub fn get<X>(&mut self) -> Option<X> { made!(|p| self.get_at(p, table::<X>())) }
     #[inline(never)] unsafe fn get_at(&mut self, p: *mut (), vt: &'static Vt) -> bool {
-        let Some(v) = self.l.next() else { return false }; let n = lent_fns(); let ok = make_at(p, v, vt);
+        let Some(v) = self.l.next() else { return false }; let n = lent_fns();
+        let was = LENT_MUTS.with(|l| l.replace(Some(vec![]))); let ok = make_at(p, v, vt); let muts = LENT_MUTS.with(|l| l.replace(was));
+        for v in muts.into_iter().flatten() { let t = Touch(Some(v)); if self.tied { self.own = housed(self.own.take(), &t); } self.held.push(Held::Touch(t)); }
         // For the time of the call. If something may still have it after that, it stays.
         let l = lent_since(n); if !l.is_empty() { if self.tied || !vt.rust().starts_with("&dyn ") { std::mem::forget(l); } else { self.held.push(Held::Fns(l)); } }
         ok

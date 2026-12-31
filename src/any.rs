@@ -189,7 +189,7 @@ other!(['a, X] &'a mut X, to: Some(mut_to), see: Some(mut_see), make: Some(mut_m
 /// A place for it that stays.
 fn at(v: V, mutable: bool, t: Table) -> Option<*mut ()> {
     let v = here(v);
-    if let V::Ext(e) = &v { if let Some(p) = e.find_as(t.id) { e.keep(); return Some(p); } }
+    if let V::Ext(e) = &v { if let Some(p) = e.find_as(t.id) { e.keep(); if mutable { crate::of::lent_mut(&v); } return Some(p); } }
     // A text of ours is one, too.
     if let (V::S(_), true) = (&v, t.id == id_of::<String>()) { let a = arg_at(v, mutable, t)?; return if mutable { a.stays_there() } else { Some(a.stays()) }; }
     // `&mut &mut list`, a list that we made ourselves: from now on it is in the memory of the app, and we look at it there.
