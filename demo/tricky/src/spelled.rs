@@ -163,6 +163,16 @@ impl<'h, 'b> Ask<'h, 'b> {
 pub struct Ends<'a> { first: *const u8, past: *const u8, of: std::marker::PhantomData<&'a ()> }
 impl<'a> Ends<'a> { pub fn len(&self) -> usize { self.past as usize - self.first as usize } }
 pub fn ends(t: &[u8]) -> Ends<'_> { let r = t.as_ptr_range(); Ends { first: r.start, past: r.end, of: std::marker::PhantomData } }
+/// In here a `Pause` is one of ours, and in `far` it is that of `std`, which is not the only one of the crate.
+pub type Pause = Step;
+pub mod far {
+    use core::time::Duration as Pause; use super::Step;
+    #[derive(Clone, Copy, Debug, PartialEq)] pub struct At(pub u64);
+    impl std::ops::Add<Step> for At { type Output = At; fn add(self, by: Step) -> At { At(self.0 + by.0 as u64 * 60) } }
+    impl std::ops::Add<Pause> for At { type Output = At; fn add(self, by: Pause) -> At { At(self.0 + by.as_secs()) } }
+    impl std::ops::AddAssign<Pause> for At { fn add_assign(&mut self, by: Pause) { *self = *self + by; } }
+    pub fn later(a: At) -> [At; 2] { let mut b = a + Step(1); b += Pause::from_secs(5); [a + Pause::from_secs(7), b] }
+}
 /// `!0` is all the bits of whatever type it turns out to have.
 #[derive(Clone, Copy, Debug, PartialEq)] pub struct Spot { index: u16, hash: u32 }
 impl Spot { pub fn nowhere(&self) -> bool { self.index == !0 } pub fn none() -> Spot { Spot { index: !0, hash: !0 } } pub fn after(&self) -> bool { self.hash < !1 && !0 != self.index } }
@@ -266,6 +276,7 @@ mod tests {
         let mut room = [Head { name: "", value: &[] }; 3]; let mut a = Ask::new(&mut room); assert_eq!(a.fill("x=1\nyy=22"), 2); assert_eq!((a.way, a.heads[1]), (Some("x"), Head { name: "yy", value: b"22" })); assert_eq!((room[0].name, room[2].name), ("x", ""));
         assert_eq!(ends(b"hello").len(), 5);
     }
+    #[test] fn t_far() { assert_eq!(far::later(far::At(3)), [far::At(10), far::At(68)]); }
     #[test] fn t_all_bits() {
         let s = Spot { index: 3, hash: 4 }; assert_eq!((s.nowhere(), Spot::none().nowhere(), s.after(), Spot::none().after(), Spot::none()), (false, true, true, false, Spot { index: 65535, hash: u32::MAX }));
         assert_eq!((halves(u32::MAX), halves(5)), ((u32::MAX / 2, u32::MAX / 2), (5, 5))); assert_eq!(halved(&Spot { index: 5, hash: u32::MAX }, &[1]), (u32::MAX / 2, 1, 126, u32::MAX, 1)); assert_eq!(halved(&Spot { index: 4, hash: 9 }, &[1]), (9, 1, 126, u32::MAX >> 3, 1)); assert!(low(&Spot { index: 4, hash: 9 }) && !low(&Spot { index: 5, hash: 9 })); assert_eq!(kept_bits(u32::MAX, 4), 0x0fff_ffff); assert_eq!(all_bits(0xffff_0000, 4), [0x0fff_0000, 0xffff]);

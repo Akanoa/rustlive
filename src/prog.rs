@@ -940,6 +940,10 @@ impl Prog {
         }
         None
     }
+    /// `use core::time::Duration;`: not the only `Duration` that the crate itself has.
+    fn of_std(&self, module: &str, name: &str) -> bool {
+        self.around(module).find_map(|m| self.uses.get(m)?.get(name)).map_or(false, |u| u.split_once("::").map_or(false, |(r, _)| matches!(r, "std" | "core" | "alloc") && !self.mods.contains(r) && !self.mods.contains(&format!("lib::{r}"))))
+    }
     /// The alias that `name` stands for in `module`, and the module it was written in.
     pub fn alias_of(&self, module: &str, name: &str) -> Option<(&str, &ItemType)> {
         // `crate::Result`, `error::Result`
@@ -948,6 +952,7 @@ impl Prog {
             Some(Ok(_)) => None,
             Some(Err(a)) => Some((&a.0, &a.1)),
             None if self.tsimple.get(name).map_or(false, |l| l.iter().any(|i| self.types[*i as usize].src.is_some())) => None,
+            None if self.of_std(module, name) => None,
             // Of several, nobody can say which one.
             // A `T` that nobody knows is most likely a type parameter.
             None if name.len() < 2 => None,
@@ -996,8 +1001,9 @@ impl Prog {
     fn resolve_deep(&self, module: &str, name: &str, depth: u32) -> Option<u32> {
         if let Some(Ok(i)) = self.named(module, name) { return Some(i); }
         if depth < 8 { if let Some((m, a)) = self.alias_of(module, name) { let n = ty_name(&a.ty); if n != name || m != module { return if matches!(&*a.ty, Type::Path(p) if p.path.segments.len() > 1 && !matches!(p.path.segments[0].ident.to_string().as_str(), "crate" | "self" | "super")) { self.type_at_deep(m, &path_of(&a.ty), depth + 1).or_else(|| self.tnames.get(&n).copied().filter(|i| *i < 6)) } else if path_of(&a.ty).len() > 1 { self.type_at_deep(m, &path_of(&a.ty), depth + 1) } else { self.resolve_deep(m, &n, depth + 1) }; } } }
-        if let Some(i) = self.tnames.get(name) { return Some(*i); }
-        let l = self.tsimple.get(name)?;
+        let of_std = self.of_std(module, name); let theirs = |i: &&u32| !of_std || self.types[**i as usize].src.is_none();
+        if let Some(i) = self.tnames.get(name).filter(theirs) { return Some(*i); }
+        let l = self.tsimple.get(name)?; if of_std { return l.iter().find(theirs).copied(); }
         // Not one that we know from an `impl` only. And of several, nobody can say which one.
         let mut own = l.iter().filter(|i| self.types[**i as usize].src.is_some());
         match (own.next(), own.next()) { (Some(i), None) => Some(*i), (None, _) => l.first().copied(), _ => None }
