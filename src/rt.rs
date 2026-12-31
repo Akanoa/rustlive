@@ -1237,7 +1237,7 @@ pub fn enter_async<X>(me: &'static Me, key: &'static str, a: impl FnOnce() -> Ve
         let p = { let _in = within(me); current() };
         let id = p.fnames[key];
         let had = p.fns[id as usize].over.get();
-        let stack = DefaultStack::new(16 << 20).expect("stack"); let ends = crate::stacks::ends(&stack);
+        let stack = DefaultStack::new(16 << 20).expect("stack"); let ends = crate::stacks::ends(&stack); let _told = crate::stacks::Told::new(ends);
         let mut co = Coroutine::with_stack(stack, move |y: &Yielder<Option<V>, Fut>, _: Option<V>| {
             crate::stacks::home_is(y);
             let mut i = In::new(p, Rc::new(Auto { y: Cell::new(Some(y)), last: RefCell::default() })); i.live = true;
