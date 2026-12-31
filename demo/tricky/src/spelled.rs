@@ -48,6 +48,37 @@ pub fn balance(l: &[i32]) -> Result<i32, (i32, usize)> {
     Ok(left)
 }
 pub fn first_of<T: Clone + std::fmt::Debug, E: From<String>>(l: &[T], n: usize) -> Result<Vec<T>, E> { let mut out = vec![]; for i in 0..n { out.push(ok!(l.get(i).cloned().ok_or(format!("only {:?}", l)))); } Ok(out) }
+/// A `from` for each of them, and rustc knows which one it is.
+#[derive(Debug, PartialEq, Clone)] pub enum Cell { Nil, Yes(bool), Num(i64), Text(String), Row(Vec<Cell>) }
+macro_rules! numbers { ($($t:ty)*) => { $(impl From<$t> for Cell { fn from(n: $t) -> Cell { Cell::Num(n as i64) } })* }; }
+numbers!(u8 u32 i64 u64 usize);
+macro_rules! rows { ($($n:ident)*) => { impl<$($n: Into<Cell>),*> From<($($n,)*)> for Cell { #[allow(non_snake_case)] fn from(($($n,)*): ($($n,)*)) -> Cell { Cell::Row(vec![$($n.into()),*]) } } }; }
+rows!(A); rows!(A B); rows!(A B C);
+impl From<()> for Cell { fn from(_: ()) -> Cell { Cell::Nil } }
+impl From<bool> for Cell { fn from(b: bool) -> Cell { Cell::Yes(b) } }
+impl From<&str> for Cell { fn from(t: &str) -> Cell { Cell::Text(t.into()) } }
+impl From<String> for Cell { fn from(t: String) -> Cell { Cell::Text(t + "!") } }
+impl<T: Into<Cell>> From<Vec<T>> for Cell { fn from(l: Vec<T>) -> Cell { Cell::Row(l.into_iter().map(Into::into).collect()) } }
+impl<T: Into<Cell>, const N: usize> From<[T; N]> for Cell { fn from(l: [T; N]) -> Cell { let mut l: Vec<Cell> = l.into_iter().map(Into::into).collect(); l.reverse(); Cell::Row(l) } }
+pub fn constant(t: &str) -> Cell {
+    macro_rules! cell { ($e:expr) => { Some(Cell::from($e)) }; }
+    let c = match t { "none" => cell!(()), "yes" => cell!(true), "two" => cell!([1u8, 2]), "pair" => cell!((7u32, "x")), "list" => cell!(vec!["a", "b"]), t => match t.parse::<u64>() { Ok(n) => cell!(n), Err(_) => cell!(t.to_string()) } };
+    c.unwrap()
+}
+pub fn plain(n: usize) -> Vec<Cell> { let t = (n > 1, ()); vec![().into(), n.into(), t.into(), [n, 1].into(), "t".into(), String::from("t").into()] }
+/// A function in here is as generic as one outside.
+pub fn joined(l: &[u32], by: Option<&str>) -> String {
+    fn plain(iter: impl Iterator<Item = String>, by: &str) -> String { let mut out = String::new(); for (i, t) in iter.enumerate() { if i > 0 { out.push_str(by); } out.push_str(&t); } out }
+    fn most<T: PartialOrd + Clone, I: IntoIterator<Item = T>>(l: I) -> Option<T> { let mut m: Option<T> = None; for x in l { if m.as_ref().map_or(true, |m| x > *m) { m = Some(x.clone()); } } m }
+    let n = most(l.iter().copied()).unwrap_or(0) + most(vec![1u32, 2]).unwrap();
+    let it = l.iter().map(|x| (x + n).to_string());
+    match by { Some(by) => plain(it, by), None => plain(it.collect::<Vec<_>>().into_iter(), "") }
+}
+/// Something of ours around an iterator with a closure in it.
+pub struct Careful<I> { iter: I, done: bool }
+fn careful<I: Iterator<Item = Result<u8, String>>>(iter: I) -> Careful<I> { Careful { iter, done: false } }
+impl<I: Iterator<Item = Result<u8, String>>> Careful<I> { fn all(self) -> Result<Vec<u8>, String> { let mut out = vec![]; if !self.done { for x in self.iter { out.push(ok!(x)); } } Ok(out) } }
+pub fn small(l: &[u32], max: u32) -> Result<Vec<u8>, String> { careful(l.iter().map(|n| if *n > max { Err(format!("{n} > {max}")) } else { Ok(*n as u8) })).all() }
 pub struct Table(BTreeMap<String, Vec<Item>>);
 impl Table {
     pub fn add(&mut self, key: &str, name: &str) -> Result<&mut Self, std::fmt::Error> { let l = self.0.entry(key.into()).or_default(); let mut s = String::new(); ok!(write!(s, "{key}/{name}")); l.push(make!(Item { name: s, n: l.len() as u32 })); Ok(self) }
@@ -68,5 +99,12 @@ mod tests {
     #[test] fn t_squares() { assert_eq!(squares(3), [0, 4, 16]); }
     #[test] fn t_balance() { assert_eq!((balance(&[1, 60, 2]), balance(&[-1, 60]), balance(&[60, 60])), (Ok(37), Ok(33), Err((-21, 3)))); }
     #[test] fn t_first_of() { assert_eq!((first_of::<_, String>(&['a', 'b'], 1), first_of::<_, String>(&[1u8], 2)), (Ok(vec!['a']), Err("only [1]".into()))); }
+    #[test] fn t_constant() {
+        assert_eq!(["none", "yes", "12", "ab"].map(constant), [Cell::Nil, Cell::Yes(true), Cell::Num(12), Cell::Text("ab!".into())]);
+        assert_eq!(["two", "pair"].map(constant), [Cell::Row(vec![Cell::Num(2), Cell::Num(1)]), Cell::Row(vec![Cell::Num(7), Cell::Text("x".into())])]); assert_eq!(constant("list"), Cell::Row(vec![Cell::Text("a".into()), Cell::Text("b".into())]));
+        assert_eq!(plain(3), [Cell::Nil, Cell::Num(3), Cell::Row(vec![Cell::Yes(true), Cell::Nil]), Cell::Row(vec![Cell::Num(1), Cell::Num(3)]), Cell::Text("t".into()), Cell::Text("t!".into())]);
+    }
+    #[test] fn t_joined() { assert_eq!((joined(&[1, 5], Some("-")), joined(&[2], None), joined(&[], Some(","))), ("8-12".into(), "6".into(), "".into())); }
+    #[test] fn t_small() { assert_eq!((small(&[1, 5], 5), small(&[1, 6], 5)), (Ok(vec![1, 5]), Err("6 > 5".into()))); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

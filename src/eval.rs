@@ -616,7 +616,7 @@ impl In {
                 self.bin(*op, a, b)
             }
             N::Scope(b, from, to) => { let r = self.ev(b); if HELD.with(|h| h.get()) { self.end_scope(*from, *to); } r }
-            N::If(c, t, e) => if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
+            N::If(c, t, e) => if self.test_only(c)? { self.ev(t) } else { self.unnamed(t); match e { Some(e) => self.ev(e), None => Ok(V::Unit) } },
             N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } match t { Some(t) => self.ev(t), None => Ok(V::Unit) } }
             N::Call(f, a, w) => {
                 let nb = self.stack.len();
@@ -627,7 +627,7 @@ impl In {
             N::While(id, c, b) => {
                 let n = self.temps.len();
                 while self.test_only(c)? { let r = self.ev(b); self.release(n); if let Err(e) = r { if self.loop_exit(e, *id)? { break; } } }
-                Ok(V::Unit)
+                self.unnamed(b); Ok(V::Unit)
             }
             N::Index(b, i) => {
                 if let (Some(b), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = element(b, *k) { return Ok(v); } }
@@ -665,6 +665,8 @@ impl In {
         }
     }
     #[cold]
+    /// The pattern did not fit after all, or the condition behind it did not: what it gave a name so far is not for this code.
+    fn unnamed(&mut self, b: &N) { if HELD.with(|h| h.get()) { if let N::Scope(_, from, to) = b { self.end_scope(*from, *to); } } }
     fn end_scope(&mut self, from: u32, to: u32) { for i in (self.base + from as usize..self.base + to as usize).rev() { if let Some(v) = self.stack.get_mut(i) { if v.is_obj() || matches!(v, V::Clo(_)) { let v = std::mem::replace(v, V::Unit); drop(v); } } } }
     /// Field `f` of `b`, which has been evaluated: that must not happen twice.
     #[inline(never)]
@@ -701,7 +703,7 @@ impl In {
                 return self.bin(*op, a, b);
             }
             N::Scope(..) => unreachable!("handled in ev"),
-            N::If(c, t, e) => return if self.test_only(c)? { self.ev(t) } else if let Some(e) = e { self.ev(e) } else { Ok(V::Unit) },
+            N::If(c, t, e) => return if self.test_only(c)? { self.ev(t) } else { self.unnamed(t); match e { Some(e) => self.ev(e), None => Ok(V::Unit) } },
             N::Block(v, t) => { let (n, k) = (self.temps.len(), self.parts.len()); for s in v { self.ev(s)?; self.release(n); if self.parts.len() > k { self.settle(k); } if aliased() { settle_aliases(&[]); } } return match t { Some(t) => self.ev(t), None => Ok(V::Unit) }; }
             N::Call(f, a, w) => {
                 let nb = self.stack.len();
@@ -797,7 +799,8 @@ impl In {
             N::Match(s, arms) => {
                 let v = self.ev(s)?;
                 for (p, g, b) in arms {
-                    if self.bind(p, v.clone())? { if let Some(g) = g { if !self.truth(g)? { continue; } } return self.ev(b); }
+                    if self.bind(p, v.clone())? { if let Some(g) = g { if !self.truth(g)? { self.unnamed(b); continue; } } return self.ev(b); }
+                    self.unnamed(b);
                 }
                 return un("a pattern in this match");
             }

@@ -17,6 +17,9 @@ impl Hold {
     pub fn turn(&mut self) { let x = self.l.remove(0); self.l.push(x); let y = std::mem::replace(&mut self.one, self.l.pop()); self.say(100); self.q.extend(y); }
 }
 pub fn put(o: &mut Option<Loud>, x: Loud, log: &Log) { *o = Some(x); log.borrow_mut().push(100); *o = None; log.borrow_mut().push(101); }
+/// What a pattern gave a name goes at the end of its code, and not when something else takes the place.
+pub fn each(it: impl Iterator<Item = Loud>, log: &Log) -> usize { let mut n = 0; for (i, x) in it.enumerate() { log.borrow_mut().push(100 + x.0); n += i; } log.borrow_mut().push(200); n }
+pub fn taken(l: &mut Vec<Loud>, log: &Log) { while let Some(x) = l.pop() { log.borrow_mut().push(100 + x.0); if x.0 == 2 { break; } } log.borrow_mut().push(200); if let Some(x) = l.pop() { log.borrow_mut().push(100 + x.0); } log.borrow_mut().push(201); match l.pop() { Some(x) if x.0 > 90 => log.borrow_mut().push(1), Some(y) => { log.borrow_mut().push(100 + y.0); } None => {} } log.borrow_mut().push(202); }
 #[derive(Clone, Debug, PartialEq)] pub struct Job { name: String, of: Rc<u8> }
 pub struct Queue { l: VecDeque<Job>, by: HashMap<String, Vec<Job>> }
 impl Queue { pub fn add(&mut self, j: Job) { self.l.push_back(j.clone()); self.by.entry(j.name.clone()).or_default().push(j); } pub fn next(&mut self) -> Option<Job> { let j = self.l.pop_front()?; if let Some(l) = self.by.get_mut(&j.name) { l.pop(); if l.is_empty() { self.by.remove(&j.name); } } Some(j) } }
@@ -46,6 +49,11 @@ fn left(f: R) -> usize { let x = Rc::new(1); let mut r = Ring { l: vec![Some(x.c
     h.unset(); assert_eq!(said(), [1, 100]); h.first(x(70)); assert_eq!(said(), [2, 100]); h.front(); assert_eq!(said(), [4, 100, 101, 5, 102]); h.cut(); assert_eq!(said(), [3, 60, 100, 101]);
     h.map(x(10)); assert_eq!(said(), [8, 100, 7, 101, 10]); h.boxed(x(11)); assert_eq!(said(), [9, 100]); h.turn(); assert_eq!(said(), [100]);
     drop(h); assert_eq!(said(), [70, 6, 11]); let mut o = Some(x(1)); put(&mut o, x(2), &log); assert_eq!(said(), [1, 100, 2, 101]);
+}
+#[test] fn named() {
+    let log = Log::default(); let x = |n| Loud(n, log.clone()); let said = || std::mem::take(&mut *log.borrow_mut()); let made = |n: u8| (0..n).map(|n| { log.borrow_mut().push(50 + n); Loud(n, log.clone()) });
+    assert_eq!(each(made(3), &log), 3); assert_eq!(said(), [50, 100, 0, 51, 101, 1, 52, 102, 2, 200]);
+    let mut l: Vec<Loud> = [5, 4, 3, 2, 1].map(x).into(); taken(&mut l, &log); assert_eq!(said(), [101, 1, 102, 2, 200, 103, 3, 201, 104, 4, 202]);
 }
 #[test] fn queue() { let x = Rc::new(1); let mut q = Queue { l: VecDeque::new(), by: HashMap::new() }; for n in ["a", "b", "a", "c"] { q.add(Job { name: n.into(), of: x.clone() }); } assert_eq!(Rc::strong_count(&x), 9); assert_eq!(q.next().unwrap().name, "a"); assert_eq!(q.next().unwrap().name, "b"); assert_eq!((q.l.len(), q.by.len(), Rc::strong_count(&x)), (2, 2, 5)); drop(q); assert_eq!(Rc::strong_count(&x), 1); }
 #[test] fn all() { let mut l = List { head: None, n: 0 }; for s in ["a", "b", "c"] { l.push(s.to_string()); } l.last("z".into()); for s in l.iter_mut() { s.push('+'); } bump(&mut l); l.rev(); assert_eq!(l.pop().as_deref(), Some("z+!")); assert_eq!(l.pop().as_deref(), Some("a+!")); assert_eq!(l.n, 2); assert_eq!(l.head.as_ref().unwrap().v, "b+!"); }

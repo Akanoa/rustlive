@@ -121,7 +121,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** Variables that look like a constant: rustc said so, or it is how a type parameter is called. */ caps: Vec<String>, /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -161,8 +161,8 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
 fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(a, _) | Pl::Temp(a) => walk(a, f), Pl::Index(a, b) => { walk(a, f); walk(b, f) } Pl::Tuple(l) => l.iter().for_each(|p| place(p, f)), Pl::Local(_) | Pl::Wild => {} } }
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
-    let k = crate::sure::known(p, f);
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let k = crate::sure::known(p, f); let open: Vec<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
+    let mut l = Lw { caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
@@ -194,7 +194,7 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     Code { small, texts, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -265,6 +265,8 @@ impl<'p> Lw<'p> {
     }
     fn slot(&mut self) -> u32 { self.n += 1; self.n - 1 }
     fn find(&self, name: &str) -> Option<&Loc> { self.scopes.iter().rev().find_map(|s| s.iter().rev().find(|l| l.name == name)) }
+    /// What a pattern gave a name goes away with the code that it is for: `for x in l { .. }` lets go of each `x` before it asks for the next.
+    fn scoped(&self, first: u32, b: N) -> N { if self.n == first { return b; } match b { N::Scope(b, ..) => N::Scope(b, first, self.n), b => N::Scope(bx(b), first, self.n) } }
     fn block(&mut self, b: &Block, h: Option<&Type>) -> N {
         self.scopes.push(vec![]);
         let first = self.n;
@@ -416,16 +418,17 @@ impl<'p> Lw<'p> {
     }
 
     pub fn pat(&mut self, p: &Pat) -> P {
+        let named = matches!(p, Pat::Ident(i) if self.caps.iter().any(|c| i.ident == c));
         match p {
-            Pat::Ident(i) if i.subpat.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.vague(&i.ident.clone().into()) => P::Bad,
-            Pat::Ident(i) if i.subpat.is_none() && self.p.provided.contains(&i.ident.to_string()) && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => P::Eq(Rc::from(self.p.outside(self.module, &[i.ident.to_string()]))),
+            Pat::Ident(i) if !named && i.subpat.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.vague(&i.ident.clone().into()) => P::Bad,
+            Pat::Ident(i) if !named && i.subpat.is_none() && self.p.provided.contains(&i.ident.to_string()) && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => P::Eq(Rc::from(self.p.outside(self.module, &[i.ident.to_string()]))),
             Pat::TupleStruct(t) if self.vague(&t.path) => P::Bad, Pat::Struct(t) if self.vague(&t.path) => P::Bad, Pat::Path(t) if self.vague(&t.path) => P::Bad,
             Pat::Wild(_) | Pat::Rest(_) => P::Wild,
             // A name like that is a constant. Nobody calls a variable so, and it would match everything.
-            Pat::Ident(i) if i.subpat.is_none() && i.by_ref.is_none() && i.mutability.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => match self.path(&i.ident.clone().into()) { N::Host(p, ..) => P::Eq(p), N::Const(v) => P::Lit(v), n @ N::Global(_) => P::Is(Box::new(n)), _ => P::Bad },
+            Pat::Ident(i) if !named && i.subpat.is_none() && i.by_ref.is_none() && i.mutability.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => match self.path(&i.ident.clone().into()) { N::Host(p, ..) => P::Eq(p), N::Const(v) => P::Lit(v), n @ N::Global(_) => P::Is(Box::new(n)), _ => P::Bad },
             Pat::Ident(i) => {
                 let n = i.ident.to_string();
-                if i.subpat.is_none() { if let Some((t, v)) = self.unit_variant(&n) { return P::Data(t, v, vec![]); } }
+                if !named && i.subpat.is_none() { if let Some((t, v)) = self.unit_variant(&n) { return P::Data(t, v, vec![]); } }
                 let sub = i.subpat.as_ref().map(|s| Box::new(self.pat(&s.1)));
                 // Alternatives of an or-pattern share the slot of the first one.
                 if let Some(l) = self.scopes.last().unwrap().iter().find(|l| l.name == n && self.in_or > 0) { return P::Bind(l.slot, l.byref.clone(), sub); }
@@ -595,9 +598,9 @@ impl<'p> Lw<'p> {
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
             Expr::If(i) => {
-                self.scopes.push(vec![]);
+                self.scopes.push(vec![]); let first = self.n;
                 let c = bx(self.e(&i.cond, None));
-                let t = bx(self.block(&i.then_branch, h));
+                let t = self.block(&i.then_branch, h); let t = bx(self.scoped(first, t));
                 self.scopes.pop();
                 N::If(c, t, i.else_branch.as_ref().map(|e| bx(self.e(&e.1, h))))
             }
@@ -606,9 +609,9 @@ impl<'p> Lw<'p> {
             Expr::Unsafe(b) => self.block(&b.block, h),
             Expr::While(w) => {
                 let id = self.push_loop(&w.label);
-                self.scopes.push(vec![]);
+                self.scopes.push(vec![]); let first = self.n;
                 let c = bx(self.e(&w.cond, None));
-                let b = bx(self.block(&w.body, None));
+                let b = self.block(&w.body, None); let b = bx(self.scoped(first, b));
                 self.scopes.pop(); self.loops.pop();
                 N::While(id, c, b)
             }
@@ -617,10 +620,10 @@ impl<'p> Lw<'p> {
             Expr::Match(m) => {
                 let s = bx(self.raw(&m.expr));
                 let arms = m.arms.iter().map(|a| {
-                    self.scopes.push(vec![]);
+                    self.scopes.push(vec![]); let first = self.n;
                     let p = self.pat(&a.pat);
                     let g = a.guard.as_ref().map(|g| self.e(&g.1, None));
-                    let b = self.e(&a.body, h);
+                    let b = self.e(&a.body, h); let b = self.scoped(first, b);
                     self.scopes.pop();
                     (p, g, b)
                 }).collect();
@@ -720,9 +723,9 @@ impl<'p> Lw<'p> {
         let mutp = matches!(it, Expr::Reference(ExprReference { mutability: Some(_), .. })) || self.known.get(&(crate::sure::start(&f.expr), crate::sure::finish(&f.expr))).map_or(false, |s| s.ret.contains("::IterMut<"));
         let i = bx(if Self::is_part(it) { self.part_of(it).unwrap() } else { self.raw(it) });
         let id = self.push_loop(&f.label);
-        self.scopes.push(vec![]);
+        self.scopes.push(vec![]); let first = self.n;
         let p = self.pat(&f.pat);
-        let body = bx(self.block(&f.body, None));
+        let body = self.block(&f.body, None); let body = bx(self.scoped(first, body));
         self.scopes.pop(); self.loops.pop();
         N::For(id, p, i, mutp, body)
     }
@@ -748,9 +751,9 @@ impl<'p> Lw<'p> {
         self.ret = if let ReturnType::Type(_, t) = &c.output { Some((**t).clone()) } else { None };
         let shared = !caps.is_empty() && c.capture.is_none();
         let r = if shared {
-            self.scopes.push(vec![]);
+            self.scopes.push(vec![]); let first = self.n;
             let params = c.inputs.iter().map(|p| self.pat(p)).collect();
-            let body = self.e(&c.body, None);
+            let body = self.e(&c.body, None); let body = self.scoped(first, body);
             self.scopes.pop();
             N::Closure(Rc::new(CloCode { params, body, nslots: 0, shared: true, ncap: 0 }), vec![])
         } else {

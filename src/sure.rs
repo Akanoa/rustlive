@@ -407,14 +407,14 @@ fn read(b: &Block) -> Code {
 
 /// What we know about a function as it is now.
 #[derive(Default)]
-pub struct Known { /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
+pub struct Known { /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
 
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
-    let facts = book.facts(&f.key);
+    let facts = book.facts(&f.key); let caps = facts.vars.iter().map(|v| &v.0).filter(|n| n.starts_with(|c: char| c.is_uppercase())).cloned().collect();
     // As it was built: every place is where it was.
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
-        let new = read(&f.body); let mut k = Known::default();
+        let new = read(&f.body); let mut k = Known { caps, ..Known::default() };
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } else if is_star(n) && facts.plain(n) { k.plain.insert((n.at, n.end)); } }
         for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
         k.steps = steps_of(f, &facts);
@@ -423,7 +423,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     }
     let (was, now) = (read(&f.built.as_ref().unwrap().1), read(&f.body));
     let mut c = Cx { p, f, same: false, book: &book, facts: &facts, was, now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default() };
-    c.run()
+    Known { caps, ..c.run() }
 }
 fn is_star(n: &Node) -> bool { n.kind == 'd' && matches!(n.expr, Some(Expr::Unary(_))) }
 fn is_mut(t: &Type) -> bool {
@@ -465,7 +465,7 @@ impl Facts {
     pub fn hands(&self, key: &str, fns: &[String]) -> bool { self.calls.values().flatten().any(|s| matches!(s.kind, 'f' | 'F') && s.path == key && s.gets(fns)) }
     /// `self.digits(&mut chars)`, with a `let chars = text.chars()`: that one is ours, and compiled code could not go on with it.
     pub fn lends(&self, key: &str) -> bool { self.calls.values().flatten().any(|s| matches!(s.kind, 'f' | 'F') && s.path == key && self.lends_ours(s)) }
-    fn lends_ours(&self, s: &Site) -> bool { s.params.iter().any(|p| { let t = behind_text(p); t.len() < p.len() && p[..p.len() - t.len()].contains("mut ") && ["std::str::", "std::slice::Iter", "std::vec::IntoIter", "std::iter::"].iter().any(|s| t.starts_with(s)) && self.vars.iter().any(|v| short(&v.2) == short(t)) }) }
+    fn lends_ours(&self, s: &Site) -> bool { s.params.iter().any(|p| { let t = behind_text(p); t.len() < p.len() && p[..p.len() - t.len()].contains("mut ") && ["std::str::", "std::slice::Iter", "std::vec::IntoIter", "std::array::IntoIter", "std::iter::"].iter().any(|s| t.starts_with(s)) && self.vars.iter().any(|v| short(&v.2) == short(t)) }) }
     /// Everything that `key` is called with here is of a type of ours, or one that the interpreter has.
     pub fn only_ours(&self, p: &Prog, key: &str, known: Vec<String>) -> bool {
         fn ours(t: &Type, p: &Prog, known: &[String]) -> bool {

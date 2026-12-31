@@ -93,6 +93,7 @@ pub fn alike(a: &Type, b: &Type, open: &[String]) -> bool {
             x.ident == "Self" || x.ident == y.ident && args(x).iter().zip(&args(y)).all(|(a, b)| alike(a, b, open))
         }
         (Type::Path(_), _) | (_, Type::Path(_)) | (Type::Reference(_), _) | (_, Type::Reference(_)) => false,
+        (Type::Tuple(_) | Type::Array(_) | Type::Slice(_) | Type::Ptr(_) | Type::BareFn(_), Type::Tuple(_) | Type::Array(_) | Type::Slice(_) | Type::Ptr(_) | Type::BareFn(_)) => std::mem::discriminant(a) == std::mem::discriminant(b),
         _ => true,
     }
 }
