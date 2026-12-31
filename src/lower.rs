@@ -944,6 +944,10 @@ impl<'p> Lw<'p> {
         // Rustc said which function it is.
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
+        // `i64::try_from(small)`, which cannot fail.
+        if let (Some(k), true, 1) = (&site, s.last().is_some_and(|n| n == "try_from"), c.args.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
+            let mut a = self.args(&c.args, &[]); if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
+        } }
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none() || k.which.is_some()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
         // `iter::repeat(x)` is ours, whatever `x` is.
         let at = if site.as_ref().map_or(false, |s| s.exact().is_some()) { self.p.outside(self.module, &s) } else { String::new() };
@@ -975,12 +979,8 @@ impl<'p> Lw<'p> {
         let t = self.ty_at(&s[..s.len() - 1]);
         let hint = p.path.segments[s.len() - 2].arguments.is_empty().then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
         let elem = hint.as_ref().filter(|_| t == "Box").and_then(|h| generic(h, 0)).cloned();
-        let mut a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
+        let a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
         self.mine = kind == 'i';
-        // `i64::try_from(small)`, which cannot fail.
-        if let (Some(k), "try_from", 1) = (&site, s.last().map_or("", |s| s.as_str()), a.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
-            if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
-        } }
         match self.static_call(&t, s.last().unwrap(), a, hint.as_ref()) {
             N::Method(r, m, n, a, h, w) if of_std && w.to == To::Any => N::Method(r, m, n, a, h, Who::is(To::Std)),
             // Unless an alias or a type of ours is behind that name.

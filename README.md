@@ -124,7 +124,23 @@ The first look is the one that counts. These five were new, and nothing had been
 | Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
 | Too slow for the time limit | 2 |
 
-What failed there is fixed. These are 21 projects now, at commit bc65a2c:
+What failed there is fixed. Two more were new when the macros of a project became live, and both are
+full of them:
+
+| First look at | serde_json | num-bigint |
+|---|---|---|
+| Functions reached | 500 | 1,300 |
+| Right | 419 | 1,067 |
+| Refused before running, so they would be compiled | 71 | 202 |
+| Got stuck and started over as compiled code | 4 | 8 |
+| Failed | 6 | 17 |
+| Too slow for the time limit | 0 | 6 |
+
+What failed in serde_json is fixed. num-bigint is not done: with everything interpreted at once,
+67 of its 170 tests fail, and some of that are wrong results without a word (issue #30). So be
+careful with code that calculates in the memory of a type of its own.
+
+These are 22 projects now, at commit bc65a2c:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -149,6 +165,7 @@ What failed there is fixed. These are 21 projects now, at commit bc65a2c:
 | algorithms | 1,246 | 1,068 | 168 | 10 |
 | exercism | 404 | 385 | 14 | 5 |
 | zero2prod | 70 | 53 | 17 | 0 |
+| serde_json | 1 | 1 | 0 | 0 |
 | **all** | **6,650** | **5,731** | **888** | **31** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
@@ -311,7 +328,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - What the check misses shows when the code runs. Mostly the function starts over as
   compiled code. If it had already changed something, that one call panics, and the next
   one gets the compiled version. A wrong result without a word, or a crash, is possible too:
-  none in the projects above, but code differs.
+  none in the 22 projects above, but in num-bigint there are some.
 - A function that returns a `&mut` to a text or a number is compiled: the interpreter has a copy
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that

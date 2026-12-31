@@ -108,6 +108,6 @@ Requires Rust 1.97 or 1.101. Uses `RUSTC_BOOTSTRAP` for unstable features (`spec
 GitHub Actions runs on every PR:
 - `check.yml`: Build + `./check.sh` on Ubuntu and Windows, memory checks (valgrind), std tests
 - `macos.yml`: macOS-specific checks
-- `projects.yml`: Real-world project compatibility tests (21 crates)
+- `projects.yml`: Real-world project compatibility tests (22 crates)
 
 All checks must pass before merging.

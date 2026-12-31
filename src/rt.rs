@@ -1493,6 +1493,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
     let bare = |k: usize| Sight { own: false, ..theirs(k) };
     // The interpreter goes over things itself.
     let missing = |n: &str| generic && !crate::lower::has_method("iter_method", n) && !own_has(n) && !(ours && p.fnames.keys().any(|k| k.rsplit("::").next().map_or(false, |k| k.split('@').next() == Some(n)))) && (not.contains(&n) || g.locals.values().any(|l| l.0.contains(&n)));
+    let maps_iter = p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).sites().any(|s| s.kind == 'i' && crate::sure::of_a_map(&s.ret)));
     let closed = |t: &u32| p.types.get(*t as usize).map_or(false, |t| g.closed.contains(&*t.key));
     let me = p.fns[id].self_ty.as_ref().and_then(|t| p.tnames.get(t)).map_or(false, closed) && matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_)));
     let mut c = lower_fn(p, &p.fns[id]);
@@ -1558,6 +1559,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !g.fields.contains_key(&*f.name) && { let mut l = p.types.iter().filter(|t| t.src.is_some() && t.variants.iter().any(|v| v.fields.iter().any(|x| **x == *f.name))).peekable(); l.peek().is_some() && l.all(|t| g.closed.contains(&*t.key)) } => bad = Some(format!("uses `.{}` of a type that cannot be looked into", f.name)),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if !makes.contains(t) && { makes.push(*t); false } => {}
+            // `Keys { iter: self.map.keys() }`: what goes over a map is something else here, and nobody can make the real one of that.
+            N::Struct(t, ..) | N::Data(t, ..) if maps_iter && { let t = &p.types[*t as usize]; t.variants.iter().any(|v| v.ftypes.iter().any(|x| crate::sure::of_a_map(&quote::ToTokens::to_token_stream(&p.unfold(&t.module, x)).to_string()))) } => bad = Some(format!("makes a `{}` that goes over a map", p.types[*t as usize].key)),
             N::Struct(t, ..) | N::Data(t, ..) if p.types[*t as usize].variants.iter().any(|v| v.ftypes.iter().any(|t| matches!(t, syn::Type::Ptr(_)))) => bad = Some(format!("makes a `{}`, which holds a raw pointer", p.types[*t as usize].key)),
             N::Assign(crate::lower::Pl::Field(_, f), _) if p.types.iter().any(|t| t.variants.iter().any(|v| v.fields.iter().zip(&v.ftypes).any(|(n, t)| **n == *f.name && matches!(t, syn::Type::Ptr(_))))) => bad = Some(format!("sets `.{}`, which is a raw pointer", f.name)),
             // `self.escape = plain;`: compiled code wants an address there, and an interpreted function has none.

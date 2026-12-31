@@ -122,6 +122,13 @@ pub fn kind_of(c: std::borrow::Cow<'_, str>) -> (bool, usize) { (matches!(c, std
 pub struct Key<'a> { text: std::borrow::Cow<'a, str> }
 impl Key<'_> { pub fn kind(self) -> (bool, usize) { kind_of(self.text) } }
 pub fn key_kinds(l: &BTreeMap<String, u8>) -> Vec<(bool, usize)> { use std::borrow::Cow; let own = String::from("own"); let mut out: Vec<_> = l.keys().map(|k| Key { text: Cow::Borrowed(&**k) }.kind()).collect(); out.push(Key { text: Cow::Borrowed(&own) }.kind()); out.push(kind_of(Cow::Owned(own))); out }
+/// A type of ours around what goes over a map.
+type Inside<'a> = std::collections::btree_map::Iter<'a, String, u32>;
+pub struct Pairs<'a> { it: Inside<'a> }
+impl<'a> Iterator for Pairs<'a> { type Item = (&'a str, u32); fn next(&mut self) -> Option<(&'a str, u32)> { self.it.next().map(|(k, n)| (k.as_str(), *n)) } }
+pub struct Stock(BTreeMap<String, u32>);
+impl Stock { pub fn pairs(&self) -> Pairs<'_> { Pairs { it: self.0.iter() } } pub fn all(&self) -> u32 { self.pairs().map(|x| x.1).sum() } }
+pub fn order(a: f32, b: f32) -> (Option<std::cmp::Ordering>, Result<bool, std::convert::Infallible>, std::cmp::Ordering) { (a.partial_cmp(&b), TryFrom::try_from(a < b), a.total_cmp(&b)) }
 /// A set of flags, with all that a macro gives it.
 macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
@@ -192,5 +199,7 @@ mod tests {
     #[test] fn t_nested() { let a = Nest { n: 3, inside: None }; assert_eq!(nested(2), (6, 9, 19, 15, Nest { n: 9, inside: Some(std::rc::Rc::new(a)) })); }
     #[test] fn t_reads() { assert_eq!(reads("ab".into()), [(6, true), (0, true), (20, false), (20, false), (40, false)]); }
     #[test] fn t_key_kinds() { assert_eq!(key_kinds(&tree! { "ab" => 1u8, "c" => 2 }), [(true, 2), (true, 1), (true, 3), (false, 3)]); }
+    #[test] fn t_stock() { let s = Stock(tree! { "a" => 1u32, "b" => 5 }); assert_eq!((s.all(), s.pairs().last()), (6, Some(("b", 5)))); }
+    #[test] fn t_order() { assert_eq!((order(1.0, 2.0), order(f32::NAN, 1.0)), ((Some(std::cmp::Ordering::Less), Ok(true), std::cmp::Ordering::Less), (None, Ok(false), std::cmp::Ordering::Greater))); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

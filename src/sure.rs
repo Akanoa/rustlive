@@ -74,6 +74,11 @@ pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ p
 pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>> }
 
 /// The last name of a path as rustc prints it.
+/// `std::collections::btree_map::Keys<'_, String, u8>`, as rustc writes it, or as it is in the source.
+pub fn of_a_map(t: &str) -> bool {
+    let t: String = t.chars().filter(|c| !c.is_whitespace()).collect(); let t = t.split('<').next().unwrap_or(""); let mut l = t.rsplit("::");
+    let (n, m) = (l.next().unwrap_or(""), l.next().unwrap_or("")); matches!(m, "btree_map" | "hash_map" | "btree_set" | "hash_set") && matches!(n, "Iter" | "IterMut" | "IntoIter" | "Keys" | "Values" | "ValuesMut" | "IntoKeys" | "IntoValues" | "Range" | "RangeMut")
+}
 /// The name at the end of a path. `add#2` is the second `add`, and `fmt@Debug` that of a trait.
 pub fn last(path: &str) -> &str {
     // One of ours: `value::Kind::from@value::Value`.
