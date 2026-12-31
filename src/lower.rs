@@ -331,7 +331,7 @@ impl<'p> Lw<'p> {
         match name { "None" => return Ok(Some((OPTION, 0))), "Some" => return Ok(Some((OPTION, 1))), "Ok" => return Ok(Some((RESULT, 0))), "Err" => return Ok(Some((RESULT, 1))), _ => {} }
         let far = |m: &str, path: &str| { let i = self.p.kin_at(m, &path.split("::").map(String::from).collect::<Vec<_>>())?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
         let l: Vec<(u32, u32)> = self.p.types.iter().enumerate().skip(3).filter(|t| t.1.is_enum && !t.1.kin).filter_map(|(t, ty)| ty.variants.iter().position(|v| v.name == name).map(|v| (t as u32, v as u32))).collect();
-        let is = |t: u32, path: &str| { if self.of_others(path) { return false; } let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
+        let is = |t: u32, path: &str| { if self.p.types[t as usize].src.is_some() && self.of_others(path) { return false; } let n = path.rsplit("::").next().unwrap(); let t = &self.p.types[t as usize]; t.key == self.ty_of(n) || t.name == n };
         for m in self.p.around(self.module) {
             if let Some(u) = self.p.uses.get(m).and_then(|u| u.get(name)) { let e = u.rsplit_once("::").map_or("", |x| x.0); if let Some(x) = far(m, e) { return Ok(Some(x)); } return Ok(l.iter().find(|x| is(x.0, e)).copied()); }
             if let Some(g) = self.p.globs.get(m) { let v: Vec<_> = l.iter().filter(|x| g.iter().any(|g| is(x.0, g))).copied().chain(g.iter().filter_map(|g| far(m, g))).collect(); match v.as_slice() { [] => {} [x] => return Ok(Some(*x)), _ => return Err(()) } }
@@ -348,7 +348,7 @@ impl<'p> Lw<'p> {
         // A type that is not in scope at all is no reason either.
         let far = self.p.distance(self.module, name).unwrap_or(usize::MAX);
         for m in self.p.around(self.module).take(far) {
-            let of = |path: &str| { let i = self.p.kin_at(self.module, &path.split("::").map(String::from).collect::<Vec<_>>()).or_else(|| if self.of_others(path) { None } else { self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap()) })?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
+            let of = |path: &str| { let i = self.p.kin_at(self.module, &path.split("::").map(String::from).collect::<Vec<_>>()).or_else(|| self.p.resolve_ty(self.module, path.rsplit("::").next().unwrap()).filter(|i| self.p.types[*i as usize].src.is_none() || !self.of_others(path)))?; let t = &self.p.types[i as usize]; if !t.is_enum { return None; } t.variants.iter().position(|v| v.name == name).map(|v| (i, v as u32)) };
             if let Some(v) = self.p.uses.get(m).and_then(|u| u.get(name)).and_then(|u| of(u.rsplit_once("::")?.0)) { return Some(v); }
             if let Some(v) = self.p.globs.get(m).and_then(|g| g.iter().find_map(|g| of(g))) { return Some(v); }
         }

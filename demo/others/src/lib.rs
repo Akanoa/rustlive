@@ -72,6 +72,7 @@ fn painted(s: &str, loud: bool) -> String { use ansi_term::{Color::*, Style}; le
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Color { Red, Blue, Other }
 impl Color { fn theirs(self) -> ansi_term::Color { match self { Color::Red => ansi_term::Color::Red, Color::Blue => ansi_term::Color::Blue, Color::Other => ansi_term::Color::Fixed(9) } } }
+fn first_of_two<T: Ord>(a: T, b: T) -> (T, bool) { use std::cmp::Ordering::{self, *}; let o: Ordering = a.cmp(&b); match o { Less => (a, false), Equal => (a, true), Greater => (b, false) } }
 /// `skip` is something that the interpreter does itself, and `all_of` something that it cannot do.
 fn all_of(l: impl IntoIterator<Item = impl Into<String>>) -> usize { let l: Vec<String> = l.into_iter().map(|x| x.into()).collect(); match &l[..] { [a, .., b] if a == b => 100, _ => l.len() } }
 fn without_first(l: &str) -> usize { all_of(l.split(' ').skip(1)) }
@@ -95,5 +96,6 @@ mod tests {
     #[test] fn logged() { log::set_logger(&Keep).unwrap(); log::set_max_level(log::LevelFilter::Info); assert_eq!(inside::work(3), 4); assert_eq!(*LINES.lock().unwrap(), ["WARN others::inside: 3 is a lot", "INFO mine: n = 3"]); }
     #[test] fn colors() { assert_eq!((painted("a", false), painted("b", true)), ("\u{1b}[48;5;7;36ma\u{1b}[0m".into(), "\u{1b}[1;48;5;7;31mb\u{1b}[0m".into())); assert_eq!((color(0), color(9)), (ansi_term::Color::Red, ansi_term::Color::Fixed(9))); }
     #[test] fn of_the_same_name() { assert_eq!([Color::Red, Color::Blue, Color::Other].map(|c| c.theirs()), [ansi_term::Color::Red, ansi_term::Color::Blue, ansi_term::Color::Fixed(9)]); assert_eq!((without_first("x a b a"), without_first("x a b"), without_first("x")), (100, 2, 0)); }
+    #[test] fn orderings() { assert_eq!((first_of_two(2, 1), first_of_two("a", "b"), first_of_two('c', 'c')), ((1, false), ("a", false), ('c', true))); }
     #[test] fn boxed() { let m = things(1); let said = |i: u8| format!("{:?}", m.get(&i).unwrap().value()); assert_eq!((said(1), said(2), said(7), said(8), m.len()), ("Style { bold }".into(), "Red".into(), "Warn".into(), "8".into(), 4)); }
 }
