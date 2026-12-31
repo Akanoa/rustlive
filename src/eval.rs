@@ -78,7 +78,7 @@ pub struct In { /** No other one of this thread has it, also after this one is g
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
-fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(n, T::Lit)) => V::Int(*n, *t), (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
+fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(_, T::Lit)) => { let mut new = new; new.typed(*t); new } (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
 /// Where a number, say, of the interpreter is.
@@ -101,6 +101,8 @@ fn fast(op: Op, x: i64, tx: T, y: i64, ty: T) -> Option<V> {
             _ => return None,
         });
     }
+    // `index == !0`
+    if (x | y) < 0 && !t.signed() { return None; }
     let fit = |r: i64| if (t == T::I32 && r as i32 as i64 == r) || (t == T::U32 && r as u32 as i64 == r) || matches!(t, T::I64 | T::Isize) { Some(V::Int(r, t)) } else { None };
     match op {
         Op::Lt => Some(V::Bool(x < y)), Op::Le => Some(V::Bool(x <= y)), Op::Gt => Some(V::Bool(x > y)), Op::Ge => Some(V::Bool(x >= y)), Op::Eq => Some(V::Bool(x == y)), Op::Ne => Some(V::Bool(x != y)),
@@ -183,7 +185,7 @@ impl In {
         let c = self.code(id);
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
-        for (i, t) in c.coerce.iter().enumerate() { if let Some(t) = t { if let Some(V::Int(_, k @ T::Lit)) = self.stack.get_mut(nb + i) { *k = *t; } } }
+        for (i, t) in c.coerce.iter().enumerate() { if let (Some(t), Some(v)) = (t, self.stack.get_mut(nb + i)) { v.typed(*t); } }
         // `same(&atom)`, with a `name: &str` in there.
         for i in &c.texts { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::Ext(x) = v { if x.vt.text.is_some() { if let Some(s) = crate::rt::str_arg(v) { *v = V::Str(s); } } } } }
         for i in &c.small { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::F(x) = v { *v = V::F32(*x as f32); } } }
@@ -199,7 +201,7 @@ impl In {
         self.base = old;
         self.depth -= 1;
         let mut v = match r { Ok(v) => v, Err(e) => match *e { Ctl::Return(v) => v, Ctl::Unsupported(s) if !s.ends_with(')') || !s.contains("(in `") => return un(format!("{s} (in `{}`)", self.p.fns[id as usize].key)), e => return Err(Box::new(e)) } };
-        if let (Some(t), V::Int(_, k @ T::Lit)) = (c.ret, &mut v) { *k = t; }
+        if let Some(t) = c.ret { v.typed(t); }
         Ok(v)
     }
     /// `self.items.iter().filter(|x| x.tag == tag)` is a result with a closure in it, and runs
@@ -658,7 +660,7 @@ impl In {
             }
             N::LetSlot(s, e, t) => {
                 let mut v = self.ev(e)?;
-                if let (Some(t), V::Int(_, k @ T::Lit)) = (t, &mut v) { *k = *t; }
+                if let Some(t) = t { v.typed(*t); }
                 let i = self.base + *s as usize; self.stack[i] = v; Ok(V::Unit)
             }
             N::AndAnd(a, b) => Ok(V::Bool(self.truth(a)? && self.truth(b)?)),
@@ -715,7 +717,7 @@ impl In {
             }
             N::LetSlot(s, e, t) => {
                 let mut v = self.ev(e)?;
-                if let (Some(t), V::Int(_, k @ T::Lit)) = (t, &mut v) { *k = *t; }
+                if let Some(t) = t { v.typed(*t); }
                 let i = self.base + *s as usize; self.stack[i] = v; V::Unit
             }
             N::Assign(p, e) => { let v = self.ev(e)?; self.store(p, v)?; V::Unit }
@@ -821,6 +823,7 @@ impl In {
                 return Err(Box::new(Ctl::Return(err(e))));
             }
             N::NewStr(s) => string(&**s),
+            N::Once(c, n) => match c.get() { Some(v) => v.clone(), None => { let v = self.ev(n)?; c.get_or_init(|| v).clone() } },
             N::Data(t, v, a) => { let mut f = Vec::with_capacity(a.len()); for x in a { f.push(self.ev(x)?); } data(*t, *v, f) }
             N::Struct(t, v, fs, rest) => {
                 let k = self.p.types[*t as usize].variants[*v as usize].fields.len();
@@ -828,7 +831,7 @@ impl In {
                 if let Some(r) = rest { let r = self.evd(r)?; if let V::D(d) = &r { f.clone_from(&d.f.borrow()); } }
                 for (i, e) in fs {
                     let mut x = self.ev(e)?;
-                    if let V::Int(_, k @ T::Lit) = &mut x { if let syn::Type::Path(p) = &self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize] { if let Some(t) = p.path.get_ident().and_then(|i| T::parse(&i.to_string())) { *k = t; } } }
+                    if let V::Int(_, T::Lit) = &x { if let syn::Type::Path(p) = &self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize] { if let Some(t) = p.path.get_ident().and_then(|i| T::parse(&i.to_string())) { x.typed(t); } } }
                     f[*i as usize] = x;
                 }
                 data(*t, *v, f)
@@ -853,7 +856,7 @@ impl In {
                 let r = self.ev(&n);
                 self.base = old; self.stack.truncate(nb);
                 let mut v = r?;
-                if let (V::Int(_, k @ T::Lit), Some(t)) = (&mut v, T::parse(&ty_name(&self.p.globals[i].ty))) { *k = t; }
+                if let Some(t) = T::parse(&ty_name(&self.p.globals[i].ty)) { v.typed(t); }
                 *self.p.globals[i].val.borrow_mut() = Some(v.clone()); v
             }
             N::Default(t) => return self.default(t),
@@ -916,6 +919,8 @@ impl In {
                     };
                     return match r { Some(r) => Ok(V::Int(r as i64, t)), None => overflow(op) };
                 }
+                // `index == !0`
+                let (x, y) = if (x | y) < 0 && !t.signed() && !matches!(op, Shl | Shr) { (t.wrap(x as i128), t.wrap(y as i128)) } else { (x, y) };
                 let r = match op {
                     Add => x.checked_add(y), Sub => x.checked_sub(y), Mul => x.checked_mul(y), Div => x.checked_div(y), Rem => x.checked_rem(y),
                     // `!1` that meets a `u8` here.

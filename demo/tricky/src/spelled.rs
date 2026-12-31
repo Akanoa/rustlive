@@ -136,6 +136,17 @@ pub trait Sums { type Bits: Hex + PartialEq + Copy; fn bits(&self) -> Self::Bits
 impl Sums for Vec<u8> { type Bits = u8; fn bits(&self) -> u8 { self.iter().sum() } }
 pub fn handed<B: Sums>(b: &B, mut to: impl std::fmt::Write) -> std::fmt::Result { let n = b.bits(); if n != B::Bits::EMPTY { to.write_str("0x")?; n.hex(to)?; } Ok(()) }
 pub fn hexed(l: &[&[u8]]) -> String { let mut out = String::new(); for l in l { handed(&l.to_vec(), &mut out).unwrap(); out.push('.'); } out }
+/// `!0` is all the bits of whatever type it turns out to have.
+#[derive(Clone, Copy, Debug, PartialEq)] pub struct Spot { index: u16, hash: u32 }
+impl Spot { pub fn nowhere(&self) -> bool { self.index == !0 } pub fn none() -> Spot { Spot { index: !0, hash: !0 } } pub fn after(&self) -> bool { self.hash < !1 && !0 != self.index } }
+pub fn halves(m: u32) -> (u32, u32) { (m & (!0 >> 1), m.min(!0 / 2)) }
+pub fn halved(s: &Spot, l: &[u16]) -> (u32, usize, u16, u32, usize) { (s.hash & (!0 >> 1), l.len().min(!0 / 2), l[0] ^ (!0 >> 9), s.hash.max(!0 >> 3), l.len().max(!0 % 7)) }
+/// Refused: nothing here says how many bits that has.
+pub fn low(s: &Spot) -> bool { s.index < !0 % 10 }
+pub fn kept_bits(m: u32, by: u32) -> u32 { let mut mask = !0; mask >>= by; mask & m }
+pub fn all_bits(m: u32, by: u32) -> [u32; 2] { let all = !0; [m & all >> by, all - m] }
+pub fn left_bits(m: u8) -> Option<u8> { let mut l = !0; for i in 0..3 { l ^= 1 << i; } if l > m { Some(l - m) } else { None } }
+pub fn seen(l: &[u16]) -> usize { l.iter().filter(|x| **x != !0).count() + l.iter().filter(|x| matches!(**x, u16::MAX)).map(|x| (*x).max(!7) as usize).sum::<usize>() }
 /// Several operators of one generic type, taken by a function that only knows a `T`.
 #[derive(Clone, Copy, Debug, PartialEq)] pub struct Time<Z> { at: i64, zone: Z }
 #[derive(Clone, Copy)] pub struct Step(i64); #[derive(Clone, Copy)] pub struct Days(i64);
@@ -219,5 +230,10 @@ mod tests {
     #[test] fn t_order() { assert_eq!((order(1.0, 2.0), order(f32::NAN, 1.0)), ((Some(std::cmp::Ordering::Less), Ok(true), std::cmp::Ordering::Less), (None, Ok(false), std::cmp::Ordering::Greater))); }
     #[test] fn t_handed() { let mut out = String::from("<"); handed(&vec![200u8, 1], &mut out).unwrap(); assert_eq!((out.as_str(), hexed(&[&[1, 9], &[], &[16]])), ("<0xc9", "0xa..0x10.".into())); }
     #[test] fn t_times() { assert_eq!((times(107), times(104)), ([110, 84].map(|at| Time { at, zone: 'z' }).to_vec(), [100, 81].map(|at| Time { at, zone: 'z' }).to_vec())); assert_eq!(clock(7, 45), Ok("07:45".into())); }
+    #[test] fn t_all_bits() {
+        let s = Spot { index: 3, hash: 4 }; assert_eq!((s.nowhere(), Spot::none().nowhere(), s.after(), Spot::none().after(), Spot::none()), (false, true, true, false, Spot { index: 65535, hash: u32::MAX }));
+        assert_eq!((halves(u32::MAX), halves(5)), ((u32::MAX / 2, u32::MAX / 2), (5, 5))); assert_eq!(halved(&Spot { index: 5, hash: u32::MAX }, &[1]), (u32::MAX / 2, 1, 126, u32::MAX, 1)); assert_eq!(halved(&Spot { index: 4, hash: 9 }, &[1]), (9, 1, 126, u32::MAX >> 3, 1)); assert!(low(&Spot { index: 4, hash: 9 }) && !low(&Spot { index: 5, hash: 9 })); assert_eq!(kept_bits(u32::MAX, 4), 0x0fff_ffff); assert_eq!(all_bits(0xffff_0000, 4), [0x0fff_0000, 0xffff]);
+        assert_eq!((left_bits(8), left_bits(250)), (Some(240), None)); assert_eq!(seen(&[1, 65535, 2]), 2 + 65535);
+    }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

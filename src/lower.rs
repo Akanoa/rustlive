@@ -100,6 +100,8 @@ pub enum N {
     Struct(u32, u32, Vec<(u32, N)>, Option<Box<N>>),
     Data(u32, u32, Vec<N>),
     Array(Vec<N>, bool),
+    /// `&Color::Red`: rustc makes one of them for the whole program, and so do we.
+    Once(std::cell::OnceCell<V>, Box<N>),
     Repeat(Box<N>, Box<N>, bool),
     Closure(Rc<CloCode>, Vec<u32>),
     Range(Option<Box<N>>, Option<Box<N>>, bool),
@@ -127,6 +129,11 @@ struct Lw<'p> { /** See `Known`. */ own: std::collections::HashSet<(usize, usize
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
+fn fixed(n: &N) -> bool { match n { N::Const(_) | N::Once(..) => true, N::Data(_, _, l) | N::Array(l, _) => l.iter().all(fixed), N::Struct(_, _, l, None) => l.iter().all(|n| fixed(&n.1)), N::Repeat(a, b, _) => fixed(a) && fixed(b), _ => false } }
+fn once(n: N) -> N { if matches!(n, N::Data(..) | N::Array(..) | N::Struct(..) | N::Repeat(..)) && fixed(&n) { N::Once(Default::default(), bx(n)) } else { n } }
+fn plain(n: &N) -> bool { matches!(n, N::Const(V::Int(_, T::Lit))) }
+/// A number like `!0` or `!0 - 1` that still has no type.
+fn loose(n: &N) -> bool { match n { N::Not(a) => plain(a) || loose(a), N::Neg(a) => loose(a), N::Bin(Op::Shl | Op::Shr, a, _) => loose(a), N::Bin(Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge, ..) => false, N::Bin(_, a, b) => loose(a) && (loose(b) || plain(b)) || plain(a) && loose(b), _ => false } }
 fn fref(s: &str) -> FieldRef { FieldRef { name: Rc::from(s), cache: Cell::new((u32::MAX, 0)) } }
 fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 
@@ -139,7 +146,7 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
     f(n);
     let mut all = |l: &[N]| l.iter().for_each(|n| walk(n, f));
     match n {
-        N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Step(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
+        N::Once(_, a) | N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Step(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
         N::Bin(_, a, b) | N::AndAnd(a, b) | N::OrOr(a, b) | N::Index(a, b) | N::Part(a, b) | N::Repeat(a, b, _) | N::While(_, a, b) | N::For(_, _, a, _, b) => { walk(a, f); walk(b, f) }
         N::Assign(p, a) | N::OpAssign(_, p, a) => { place(p, f); walk(a, f) }
         N::RefMut(p) => place(p, f),
@@ -613,7 +620,7 @@ impl<'p> Lw<'p> {
                 _ => N::Unsupported("operator".into()),
             },
             Expr::Reference(r) if r.mutability.is_none() && self.derefs(crate::sure::start(r), crate::sure::finish(r)).is_some() => { let x = self.raw(&r.expr); N::Call(self.derefs(crate::sure::start(r), crate::sure::finish(r)).unwrap(), vec![x], None) }
-            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
+            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { once(self.raw(&r.expr)) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; once(self.e(&r.expr, h)) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
             Expr::If(i) => {
@@ -723,6 +730,8 @@ impl<'p> Lw<'p> {
         let h = if cmp { None } else { h };
         let l = if cmp { self.raw(&b.left) } else { self.e(&b.left, h) };
         let r = if cmp { self.raw(&b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
+        // `x < !0 % 10`: only rustc knows how many bits that has.
+        if match op { Op::Shr => loose(&l), Op::Div | Op::Rem => loose(&l) && (loose(&r) || plain(&r)) || plain(&l) && loose(&r), _ => false } { return N::Unsupported("`!0` of a type that is not written".into()); }
         N::Bin(op, bx(l), bx(r))
     }
     fn for_loop(&mut self, f: &ExprForLoop) -> N { self.within(|l| l.for_in(f)) }

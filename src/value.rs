@@ -46,6 +46,8 @@ impl T {
     }
 }
 
+/// What `!0` is depends on its type: all the bits that there are.
+impl V { #[inline] pub fn typed(&mut self, t: T) { if let V::Int(n, k @ T::Lit) = self { *k = t; if *n < 0 { *n = t.wrap(*n as i128); } } } }
 #[derive(Clone)]
 pub enum V {
     Unit,
@@ -947,7 +949,7 @@ thread_local! {
     /// The last one: it is `Copy`, so another variable with the same one has a copy, and only a reference that
     /// is given back is surely this one.
     static WENT: RefCell<std::collections::HashMap<usize, (Old, Old, bool)>> = RefCell::default();
-    static WENT_ANY: Cell<bool> = const { Cell::new(false) };
+    static WENT_ANY: Cell<bool> = const { Cell::new(false) }; static WENT_LEFT: Cell<usize> = const { Cell::new(0) };
 }
 /// `let a = l.last_mut()`, and before `a` is used something had to write `l` back: this is `a` now.
 #[inline(always)]
@@ -1008,7 +1010,13 @@ fn follow(old: &V, new: &V, part: bool) {
 }
 /// A function has ended, and with it whoever looked at one of those.
 #[inline]
-pub fn went_by() { if went_any() { WENT.with(|w| { let mut w = w.borrow_mut(); w.retain(|_, x| x.0.up().is_some()); WENT_ANY.with(|a| a.set(!w.is_empty())); }); } }
+pub fn went_by() { if went_any() { went_over(); } }
+/// Going through all of them is only worth it after as many calls as there are: a table with a thousand parts in use does
+/// not make each call slower.
+fn went_over() {
+    if WENT_LEFT.with(|l| { let n = l.get(); l.set(n.saturating_sub(1)); n > 0 }) { return; }
+    WENT.with(|w| { let mut w = w.borrow_mut(); w.retain(|_, x| x.0.up().is_some()); WENT_ANY.with(|a| a.set(!w.is_empty())); WENT_LEFT.with(|l| l.set(if w.len() < 16 { 0 } else { w.len() })); });
+}
 /// Puts new contents into objects the interpreter already holds.
 pub fn graft(old: &V, new: V) {
     let _o = Older(OLD.with(|o| o.replace(true)));
