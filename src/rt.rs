@@ -330,6 +330,7 @@ pub(crate) fn cell(v: &V) -> Option<V> {
         V::Str(_) => Ext::own(leak(v)?, <&'static str as Known>::VT),
         V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f), V::F32(f) => at!(f32, *f),
         V::Int(n, t) => match t { T::I8 => at!(i8, *n), T::I16 => at!(i16, *n), T::I32 => at!(i32, *n), T::I64 => at!(i64, *n), T::Isize => at!(isize, *n), T::U8 => at!(u8, *n), T::U16 => at!(u16, *n), T::U32 => at!(u32, *n), T::U64 => at!(u64, *n), T::Usize => at!(usize, *n), T::Lit => return None },
+        #[cfg(feature = "live")]
         V::Range(r) if !r.2 => {
             let (V::Int(a, t), V::Int(b, u)) = (&r.0, &r.1) else { return None };
             macro_rules! at { ($t:ty) => { Ext::own((*a as $t)..(*b as $t), <std::ops::Range<$t> as crate::any::Shape>::TABLE) } }
@@ -583,6 +584,9 @@ thread_local! {
 /// What this thread has for the current crate.
 fn mine<X>(l: &mut Vec<Option<X>>) -> &mut Option<X> { let i = cur(); if l.len() <= i { l.resize_with(i + 1, || None); } &mut l[i] }
 /// `range.start += 1` with a `range: &mut Range<usize>` of the app.
+#[cfg(not(feature = "live"))]
+fn ranges(_: &mut Reg) {}
+#[cfg(feature = "live")]
 fn ranges(g: &mut Reg) {
     use std::ops::{Range, RangeFrom, RangeTo};
     macro_rules! all { ($($t:ty)*) => { $(
