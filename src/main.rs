@@ -136,18 +136,29 @@ fn told(a: &[String]) -> Vec<String> {
     if args[0] == "test" && !args.iter().take_while(|a| *a != "--").any(|a| ["--lib", "--bin", "--test", "--example", "--doc", "--all-targets"].iter().any(|x| a.starts_with(x))) { args.insert(1, "--tests".into()); }
     args
 }
+/// Cargo for the copy, which builds where we do. What it starts may call cargo as well: `cargo run --example ..` in a test.
+/// For the copy, where tests start, that has to be the same. For the project itself it is as always, so nothing of ours is
+/// in the environment.
+fn cargo(ws: &Ws, a: &[String], keep: &Path) -> std::process::Command {
+    let (app, target) = (ws.out.join("app"), ws.out.join("target")); let text = |p: &Path| format!("{:?}", p.display().to_string());
+    let (f, says) = (app.join(".cargo/config.toml"), format!("[build]\ntarget-dir = {}\nrustc-workspace-wrapper = {}\n", text(&target), text(keep)));
+    if std::fs::read_to_string(&f).ok().as_ref() != Some(&says) { let _ = std::fs::create_dir_all(app.join(".cargo")).and_then(|_| std::fs::write(&f, &says)); }
+    let mut args = told(a); args.splice(1..1, ["--target-dir".into(), target.display().to_string()]);
+    let mut c = std::process::Command::new("cargo");
+    c.current_dir(app.join(&ws.main().at)).env_remove("RUSTC_WORKSPACE_WRAPPER").args(args); c
+}
 /// What this thread starts gets the time that others leave. Everywhere else, that would be the whole program.
 fn behind() { #[cfg(target_os = "linux")] { extern "C" { fn nice(n: i32) -> i32; } unsafe { nice(10); } } }
 /// Tests that are there already, with what was edited since. An error is why that is not enough.
 fn tests(ws: &Arc<Ws>, a: &[String], keep: &Path) -> Result<i32, String> {
     let (base, same) = rustlive::quick::only_functions(ws, &rustlive::gen::who())?;
-    let (out, flag) = (&ws.out, ws.out.join("untested"));
+    let flag = ws.out.join("untested");
     let ran = flag.with_extension("ran");
     for f in [&flag, &ran] { let _ = std::fs::remove_file(f); }
     // The interpreter does not check types. rustc does, at the same time.
     let look = { let ws = ws.clone(); std::thread::spawn(move || if same { Ok(()) } else { behind(); ws.look().map(|_| ()) }) };
-    let mut c = std::process::Command::new("cargo");
-    c.current_dir(out.join("app").join(&ws.main().at)).args(told(a)).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", keep).env("LIVE_TEST", &flag).env("LIVE_BASE", &base).stderr(std::process::Stdio::piped());
+    let mut c = cargo(ws, a, keep);
+    c.env("LIVE_TEST", &flag).env("LIVE_BASE", &base).stderr(std::process::Stdio::piped());
     if std::io::IsTerminal::is_terminal(&std::io::stderr()) && std::env::var_os("CARGO_TERM_COLOR").is_none() { c.env("CARGO_TERM_COLOR", "always"); }
     let mut c = c.spawn().map_err(|e| e.to_string())?;
     // What cargo has to say about tests that ended for a build is of no interest.
@@ -197,8 +208,7 @@ fn hybrid(a: &[String]) -> i32 {
     for (d, why) in &ws.others { eprintln!("[rustlive] {} is not live: {why}", d.strip_prefix(&ws.root).unwrap_or(d).display()); }
     if a[1] == "run" { return supervise(ws, &dir, &a[2..]); }
     let keep = match ws.keeper(false) { Ok(k) => k, Err(e) => { eprintln!("[rustlive] {e}"); return 1; } };
-    let out = &ws.out;
-    std::process::Command::new("cargo").current_dir(out.join("app").join(&ws.main().at)).args(told(&a[1..])).env("CARGO_TARGET_DIR", out.join("target")).env("RUSTC_WORKSPACE_WRAPPER", &keep).status().map_or(1, |s| s.code().unwrap_or(1))
+    cargo(&ws, &a[1..], &keep).status().map_or(1, |s| s.code().unwrap_or(1))
 }
 
 fn real() -> i32 {

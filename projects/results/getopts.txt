@@ -1,9 +1,11 @@
-# 31 right, 2 refused
+# 37 right, 2 refused
 # all at once: 61 right
 right lib::Matches::free_trailing_start
 right lib::Matches::opt_count
 right lib::Matches::opt_default
 right lib::Matches::opt_defined
+right lib::Matches::opt_get
+right lib::Matches::opt_get_default
 right lib::Matches::opt_positions
 right lib::Matches::opt_present
 right lib::Matches::opt_str
@@ -12,7 +14,9 @@ right lib::Matches::opt_strs_pos
 right lib::Matches::opt_val
 right lib::Matches::opt_vals
 right lib::Matches::opts_present
+right lib::Matches::opts_present_any
 right lib::Matches::opts_str
+refused lib::Matches::opts_str_first
 right lib::Name::from_str
 right lib::Name::to_string
 right lib::OptGroup::long_to_short
@@ -23,11 +27,13 @@ right lib::Options::optflagmulti
 right lib::Options::optflagopt
 right lib::Options::optmulti
 right lib::Options::optopt
+right lib::Options::parse
 right lib::Options::parsing_style
 right lib::Options::reqopt
 right lib::Options::short_usage
-refused lib::Options::usage
+right lib::Options::usage
 refused lib::Options::usage_items
+right lib::Options::usage_with_format
 right lib::each_split_within
 right lib::find_opt
 right lib::format_option

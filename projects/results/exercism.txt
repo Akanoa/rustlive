@@ -1,5 +1,6 @@
-# 357 right, 9 refused, 5 slow
-# all at once: 1610 right, 6 slow
+# 385 right, 14 refused, 5 slow
+# all at once: 1657 right, 5 slow
+right accumulate::map
 right acronym::abbreviate
 right acronym::split_camel
 right affine_cipher::decode
@@ -7,7 +8,6 @@ right affine_cipher::decode_char
 right affine_cipher::encode
 right affine_cipher::encode_char
 right affine_cipher::modular_multiplicative_inverse
-slow all at once: alphametics@alphametics/tests/alphametics.rs puzzle_with_ten_letters
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_largest_palindrome_from_four_digit_factors
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_smallest_palindrome_from_four_digit_factors
 slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_abundant_number_is_classified_correctly
@@ -29,6 +29,7 @@ right atbash_cipher::encode
 right atbash_cipher::get_transpose
 right beer_song::sing
 right beer_song::verse
+right binary_search::find
 right bob::is_question
 right bob::is_silence
 right bob::is_yelling
@@ -80,11 +81,14 @@ right collatz_conjecture::collatz
 right crypto_square::encrypt
 right custom_set::CustomSet::add
 right custom_set::CustomSet::contains
+right custom_set::CustomSet::difference
 right custom_set::CustomSet::eq
+right custom_set::CustomSet::intersection
 right custom_set::CustomSet::is_disjoint
 right custom_set::CustomSet::is_empty
 right custom_set::CustomSet::is_subset
 right custom_set::CustomSet::new
+right custom_set::CustomSet::union
 right decimal::Decimal.equalize_precision::expand
 right decimal::Decimal::equalize_precision
 right decimal::Decimal::fmt@Display
@@ -120,8 +124,11 @@ right dot_dsl::graph::graph_items::node::Node::with_attrs
 right eliuds_eggs::egg_count
 right etl::transform
 right fizzy::Fizzy::add_matcher
+right fizzy::Fizzy::apply
 right fizzy::Fizzy::apply_to
 right fizzy::Fizzy::new
+right fizzy::Matcher::new
+right fizzy::fizz_buzz
 right flower_field::Board::annotated
 right flower_field::Board::annotated_row
 right flower_field::Board::count_neighbouring_flowers_char
@@ -160,6 +167,19 @@ right kindergarten_garden::plants
 right knapsack::maximum_value
 right largest_series_product::lsp
 right leap::is_leap_year
+refused list_ops::append
+refused list_ops::append::Append::next
+refused list_ops::concat
+refused list_ops::concat::Concat::next
+refused list_ops::filter
+refused list_ops::filter::Filter::next
+right list_ops::foldl
+right list_ops::foldr
+right list_ops::length
+refused list_ops::map
+refused list_ops::map::Map::next
+refused list_ops::reverse
+refused list_ops::reverse::Reverse::next
 right luhn::is_valid
 right luhn_from::Luhn::from@String
 right luhn_from::Luhn::from@str
@@ -246,7 +266,9 @@ right poker::Rank::value
 right poker::Suit::try_from
 right poker::winning_hands
 right pov::Tree::new
-refused pov::Tree::pov_from
+right pov::Tree::path_between
+right pov::Tree::path_from
+right pov::Tree::pov_from
 right pov::Tree::pov_from_rec
 right pov::Tree::with_child
 right prime_factors::factors
@@ -270,6 +292,9 @@ right rail_fence_cipher::RailFence::next
 right rail_fence_cipher::uncons
 right raindrops::raindrops
 right react::Cell::new
+right react::ComputeCell::new
+right react::Reactor::add_callback
+right react::Reactor::create_compute
 right react::Reactor::create_input
 right react::Reactor::fire_callbacks
 right react::Reactor::new
@@ -284,15 +309,16 @@ right rectangles::TransposedArea::height
 right rectangles::TransposedArea::symbol_at
 right rectangles::TransposedArea::width
 right rectangles::count
+right rectangles::scan_connected
 right reverse_string::reverse
 right rna_transcription::Dna::into_rna
 right rna_transcription::Dna::new
 right rna_transcription::Nucleotide::from_char
 right rna_transcription::Rna::new
 right robot_name::Robot::name
-refused robot_name::Robot::reset
+right robot_name::Robot::reset
 right robot_name::RobotFactory::new
-refused robot_name::RobotFactory::new_robot
+right robot_name::RobotFactory::new_robot
 right robot_name::generate_name
 right robot_simulator::Direction::next_clockwise
 right robot_simulator::Direction::previous_clockwise
@@ -329,12 +355,15 @@ right simple_cipher::encode
 right simple_cipher::encode_random
 right simple_cipher::shift
 right simple_linked_list::Node::new
+right simple_linked_list::SimpleLinkedList::from_iter
 right simple_linked_list::SimpleLinkedList::is_empty
 right simple_linked_list::SimpleLinkedList::len
 right simple_linked_list::SimpleLinkedList::new
 right simple_linked_list::SimpleLinkedList::peek
 right simple_linked_list::SimpleLinkedList::pop
 right simple_linked_list::SimpleLinkedList::push
+right simple_linked_list::SimpleLinkedList::rev
+right simple_linked_list::Vec::from@lib::SimpleLinkedList
 right space_age::Duration::from@f64
 right space_age::Duration::from@u64
 right space_age::Earth::orbital_duration
@@ -342,6 +371,7 @@ right space_age::Jupiter::orbital_duration
 right space_age::Mars::orbital_duration
 right space_age::Mercury::orbital_duration
 right space_age::Neptune::orbital_duration
+right space_age::Planet::years_during
 right space_age::Saturn::orbital_duration
 right space_age::Uranus::orbital_duration
 right space_age::Venus::orbital_duration
@@ -354,11 +384,12 @@ right tournament::TeamResult::new
 right tournament::add_game_result
 right tournament::tally
 right tournament::write_tally
-refused triangle::Triangle::build
+right triangle::Triangle::build
 right triangle::Triangle::count_distinct_pairs
 right triangle::Triangle::is_equilateral
 right triangle::Triangle::is_isosceles
 right triangle::Triangle::is_scalene
+right triangle::Triangle::valid_sides
 right two_bucket::solve
 right twofer::twofer
 right variable_length_quantity::from_bytes
@@ -367,8 +398,9 @@ right variable_length_quantity::to_bytes_single
 right word_count::word_count
 right wordy::answer
 right wordy::apply_op
+right xorcism::Xorcism::munge
 right xorcism::Xorcism::munge_in_place
-refused xorcism::Xorcism::new
+right xorcism::Xorcism::new
 right xorcism::next_key_byte
 right yacht::collect_scores
 right yacht::get_full_house

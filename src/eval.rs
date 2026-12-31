@@ -79,6 +79,8 @@ pub struct In { /** No other one of this thread has it, also after this one is g
 fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(n, T::Lit)) => V::Int(*n, *t), (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
+/// Where a number, say, of the interpreter is.
+fn points(v: &V) -> bool { matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) }
 /// The function behind an operator.
 pub fn sign(op: Op) -> &'static str { match op { Op::Add => "add", Op::Sub => "sub", Op::Mul => "mul", Op::Div => "div", Op::Rem => "rem", Op::And => "bitand", Op::Or => "bitor", Op::Xor => "bitxor", Op::Shl => "shl", Op::Shr => "shr", Op::Eq => "eq", Op::Ne => "ne", Op::Lt => "lt", Op::Le => "le", Op::Gt => "gt", Op::Ge => "ge" } }
 fn overflow<X>(op: Op) -> R<X> {
@@ -261,7 +263,15 @@ impl In {
     /// For compiled code. A number behind a `&mut` gets a place in memory for the time of the call.
     pub fn lend(&self, v: V, back: &mut Vec<(V, V)>) -> V {
         if let V::Ext(x) = &v { if x.vt.prim && !x.shared { return v; } }
-        if !matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { return self.strip(v); }
+        // `Numbers { found: &mut found }`, with a `let mut found = false;`: that has a place for the time of the call as well.
+        if let V::D(d) = &v { if d.tid > ERROR && d.f.try_borrow().is_ok_and(|f| f.iter().any(points)) {
+            let n = d.f.borrow().len();
+            for i in 0..n {
+                let p = d.f.borrow()[i].clone(); if !points(&p) { continue; }
+                if let Some(c) = crate::rt::cell(&self.strip(p.clone())) { d.f.borrow_mut()[i] = c.clone(); back.push((p.clone(), c)); back.push((V::PField(d.clone(), i as u32), p)); }
+            }
+        } }
+        if !points(&v) { return self.strip(v); }
         let n = self.strip(v.clone());
         // It is a reference already.
         match crate::rt::cell(&n) { Some(c) => { back.push((v, c.clone())); c } None => n }
@@ -269,7 +279,7 @@ impl In {
     /// And what became of it goes back.
     pub fn back(&mut self, l: Vec<(V, V)>, got: &V) -> R<()> {
         for (to, c) in l {
-            let V::Ext(x) = &c else { continue };
+            let V::Ext(x) = &c else { if let V::PField(d, i) = &to { d.f.borrow_mut()[*i as usize] = c; } continue };
             if matches!(got, V::Ext(g) if g.is::<Fut>() || g.addr() == x.addr()) { return un("a `&mut` to a number that compiled code keeps"); }
             if let Some(n) = x.prim().or_else(|| x.span()) { let old = self.strip(to.clone()); if !crate::value::same(&n, &old) { self.write(&to, n)?; } }
         }
@@ -332,7 +342,7 @@ impl In {
         }
     }
     fn field(&self, b: &V, f: &FieldRef) -> R<(Rc<Data>, u32)> {
-        let V::D(d) = b else { return un(format!("field `{}` on this value", f.name)) };
+        let V::D(d) = b else { return un(format!("field `{}` of {}", f.name, self.type_name(b))) };
         let key = d.tid << 8 | d.var.get();
         let (k, i) = f.cache.get();
         if k == key { return Ok((d.clone(), i)); }

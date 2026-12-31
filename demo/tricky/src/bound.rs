@@ -254,6 +254,20 @@ pub struct Thrown(Failed);
 impl std::fmt::Display for Thrown { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "thrown") } }
 impl std::fmt::Debug for Thrown { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { chain_fmt(self, f) } }
 impl std::error::Error for Thrown { fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(&self.0) } }
+/// Goes on with an iterator that somebody else began.
+fn quoted<I: Iterator<Item = char>>(mut iter: &mut I) -> Result<String, usize> { let mut out = String::new(); while let Some(c) = iter.next() { match c { '"' => return Ok(out), '\\' => out.push(escaped(&mut iter)?), c => out.push(c) } } Err(out.len()) }
+fn escaped<I: Iterator<Item = char>>(iter: &mut I) -> Result<char, usize> { match iter.next() { Some('n') => Ok('\n'), Some(c) => Ok(c), None => Err(0) } }
+pub fn quotes(t: &str) -> Result<Vec<String>, usize> { let mut iter = t.chars().peekable(); let mut l = vec![]; while let Some(c) = iter.next() { if c == '"' { l.push(quoted(&mut iter)?); } else if iter.peek().is_none() { l.push(c.to_string()); } } Ok(l) }
+/// Says in `whole` what it has seen, which is a number of whoever made it.
+pub struct Counter<'a> { whole: &'a mut bool, n: &'a mut u32, by: u32 }
+pub trait Counted { fn count(&self, c: Counter<'_>) -> Result<u32, String>; }
+impl Counted for f64 { fn count(&self, c: Counter<'_>) -> Result<u32, String> { *c.whole = self.fract() == 0.0; *c.n += c.by; Ok(*self as u32) } }
+impl Counted for str { fn count(&self, c: Counter<'_>) -> Result<u32, String> { *c.n += c.by * 2; self.parse().map_err(|_| self.to_string()) } }
+pub fn count_it<T: ?Sized + Counted>(t: &T, by: u32) -> Option<(u32, bool, u32)> { let mut whole = false; let mut n = 1; let r = t.count(Counter { whole: &mut whole, n: &mut n, by }).ok()?; Some((r, whole, n)) }
+#[derive(Debug, PartialEq)] pub struct Around { by: isize, v: Vec<usize> }
+impl std::ops::Index<isize> for Around { type Output = usize; fn index(&self, i: isize) -> &usize { &self.v[(i + self.by) as usize] } }
+impl std::ops::IndexMut<isize> for Around { fn index_mut(&mut self, i: isize) -> &mut Self::Output { &mut self.v[(i + self.by) as usize] } }
+pub fn put_around(a: &mut Around, i: isize) -> usize { a[i] = 7; a[i + 1] += 2; a[i] + a[i + 1] }
 pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
 impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
@@ -395,5 +409,8 @@ mod tests {
     #[test] fn a_chain_of_errors() { let e = Thrown(Failed::Deep("x".parse::<u8>().unwrap_err().into())); assert_eq!(format!("{e:?}"), "thrown\n\nCaused by:\n\tdeep\nCaused by:\n\tinvalid digit found in string\n"); assert_eq!(format!("{:?}", Failed::Wrong("no".into())), "no\n\n"); }
     #[test] fn of_two_kinds() { #[derive(Clone)] struct Old(u8, String); struct New(String); impl PartialEq<Old> for New { fn eq(&self, o: &Old) -> bool { self.0 == o.1 } }
         let old = ["a", "b", "x", "d"].map(|t| Old(0, t.to_string())); let new = ["a", "b", "c", "c", "d"].map(|t| New(t.to_string())); let (mut x, mut y) = (0..4, 0..5); assert_eq!((anchor::<[Old], [New]>(&old, &mut x, &new, &mut y), x, y), (3, 2..3, 2..4)); }
+    #[test] fn in_quotes() { assert_eq!(quotes(r#"a "b\"c\n" d"#), Ok(vec!["b\"c\n".to_string(), "d".to_string()])); assert_eq!((quotes("\"ab"), quotes(r#""ab\"#)), (Err(2), Err(0))); }
+    #[test] fn a_number_in_a_struct() { assert_eq!((count_it(&2.0, 3), count_it(&2.5, 1), count_it("7", 2), count_it("x", 2)), (Some((2, true, 4)), Some((2, false, 2)), Some((7, false, 5)), None)); }
+    #[test] fn put_there() { let mut a = Around { by: 1, v: vec![1, 2, 3] }; assert_eq!((put_around(&mut a, -1), put_around(&mut a, 0)), (11, 12)); assert_eq!(a.v, [7, 7, 5]); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

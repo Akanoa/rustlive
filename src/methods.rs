@@ -32,7 +32,8 @@ impl In {
         let r0 = if let V::Ext(_) = &me { self.d(me.clone()) } else { me.clone() };
         // A number is where it is, for a method of ours that changes it.
         let placed = crate::value::placed(&r) && !me.is_obj(); let at = if placed { r.clone() } else { me.clone() };
-        if let Some(w) = &exact {
+        let made = matches!(&r0, V::It(_)) && (m == M::next || crate::lower::has_method("iter_method", name));
+        if let Some(w) = exact.as_ref().filter(|_| !made) {
             let mut a = self.args(an)?; let host = self.host.clone();
             if let Some(r) = host.method_bound(self, &r, w, &mut a, said) { return r; }
             let (n, tr) = name.split_once('@').map_or((&**name, None), |x| (x.0, Some(x.1)));
@@ -59,8 +60,8 @@ impl In {
             }
         }
         // `x.name()` with an `x: T`. A `&Own` is an `Own` here, and has a `name` of its own for rustc:
-        // only what was compiled for this `T` knows.
-        if matches!(who.to, To::Bound | To::Here) && self.host.bound(name) {
+        // only what was compiled for this `T` knows. An iterator that the interpreter has made goes on here.
+        if !made && matches!(who.to, To::Bound | To::Here) && self.host.bound(name) {
             let mut a = self.args(an)?; let host = self.host.clone();
             if let Some(r) = host.method_bound(self, &r, name, &mut a, said) { return r; }
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };

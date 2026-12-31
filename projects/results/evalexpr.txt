@@ -1,25 +1,35 @@
-# 151 right, 52 refused
-# all at once: 61 right
+# 225 right, 1 again, 4 refused
+# all at once: 51 right, 10 again
 right ()::try_from
 right Result::from@value::Value
 right String::try_from
+again all at once: integration@tests/integration.rs test_broken_string
+again all at once: integration@tests/integration.rs test_builtin_functions
+again all at once: integration@tests/integration.rs test_error_constructors
+again all at once: integration@tests/integration.rs test_errors
+again all at once: integration@tests/integration.rs test_escape_sequences
+again all at once: integration@tests/integration.rs test_implicit_context
+again all at once: integration@tests/integration.rs test_shortcut_functions
+again all at once: integration@tests/integration.rs test_string_escaping
+again all at once: integration@tests/integration.rs test_strings
+again all at once: integration@tests/integration.rs test_type_errors_in_binary_operators
 right bool::try_from
 right context::EmptyContext::are_builtin_functions_disabled
 right context::EmptyContext::call_function
-refused context::EmptyContext::default
+right context::EmptyContext::default
 right context::EmptyContext::get_value
 right context::EmptyContext::iter_variable_names
 right context::EmptyContext::iter_variables
 right context::EmptyContext::set_builtin_functions_disabled
 right context::EmptyContextWithBuiltinFunctions::are_builtin_functions_disabled
 right context::EmptyContextWithBuiltinFunctions::call_function
-refused context::EmptyContextWithBuiltinFunctions::default
+right context::EmptyContextWithBuiltinFunctions::default
 right context::EmptyContextWithBuiltinFunctions::get_value
 right context::EmptyContextWithBuiltinFunctions::iter_variable_names
 right context::EmptyContextWithBuiltinFunctions::iter_variables
 right context::EmptyContextWithBuiltinFunctions::set_builtin_functions_disabled
 right context::HashMapContext::are_builtin_functions_disabled
-refused context::HashMapContext::call_function
+right context::HashMapContext::call_function
 right context::HashMapContext::clear
 right context::HashMapContext::clear_functions
 right context::HashMapContext::clear_variables
@@ -29,6 +39,7 @@ right context::HashMapContext::new
 right context::HashMapContext::remove_value
 right context::HashMapContext::set_builtin_functions_disabled
 right context::HashMapContext::set_function
+right context::HashMapContext::set_value
 right error::EvalexprError::addition_error
 right error::EvalexprError::division_error
 right error::EvalexprError::expected_boolean
@@ -92,38 +103,54 @@ right f64::tanh
 refused function::Function::call
 refused function::Function::clone
 right function::Function::fmt@Debug
+right function::Function::new
+refused function::builtin::builtin_function
+refused function::builtin::float_is
 right i64::abs
 right i64::bitand
 right i64::bitnot
 right i64::bitor
 right i64::bitxor
+right i64::checked_add
+right i64::checked_bit_shift_left
+right i64::checked_bit_shift_right
+right i64::checked_div
+right i64::checked_mul
+right i64::checked_neg
+right i64::checked_rem
+right i64::checked_sub
 right i64::from_binary_str
 right i64::from_hex_str
 right i64::from_octal_str
-refused interface::build_operator_tree
-refused interface::eval
-refused interface::eval_boolean
-refused interface::eval_boolean_with_context
-refused interface::eval_boolean_with_context_mut
-refused interface::eval_empty
-refused interface::eval_empty_with_context
-refused interface::eval_empty_with_context_mut
-refused interface::eval_float
-refused interface::eval_float_with_context
-refused interface::eval_float_with_context_mut
-refused interface::eval_int
-refused interface::eval_int_with_context
-refused interface::eval_int_with_context_mut
-refused interface::eval_number
-refused interface::eval_string
-refused interface::eval_string_with_context
-refused interface::eval_string_with_context_mut
-refused interface::eval_tuple
-refused interface::eval_tuple_with_context
-refused interface::eval_tuple_with_context_mut
-refused interface::eval_with_context
-refused interface::eval_with_context_mut
-refused operator::Operator::eval_mut
+right i64::from_usize
+right i64::into_usize
+right interface::build_operator_tree
+right interface::eval
+right interface::eval_boolean
+right interface::eval_boolean_with_context
+right interface::eval_boolean_with_context_mut
+right interface::eval_empty
+right interface::eval_empty_with_context
+right interface::eval_empty_with_context_mut
+right interface::eval_float
+right interface::eval_float_with_context
+right interface::eval_float_with_context_mut
+right interface::eval_int
+right interface::eval_int_with_context
+right interface::eval_int_with_context_mut
+right interface::eval_number
+right interface::eval_number_with_context
+right interface::eval_number_with_context_mut
+right interface::eval_string
+right interface::eval_string_with_context
+right interface::eval_string_with_context_mut
+right interface::eval_tuple
+right interface::eval_tuple_with_context
+right interface::eval_tuple_with_context_mut
+right interface::eval_with_context
+right interface::eval_with_context_mut
+right operator::Operator::eval
+right operator::Operator::eval_mut
 right operator::Operator::function_identifier
 right operator::Operator::is_leaf
 right operator::Operator::is_unary
@@ -134,31 +161,38 @@ right token::PartialToken::fmt@Display
 right token::Token::fmt@Display
 right token::Token::is_assignment
 right token::char_to_partial_token
-right token::str_to_partial_tokens
-refused token::tokenize
+right token::parse_escape_sequence
+right token::parse_integer
+right token::parse_string_literal
+right token::partial_tokens_to_tokens
+again token::str_to_partial_tokens
+right token::tokenize
+right token::try_skip_comment
 right tree::Node::children
 right tree::Node::children_mut
-refused tree::Node::eval_boolean
-refused tree::Node::eval_boolean_with_context
-refused tree::Node::eval_boolean_with_context_mut
-refused tree::Node::eval_empty
-refused tree::Node::eval_empty_with_context
-refused tree::Node::eval_empty_with_context_mut
-refused tree::Node::eval_float
-refused tree::Node::eval_float_with_context
-refused tree::Node::eval_float_with_context_mut
-refused tree::Node::eval_int
-refused tree::Node::eval_int_with_context
-refused tree::Node::eval_int_with_context_mut
-refused tree::Node::eval_number
-refused tree::Node::eval_string
-refused tree::Node::eval_string_with_context
-refused tree::Node::eval_string_with_context_mut
-refused tree::Node::eval_tuple
-refused tree::Node::eval_tuple_with_context
-refused tree::Node::eval_tuple_with_context_mut
-refused tree::Node::eval_with_context
-refused tree::Node::eval_with_context_mut
+right tree::Node::eval_boolean
+right tree::Node::eval_boolean_with_context
+right tree::Node::eval_boolean_with_context_mut
+right tree::Node::eval_empty
+right tree::Node::eval_empty_with_context
+right tree::Node::eval_empty_with_context_mut
+right tree::Node::eval_float
+right tree::Node::eval_float_with_context
+right tree::Node::eval_float_with_context_mut
+right tree::Node::eval_int
+right tree::Node::eval_int_with_context
+right tree::Node::eval_int_with_context_mut
+right tree::Node::eval_number
+right tree::Node::eval_number_with_context
+right tree::Node::eval_number_with_context_mut
+right tree::Node::eval_string
+right tree::Node::eval_string_with_context
+right tree::Node::eval_string_with_context_mut
+right tree::Node::eval_tuple
+right tree::Node::eval_tuple_with_context
+right tree::Node::eval_tuple_with_context_mut
+right tree::Node::eval_with_context
+right tree::Node::eval_with_context_mut
 right tree::Node::has_enough_children
 right tree::Node::has_too_many_children
 right tree::Node::insert_back_prioritized
@@ -182,6 +216,7 @@ right value::Value::as_empty
 right value::Value::as_fixed_len_tuple
 right value::Value::as_float
 right value::Value::as_int
+right value::Value::as_number
 right value::Value::as_ranged_len_tuple
 right value::Value::as_string
 right value::Value::as_tuple
@@ -201,5 +236,7 @@ right value::Value::is_number
 right value::Value::is_string
 right value::Value::is_tuple
 right value::Value::str_from
-refused value::numeric_types::default_numeric_types::DefaultNumericTypes::int_as_float
+right value::numeric_types::default_numeric_types::DefaultNumericTypes::int_as_float
 right value::value_type::ValueType::from@value::Value
+right value::value_type::ValueType::from@value::Value#2
+right value::value_type::ValueType::from@value::Value#3

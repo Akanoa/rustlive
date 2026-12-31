@@ -1,4 +1,4 @@
-# 52 right, 17 refused
+# 53 right, 17 refused
 # all at once: 39 right
 right authentication::middleware::UserId::deref
 refused authentication::middleware::UserId::fmt@Display
@@ -47,7 +47,7 @@ refused routes::login::post::login
 refused routes::login::post::login_redirect
 right routes::subscriptions::SubscribeError::fmt@Debug
 right routes::subscriptions::SubscribeError::status_code
-refused routes::subscriptions::error_chain_fmt
+right routes::subscriptions::error_chain_fmt
 right routes::subscriptions::generate_subscription_token
 right routes::subscriptions::insert_subscriber
 right routes::subscriptions::send_confirmation_email
@@ -68,4 +68,5 @@ right startup::get_connection_pool
 refused startup::run
 right telemetry::get_subscriber
 right telemetry::init_subscriber
+refused telemetry::spawn_blocking_with_tracing
 right utils::see_other

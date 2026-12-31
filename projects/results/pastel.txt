@@ -1,4 +1,4 @@
-# 140 right, 24 refused
+# 142 right, 24 refused
 # all at once: 73 right
 right ansi::Brush::from_environment
 right ansi::Brush::from_mode
@@ -28,6 +28,7 @@ right distinct::DistanceResult::update_totals
 right distinct::SimulatedAnnealing::get_colors
 right distinct::SimulatedAnnealing::modify_channel
 refused distinct::SimulatedAnnealing::modify_color_and_lab
+right distinct::SimulatedAnnealing::run
 right distinct::SimulatedAnnealing::with_rng
 right distinct::rearrange_sequence
 right helper::Fraction::from
@@ -116,6 +117,7 @@ right lib::Color::white
 right lib::Color::yellow
 right lib::ColorScale::add_stop
 right lib::ColorScale::empty
+right lib::ColorScale::sample
 right lib::HSLA::from@lib::Color
 right lib::HSLA::from_color
 right lib::HSLA::into_color

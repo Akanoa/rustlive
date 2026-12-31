@@ -1,4 +1,4 @@
-# 162 right, 11 refused, 1 slow
+# 182 right, 6 refused, 1 slow
 # all at once: 311 right, 1 slow
 slow all at once: api@tests/api.rs deeply_nested_elements
 right char::is_xml_char
@@ -41,8 +41,8 @@ refused lib::Namespaces::push_ns
 right lib::Namespaces::push_ref
 right lib::Namespaces::shrink_to_fit
 right lib::Node::ancestors
-refused lib::Node::attribute
-refused lib::Node::attribute_node
+right lib::Node::attribute
+right lib::Node::attribute_node
 right lib::Node::attributes
 right lib::Node::children
 refused lib::Node::cmp
@@ -52,9 +52,9 @@ right lib::Node::document
 refused lib::Node::eq
 right lib::Node::first_child
 right lib::Node::first_element_child
-refused lib::Node::has_attribute
+right lib::Node::has_attribute
 right lib::Node::has_children
-refused lib::Node::has_tag_name
+right lib::Node::has_tag_name
 right lib::Node::is_element
 right lib::Node::is_root
 right lib::Node::is_text
@@ -138,6 +138,8 @@ right tokenizer::Stream::at_end
 right tokenizer::Stream::calc_curr_col
 right tokenizer::Stream::calc_curr_row
 right tokenizer::Stream::consume_byte
+right tokenizer::Stream::consume_bytes
+right tokenizer::Stream::consume_chars
 right tokenizer::Stream::consume_eq
 right tokenizer::Stream::consume_name
 right tokenizer::Stream::consume_qname
@@ -153,6 +155,8 @@ right tokenizer::Stream::new
 right tokenizer::Stream::next_byte
 right tokenizer::Stream::pos
 right tokenizer::Stream::range_from
+right tokenizer::Stream::skip_bytes
+right tokenizer::Stream::skip_chars
 right tokenizer::Stream::skip_name
 right tokenizer::Stream::skip_spaces
 right tokenizer::Stream::skip_string
@@ -165,12 +169,23 @@ right tokenizer::XmlEvents::resolve_entity
 right tokenizer::consume_decl
 right tokenizer::is_xml_str
 right tokenizer::is_xml_str_unicode
-refused tokenizer::parse
+right tokenizer::parse
 right tokenizer::parse_attribute
+right tokenizer::parse_cdata
+right tokenizer::parse_close_element
+right tokenizer::parse_comment
+right tokenizer::parse_content
 right tokenizer::parse_declaration
 right tokenizer::parse_declaration::consume_spaces
+right tokenizer::parse_doctype
 right tokenizer::parse_doctype_start
+right tokenizer::parse_entity_decl
+right tokenizer::parse_entity_def
 right tokenizer::parse_external_id
+right tokenizer::parse_misc
+right tokenizer::parse_pi
+right tokenizer::parse_start_tag
+right tokenizer::parse_text
 right u8::is_xml_char
 right u8::is_xml_name
 right u8::is_xml_name_start

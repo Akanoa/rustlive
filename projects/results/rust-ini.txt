@@ -1,4 +1,4 @@
-# 66 right, 22 refused
+# 75 right, 15 refused
 # all at once: 69 right
 right lib::EscapePolicy::escape_basics
 right lib::EscapePolicy::escape_reserved
@@ -22,16 +22,16 @@ right lib::Ini::load_from_str
 right lib::Ini::load_from_str_noescape
 right lib::Ini::load_from_str_opt
 right lib::Ini::new
-refused lib::Ini::read_from
+right lib::Ini::read_from
 right lib::Ini::read_from_opt
 refused lib::Ini::section
 refused lib::Ini::section_all
 refused lib::Ini::section_mut
-refused lib::Ini::set_to
+right lib::Ini::set_to
 right lib::Ini::with_section
-refused lib::Ini::write_to
+right lib::Ini::write_to
 right lib::Ini::write_to_opt
-refused lib::Ini::write_to_policy
+right lib::Ini::write_to_policy
 right lib::LineSeparator::as_str
 right lib::LineSeparator::fmt@Display
 right lib::ParseOption::default
@@ -39,6 +39,7 @@ right lib::Parser::bump
 right lib::Parser::bump_inner
 right lib::Parser::char_or_eof
 right lib::Parser::eof_error
+right lib::Parser::error
 right lib::Parser::new
 right lib::Parser::parse
 right lib::Parser::parse_comment
@@ -69,6 +70,7 @@ right lib::PropertyIter::next
 right lib::PropertyIter::size_hint
 right lib::PropertyIterMut::next
 refused lib::SectionEntry::from@Entry
+right lib::SectionEntry::or_insert_with
 right lib::SectionIntoIter::next
 right lib::SectionIter::next
 right lib::SectionIter::size_hint
@@ -76,11 +78,11 @@ right lib::SectionIterMut::next
 right lib::SectionOccupiedEntry::append
 right lib::SectionOccupiedEntry::into_mut
 right lib::SectionOccupiedEntry::last_mut
-refused lib::SectionSetter::add
+right lib::SectionSetter::add
 refused lib::SectionSetter::delete
-refused lib::SectionSetter::get
+right lib::SectionSetter::get
 right lib::SectionSetter::new
-refused lib::SectionSetter::set
+right lib::SectionSetter::set
 right lib::SectionVacantEntry::insert
 right lib::WriteOption::default
 refused lib::escape_str

@@ -1,6 +1,7 @@
-# 44 right, 16 refused
+# 47 right, 15 refused
 # all at once: 33 right
 right display::digits
+right display::pad
 right error::Position::fmt@Display
 right error::QuotedChar::fmt@Display
 right eval::matches_caret
@@ -15,6 +16,7 @@ refused identifier::Identifier::as_str
 refused identifier::Identifier::clone
 refused identifier::Identifier::drop
 refused identifier::Identifier::eq
+right identifier::Identifier::hash
 refused identifier::Identifier::is_empty
 right identifier::Identifier::is_empty_or_inline
 refused identifier::Identifier::is_inline
@@ -41,7 +43,7 @@ right lib::Prerelease::from_str
 right lib::Prerelease::is_empty
 right lib::Prerelease::new
 right lib::Prerelease::partial_cmp
-refused lib::Version::fmt@Display
+right lib::Version::fmt@Display
 refused lib::Version::from_str
 right lib::Version::parse
 right lib::VersionReq::default
