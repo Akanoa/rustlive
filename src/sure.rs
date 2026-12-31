@@ -27,8 +27,9 @@ impl Site {
     pub fn exact(&self) -> Option<&Rc<str>> { self.which.as_ref().filter(|_| self.kind == '?') }
     pub fn only(&self) -> bool { self.exact().map_or(false, |w| w.starts_with('=')) }
     pub fn told(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| !version(w).is_empty()) && (own || self.kind == 'f') }
-    /// One of its arguments is a closure. `fns`: the `F`s of this function that are one of ours.
-    fn gets(&self, fns: &[String]) -> bool { self.params.iter().any(|p| p.contains("{closure@") || !fns.is_empty() && p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| fns.iter().any(|f| f == w))) }
+    /// One of its arguments is a closure, or an iterator that the interpreter makes itself: no compiled version takes its `args.skip(1)`.
+    /// `fns`: the `F`s of this function that are one of ours.
+    fn gets(&self, fns: &[String]) -> bool { self.params.iter().any(|p| p.contains("{closure@") || behind_text(p).starts_with("std::iter::") || !fns.is_empty() && p.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| fns.iter().any(|f| f == w))) }
     /// If it runs interpreted from here, it has the wrappers for its own types.
     pub fn framed(&self, own: bool) -> bool { self.which.as_ref().map_or(false, |w| frame(w).is_some()) && (own || self.kind == 'f') }
 }
@@ -297,6 +298,7 @@ fn places(b: &Block) -> Vec<Place> {
     }
     let mut r = R(vec![], false); visit::Visit::visit_block(&mut r, b); r.0
 }
+fn behind_text(t: &str) -> &str { let mut t = t; while let Some(r) = t.strip_prefix('&') { let r = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; t = r.strip_prefix("mut ").unwrap_or(r); } t }
 /// `T`, without its `&`, and `Trait>::name` of `<T as Trait>::name`.
 fn halves(path: &str) -> Option<(&str, &str)> {
     let mut r = path.strip_prefix('<')?; loop { if let Some(x) = r.strip_prefix('&') { r = x.trim_start(); if r.starts_with('\'') { r = r.split_once(' ').map_or(r, |x| x.1); } r = r.strip_prefix("mut ").unwrap_or(r); } else { break; } }

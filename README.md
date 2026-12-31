@@ -235,18 +235,17 @@ Building the guide with each of the 320 interpreted alone:
 ### ripgrep
 
 ripgrep (github.com/BurntSushi/ripgrep, commit 496a9db) has 10 crates, many generic
-functions, and a program without a library in `crates/core/main.rs`. 2,131 of its 2,328
+functions, and a program without a library in `crates/core/main.rs`. 2,208 of its 2,328
 functions can be edited live. The first run takes 52 s after a plain build of 17 s, and
 0.9 GB more. Nothing edited, its 504 tests pass.
 
-Each of the 2,131 interpreted alone, on 13 command lines, compared with the real `rg`:
+Each of the 2,208 interpreted alone, on 13 command lines, compared with the real `rg`:
 
 | Functions | |
 |---|---|
-| 1,217 | reached, and output and exit code are the same |
-| 156 | refused before running, so they would be compiled |
-| 4 | got stuck and started over as compiled code, and the output is the same |
-| 754 | not reached |
+| 1,329 | reached, and output and exit code are the same |
+| 85 | refused before running, so they would be compiled |
+| 794 | not reached |
 
 ### just
 

@@ -386,6 +386,8 @@ impl<'p> Lw<'p> {
             if let Some(i) = self.p.kin_at(self.module, &s) { let t = &self.p.types[i as usize]; return if t.is_enum || t.variants.is_empty() { None } else { Some((i, 0)) }; }
             if let Some(i) = self.p.type_at(self.module, &s) { let t = &self.p.types[i as usize]; if !t.is_enum && !t.variants.is_empty() && i > ERROR { return Some((i, 0)); } }
             let t = self.p.ty_id(&self.ty_at(&s[..s.len() - 1]))?;
+            // `termcolor::ColorChoice::Never` is not that of our own `ColorChoice`.
+            if s.len() > 2 && self.p.types[t as usize].src.is_some() && self.p.type_at(self.module, &s[..s.len() - 1]).is_none() && self.p.other_crate(self.module, &s[0]) { return None; }
             return self.p.types[t as usize].variants.iter().position(|v| &v.name == last && self.p.types[t as usize].is_enum).map(|v| (t, v as u32));
         }
         // `use Error::*` in a function hides a `struct Config` of the module around it.

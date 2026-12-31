@@ -880,6 +880,10 @@ impl Prog {
         if self.around(module).any(|m| self.mods.contains(&format!("{m}::{first}"))) || self.mods.contains(first) { return false; }
         self.around(module).find_map(|m| self.uses.get(m).and_then(|u| u.get(first))).map_or(false, |u| { let h = u.split("::").next().unwrap(); u.contains("::") && !matches!(h, "crate" | "self" | "super") && !self.mods.contains(h) && self.type_at(module, &[h.to_string()]).is_none() })
     }
+    /// The same, also for the name of a crate that is just written there: `termcolor::ColorChoice`.
+    pub fn other_crate(&self, module: &str, first: &str) -> bool {
+        self.outer(module, first) || !matches!(first, "crate" | "self" | "super" | "Self") && !self.mods.contains(first) && self.type_at(module, &[first.to_string()]).is_none() && !self.around(module).any(|m| self.mods.contains(&format!("{m}::{first}")) || self.uses.get(m).map_or(false, |u| u.contains_key(first)))
+    }
     /// The type at a path like `shapes::Item`, if it is one of ours.
     pub fn type_at(&self, module: &str, s: &[String]) -> Option<u32> { self.type_at_deep(module, s, 0) }
     fn type_at_deep(&self, module: &str, s: &[String], deep: u32) -> Option<u32> {
