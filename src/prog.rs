@@ -97,6 +97,8 @@ pub fn alike(a: &Type, b: &Type, open: &[String]) -> bool {
         _ => true,
     }
 }
+/// Traits like `Add<Rhs = Self>`.
+fn by_itself(t: &str) -> bool { let t = t.strip_suffix("Assign").unwrap_or(t); matches!(t, "Add" | "Sub" | "Mul" | "Div" | "Rem" | "BitAnd" | "BitOr" | "BitXor" | "Shl" | "Shr" | "PartialEq" | "PartialOrd") }
 pub fn type_params(f: &FnE) -> Vec<String> {
     let of = |g: &Generics| g.params.iter().filter_map(|p| match p { GenericParam::Type(t) => Some(t.ident.to_string()), GenericParam::Const(c) => Some(c.ident.to_string()), _ => None }).collect::<Vec<_>>();
     // In the order in which `local_fn` has them.
@@ -1183,6 +1185,8 @@ impl Prog {
         let base = format!("{ty}::{name}");
         (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect()
     }
+    /// `Set::bitor`, next to a `Set::bitor#2` for something else on the right.
+    pub fn one_of_several(&self, key: &str) -> bool { key.contains('#') || self.multi.contains_key(key) }
     /// A type of ours, by its whole name. Those of others are here as well, if they have an `impl` of ours.
     pub fn has(&self, ty: &str) -> bool { self.tnames.get(ty).map_or(false, |i| self.types[*i as usize].src.is_some()) }
     /// The method without a trait that belongs to exactly this type: `Exact<Real>` has an `add`
@@ -1209,7 +1213,12 @@ impl Prog {
         let fits = |i: &u32| {
             let f = &self.fns[*i as usize]; let Some(imp) = &f.imp else { return false }; let open: Vec<String> = imp.2.type_params().map(|p| p.ident.to_string()).chain(imp.2.const_params().map(|p| p.ident.to_string())).collect();
             let eq = |a: &Type, b: &Type| alike(&self.unfold(&f.module, a), b, &open);
-            whole.map_or(true, |w| eq(&imp.0, w)) && { let (a, b) = (types(imp.1.as_ref().unwrap().segments.last().unwrap()), types(trait_)); a.is_empty() || b.is_empty() || a.iter().zip(&b).all(|(a, b)| matches!(a, Type::Path(p) if p.path.is_ident("Self")) || eq(a, b)) }
+            whole.map_or(true, |w| eq(&imp.0, w)) && { let (a, b) = (types(imp.1.as_ref().unwrap().segments.last().unwrap()), types(trait_)); match (a.first(), b.first()) {
+                // `impl BitOr for Set`: the other one is a `Set` as well.
+                (None, Some(o)) | (Some(o), None) if by_itself(&trait_.ident.to_string()) => matches!(o, Type::Path(p) if p.path.is_ident("Self")) || whole.map_or(true, |w| if a.is_empty() { eq(&imp.0, o) } else { eq(o, w) }),
+                (None, _) | (_, None) => true,
+                _ => a.iter().zip(&b).all(|(a, b)| matches!(a, Type::Path(p) if p.path.is_ident("Self")) || eq(a, b)),
+            } }
         };
         let mut l = of.iter().filter(|i| fits(i));
         match (l.next(), l.next()) { (Some(i), None) => Some(*i), _ => None }

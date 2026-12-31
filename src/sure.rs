@@ -407,7 +407,7 @@ fn read(b: &Block) -> Code {
 
 /// What we know about a function as it is now.
 #[derive(Default)]
-pub struct Known { /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
+pub struct Known { /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that have a value of their own, which is no number: what they get out of a pattern may have to be a copy. */ pub own: HashSet<At>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
 
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
@@ -416,7 +416,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known { caps, ..Known::default() };
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } else if is_star(n) && facts.plain(n) { k.plain.insert((n.at, n.end)); } }
-        for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } } } }
+        for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } else if is_own(&t) { k.own.insert(v.1); } } } }
         k.steps = steps_of(f, &facts);
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
         return k;
@@ -432,6 +432,8 @@ fn is_mut(t: &Type) -> bool {
     let mut t = &*r.elem; while ty_name(t) == "Box" { let Some(i) = generic(t, 0) else { break }; t = i; }
     is_num(t) || matches!(t, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))) || matches!(ty_name(t).as_str(), "bool" | "char")
 }
+/// Something that may be `Copy`, and has parts that can change.
+fn is_own(t: &Type) -> bool { match t { Type::Path(p) => !p.path.get_ident().map_or(false, |i| i == "bool" || i == "char") && !matches!(ty_name(t).as_str(), "String" | "Vec" | "Box" | "Rc" | "Arc" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque"), Type::Tuple(t) => t.elems.iter().any(is_own), Type::Array(_) => true, _ => false } }
 fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || i == "f64" || i == "f32")) }
 /// The fields of types that are not ours.
 fn theirs(p: &Prog, f: &FnE, book: &Book, facts: &Facts, now: Code, k: &mut Known) {
@@ -548,7 +550,7 @@ impl Cx<'_> {
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
         for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end, which: None })); } }
         self.fields(&mut k); self.steps(&mut k);
-        for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } } }
+        for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } else if is_own(&t) { k.own.insert(d.at); } } }
         k
     }
     /// Where a `deref_mut` was called before, it is now. For something new, only rustc can tell.

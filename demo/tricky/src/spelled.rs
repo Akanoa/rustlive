@@ -74,6 +74,33 @@ pub fn joined(l: &[u32], by: Option<&str>) -> String {
     let it = l.iter().map(|x| (x + n).to_string());
     match by { Some(by) => plain(it, by), None => plain(it.collect::<Vec<_>>().into_iter(), "") }
 }
+/// What a pattern takes out of something that stays there is a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Default)] pub struct Place { from: u32, to: u32 }
+pub struct Walk { now: Result<Option<(char, Place)>, String>, last: Place, near: [Place; 2], seen: Option<Place> }
+impl Walk {
+    fn place(&self) -> Place { match self.now { Ok(Some((_, at))) => at, _ => self.last } }
+    fn seen(&self) -> Option<Place> { match self { Walk { seen, .. } => *seen } }
+    fn ends(&self) -> (Place, Option<Place>) { let Walk { near: [a, _], seen, .. } = *self; (a, seen) }
+    fn step(&mut self, by: u32) { if let Ok(Some((c, at))) = &mut self.now { *c = 'b'; at.from += by; at.to = at.from + 1; self.last = *at; } self.last.to += 5; self.near[0].from += by; if let Some(s) = &mut self.seen { s.to = 77; } }
+}
+pub fn walked(t: char) -> Vec<Place> {
+    let mut w = Walk { now: Ok(Some((t, Place { from: 1, to: 2 }))), last: Place::default(), near: [Place { from: 3, to: 4 }; 2], seen: Some(Place { from: 5, to: 6 }) };
+    let (a, s, e, l, both) = (w.place(), w.seen(), w.ends(), w.last, (w.last, w.seen)); let near = w.near; let kept = if let Ok(Some(x)) = w.now { x } else { (t, a) };
+    w.step(10); let b = w.place(); w.now = Ok(None); let c = w.place(); w.step(1);
+    vec![a, s.unwrap(), e.0, e.1.unwrap(), l, both.0, both.1.unwrap(), near[0], kept.1, b, c, w.last]
+}
+/// A set of flags, with all that a macro gives it.
+macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
+    #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
+    impl $n { $(pub const $f: $n = $n($v);)* pub fn has(self, o: $n) -> bool { self & o == o } pub fn names(self) -> Vec<&'static str> { let mut l = vec![]; $(if self.has($n::$f) { l.push(stringify!($f)); })* l } }
+    flags!(@ $n: BitAnd bitand &, BitOr bitor |, BitXor bitxor ^);
+    impl std::ops::Not for $n { type Output = $n; fn not(self) -> $n { $n(!self.0 & (0 $(| $v)*)) } }
+    impl std::ops::BitOr<u8> for $n { type Output = $n; fn bitor(self, n: u8) -> $n { $n(self.0 | 1 << n) } }
+    impl std::ops::Shl<u32> for $n { type Output = $n; fn shl(self, n: u32) -> $n { $n(self.0 << n) } }
+    impl std::ops::BitOrAssign for $n { fn bitor_assign(&mut self, o: $n) { *self = *self | o; } }
+}; (@ $n:ident: $($t:ident $f:ident $o:tt),*) => { $(impl std::ops::$t for $n { type Output = $n; fn $f(self, o: $n) -> $n { $n(self.0 $o o.0) } })* }; }
+flags!(Rights: READ = 1, WRITE = 2, RUN = 4);
+pub fn rights(w: bool) -> (Vec<&'static str>, Vec<&'static str>, bool) { let mut r = Rights::READ | Rights::RUN; if w { r |= Rights::WRITE; } let not = !(r ^ Rights::RUN); ((r & !Rights::READ).names(), (not | 0).names(), (Rights::READ << 2) == Rights::RUN) }
 /// Something of ours around an iterator with a closure in it.
 pub struct Careful<I> { iter: I, done: bool }
 fn careful<I: Iterator<Item = Result<u8, String>>>(iter: I) -> Careful<I> { Careful { iter, done: false } }
@@ -124,5 +151,7 @@ mod tests {
         assert_eq!((next_to(3, &Cell::Num(2)), next_to(3, &Cell::Num(3))), (true, false));
     }
     #[test] fn t_texts() { assert_eq!(texts(), ["a", "a +b.c", "vec![1, 2]", "f(x)?", "\"t\""]); }
+    #[test] fn t_walked() { assert_eq!(walked('a').iter().map(|p| (p.from, p.to)).collect::<Vec<_>>(), [(1, 2), (5, 6), (3, 4), (5, 6), (0, 0), (0, 0), (5, 6), (3, 4), (1, 2), (11, 12), (11, 17), (11, 22)]); }
+    #[test] fn t_rights() { assert_eq!((rights(true), rights(false)), ((vec!["WRITE", "RUN"], vec!["READ", "RUN"], true), (vec!["RUN"], vec!["READ", "WRITE", "RUN"], true))); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

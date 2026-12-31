@@ -533,9 +533,10 @@ impl In {
             for (p, v) in l.iter().zip(vs) { self.bind(p, v)?; }
             return Ok(true);
         }
-        let v = match (&v, p) { (_, P::Wild | P::Bind(_, _, None) | P::Or(_)) => v, (V::Ext(x), _) => self.look(x).unwrap_or(v), _ => v };
+        let v = match (&v, p) { (_, P::Wild | P::Bind(_, _, None) | P::Copy(_, None) | P::Or(_)) => v, (V::Ext(x), _) => self.look(x).unwrap_or(v), _ => v };
         Ok(match p {
             P::Wild => true,
+            P::Copy(s, sub) => { if let Some(q) = sub { if !self.bind(q, v.clone())? { return Ok(false); } } let v = self.copy(v); let i = self.base + *s as usize; self.stack[i] = v; true }
             P::Bind(s, _, sub) => { if let Some(q) = sub { if !self.bind(q, v.clone())? { return Ok(false); } } let i = self.base + *s as usize; self.stack[i] = v; true }
             P::Lit(l) => { let v = self.d(v); cmp_v(l, &v) == Ordering::Equal }
             P::Range(a, b, inc) => {
@@ -943,7 +944,11 @@ impl In {
             _ if matches!(op, Lt | Le | Gt | Ge) => { if let (V::Ext(x), V::Ext(y)) = (&a, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(V::Bool(o.map_or(false, |o| match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }))); } } } let o = self.cmp(&a, &b)?; V::Bool(match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }) }
             (V::S(s), _) if op == Add => { let Some(t) = crate::rt::str_arg(&b) else { return un("adding this to a text") }; s.push_str(&t); a }
             (V::M(x), V::M(y)) if x.set => { let y = y.m.borrow(); let x = x.m.borrow(); let mut r = BTreeMap::new(); for k in x.keys() { if match op { And => y.contains_key(k), Sub => !y.contains_key(k), _ => true } { r.insert(K(k.0.clone()), V::Unit); } } if op == Or { for k in y.keys() { r.insert(K(k.0.clone()), V::Unit); } } map(r, true) }
-            (V::D(_), _) => { let m = match op { Add => "add", Sub => "sub", Mul => "mul", Div => "div", Rem => "rem", _ => return un("operator on this type") }; return self.user(&a.clone(), m, vec![a, b]); }
+            (V::D(d), _) => {
+                // `v * 2.0` and `v * w` may each have an `impl`.
+                let m = sign(op); let own = self.p.method(&self.p.types[d.tid as usize].key, m); let f = if own.is_some() { None } else { self.p.method_arg(&self.p.types[d.tid as usize].key, m, &self.type_name(&b)).filter(|f| !crate::prog::is_generic(&self.p.fns[*f as usize])) };
+                return match f { Some(f) => self.call(f, vec![a, b]), None => self.user(&a.clone(), m, vec![a, b]) };
+            }
             _ => return self.compiled(&a.clone(), sign(op), vec![b]).unwrap_or_else(|| un("operator on these types")),
         })
     }

@@ -36,7 +36,7 @@ spelled() { # WHAT FOR TO HAS_TO_SAY
   sed "s/$2/$3/" $T/spelled.rs > tricky/src/spelled.rs; $R hybrid tricky test --lib spelled:: > $T/edited 2>&1
   cmp -s $T/spelled.rs tricky/src/spelled.rs || ! grep -q "$4" $T/edited || ! grep -q "$5" $T/edited && { wrong "a macro, edited: $1"; tail -30 $T/edited; } || echo "a macro, edited: $1: ok"
 }
-spelled "what it is given" "ok!(e.parse" "ok!(e.trim().parse" "12 passed" "nothing was built, interpreted: spelled::sum"
+spelled "what it is given" "ok!(e.parse" "ok!(e.trim().parse" "test result: ok" "nothing was built, interpreted: spelled::sum"
 spelled "itself" "'e' | 'i'" "'q' | 'i'" "1 failed" "t_vowels ... FAILED"
 spelled "one that knows its function" "left -= .n;" "left -= \$n + 1;" "1 failed" "the macro take changed"
 cp $T/spelled.rs tricky/src/spelled.rs
