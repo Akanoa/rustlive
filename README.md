@@ -289,10 +289,11 @@ Interpreting each of the 510 alone, and running the 506 unit tests each time:
 - These need a new build of the app: changed signatures, changed types that
   compiled code knows, another type behind `impl Trait`, `main`, and functions that
   return a specific iterator of the standard library, like `slice::Iter`.
-- A generic function has to do without knowing its type: it cannot be edited live if
-  it names its type parameter (`T::default()`), takes a closure, an iterator, a future
-  or a `Hasher`, or makes a value of that type with `parse`, `into`, `collect` and the
-  like. It is not compiled alone either.
+- A generic function is interpreted with what was compiled for the types that it has at that
+  moment: `T::default()`, `text.parse::<T>()`, `f(x)` with an `F: Fn(T)`. An edit that needs something
+  else of a `T` is compiled. So is a function that hands one of its own closures to another generic
+  function which cannot be interpreted: no compiled version of that knows the closure. A generic
+  function is never compiled alone.
 - The interpreter does not support closures handed to other threads, creating an
   `Rc` or `RefCell`, user macros, `format_args!`, `select!`, `join!`, calculations with
   128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a

@@ -181,6 +181,8 @@ impl In {
         self.depth += 1;
         if self.depth > 200_000 { return pn("stack overflow"); }
         for (i, t) in c.coerce.iter().enumerate() { if let Some(t) = t { if let Some(V::Int(_, k @ T::Lit)) = self.stack.get_mut(nb + i) { *k = *t; } } }
+        // `same(&atom)`, with a `name: &str` in there.
+        for i in &c.texts { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::Ext(x) = v { if x.vt.text.is_some() { if let Some(s) = crate::rt::str_arg(v) { *v = V::Str(s); } } } } }
         for i in &c.small { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::F(x) = v { *v = V::F32(*x as f32); } } }
         self.stack.resize(nb + c.nslots, V::Unit);
         let old = std::mem::replace(&mut self.base, nb);
@@ -410,7 +412,7 @@ impl In {
     pub fn write(&mut self, t: &V, v: V) -> R<()> {
         let now = if crate::value::went_any() { crate::value::now_at(t, false) } else { None }; let t = now.as_ref().unwrap_or(t);
         match (t, &v) {
-            (V::Ext(x), _) if !x.hole() && !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); return self.write(&i, v); }
+            (V::Ext(x), _) if !x.hole() && !matches!(&v, V::Ext(y) if y.vt.id == x.vt.id) && x.inner().is_some() => { let i = x.inner().unwrap(); x.sync(); let r = self.write(&i, v); x.touched(); return r; }
             (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.rust())); } }
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } let v = as_was(cur, v); self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => { let x = &mut d.f.borrow_mut()[*i as usize]; *x = as_was(x, v); }
@@ -459,6 +461,27 @@ impl In {
             e => self.reach(e),
         }
     }
+    /// Goes through the `deref_mut` of somebody else's type. It may want to know, so this is not the same as to look where it points.
+    #[inline(never)]
+    fn stepped(&mut self, e: &N, s: &crate::sure::Step) -> R {
+        // `**w`: the inner one only follows a reference, but what we have for that may be the number in there.
+        let mut on = e; while let N::Deref(x, true) = on { on = x; }
+        let v = self.reach(on)?; let mut t = self.strip(v.clone());
+        for _ in 0..8 {
+            let V::Ext(x) = &t else { break };
+            if s.is(x.vt.id, x.vt.rust()) {
+                // One for a text or a slice only shows where that is.
+                if x.vt.deref.is_none() { break; }
+                crate::again::did();
+                if x.vt.key.is_empty() { if !x.notices() { return un(format!("the `DerefMut` of {}", x.vt.rust())); }
+                    // Nobody has another view of a number, so that is what it is from here on.
+                    match x.derefs(false) { Some(V::Ext(i)) if !i.opens() => return Ok(V::Ext(i)), _ => break } }
+                let Some(t) = x.derefs(true) else { return un(format!("the `DerefMut` of {}", x.vt.rust())) }; return Ok(t);
+            }
+            match x.inner() { Some(i) => t = i, None => break }
+        }
+        Ok(v)
+    }
     /// What will be changed: on the way there, everything goes through `DerefMut`.
     fn reach(&mut self, n: &N) -> R {
         if !self.p.guards && !matches!(n, N::Index(..)) { return self.ev(n); }
@@ -480,6 +503,7 @@ impl In {
     fn list_mut(&mut self, b: V) -> R {
         let o = self.d(b.clone());
         if let V::D(d) = &o { if let Some(g) = self.deref_mut_fn(d.tid) { if self.p.method(&self.p.types[d.tid as usize].key, "index_mut").is_none() { let me = self.strip(b); let t = self.call(g, vec![me])?; self.temps.push(t.clone()); return Ok(self.d(t)); } } }
+        if let Some(t) = self.elsewhere(&o, &b, "index_mut") { self.temps.push(t.clone()); return Ok(self.d(t)); }
         // `lock.lock().unwrap()[0] = x`
         if let V::Ext(x) = &o { if !x.opens() { if let Some(l @ (V::A(_) | V::M(_))) = self.look(x) { return Ok(l); } } }
         Ok(o)
@@ -608,7 +632,7 @@ impl In {
                 if let (Some(b), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { if let Some(v) = element(b, *k) { return Ok(v); } }
                 let b = self.ev(b)?; let i = self.evd(i)?;
                 if let V::Int(k, _) = &i { if let Some(v) = element(&b, *k) { return Ok(v); } }
-                let b = if b.is_ptr() { let v = self.d(b.clone()); if self.own_index(&v, &b) { return self.user(&v, "index", vec![b, i]); } v } else { b };
+                let b = if b.is_ptr() { let v = self.d(b.clone()); if self.own_index(&v, &b) { return self.user(&v, "index", vec![b, i]); } if let Some(t) = self.elsewhere(&v, &b, "index") { let t = self.d(t); return self.index(t, i); } v } else { b };
                 self.index(b, i)
             }
             N::Field(b, f) => {
@@ -707,6 +731,7 @@ impl In {
             N::Field(b, f) => { let b = self.evd(b)?; return self.field_of(b, f); }
             N::Index(b, i) => { let me = self.ev(b)?; let b = self.d(me.clone()); let i = self.evd(i)?; let b = if went_any() { self.d(b) } else { b };
                 if self.own_index(&b, &me) { return self.user(&b, "index", vec![me, i]); }
+                if let Some(t) = self.elsewhere(&b, &me, "index") { let t = self.d(t); return self.index(t, i); }
                 return self.index(b, i); }
             N::Part(b, i) => {
                 let b = self.reach(b)?; let b = self.list_mut(b)?; let i = self.evd(i)?;
@@ -723,7 +748,9 @@ impl In {
             }
             N::Deref(e, plain) => { let v = self.ev(e)?; let v = self.strip(v);
                 // Most likely `*r` of a reference. If it was `Deref`, the target is still found through it.
+                if let (V::Ext(x), false) = (&v, plain) { if !x.vt.key.is_empty() && (x.vt.deref.is_some() || x.vt.text.is_some()) { if let Some(t) = x.open().and_then(|o| self.elsewhere(&o, &v, "deref")) { return Ok(t); } } }
                 if let V::Ext(x) = &v { if let Some(V::Ext(i)) = x.inner() { if let Some(p) = i.prim() { return Ok(p); } } return Ok(v); } if let (V::D(d), false) = (&v, plain) { let t = &self.p.types[d.tid as usize]; /* Only a `Copy` type can come out of a reference this way. */ if d.tid > ERROR && !t.copy && t.traits.iter().any(|t| t == "Deref") { let f = self.p.method(&t.key, "deref").unwrap(); return self.call(f, vec![v]); } } v }
+            N::Step(e, s) => return self.stepped(e, s),
             N::RefMut(p) => return self.ref_mut(p),
             N::Method(r, m, name, a, h, cache) => {
                 let r = if self.p.guards && matches!(&**r, N::Field(..) | N::Index(..)) && changes(name.split('@').next().unwrap()) { self.reach(r)? } else { self.ev(r)? };
@@ -972,7 +999,7 @@ impl In {
     fn guarded(&self, a: &V, b: &V) -> V {
         let mut a = a.clone();
         // `*cow == *"text"`
-        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && !x.vt.prim { if let Some(s) = crate::rt::str_arg(&a) { return V::Str(s); } } }
+        if let (V::Ext(x), V::Str(_) | V::S(_)) = (&a, b) { if !x.opens() && !x.vt.prim { if let Some(s) = crate::rt::known_str(&a) { return V::Str(s); } } }
         while let V::Ext(x) = &a { if x.opens() || x.vt.prim || matches!(b, V::Ext(y) if y.vt.id == x.vt.id && (x.vt.eq.is_some() || x.vt.cmp.is_some()) || y.vt.id != x.vt.id && !y.opens() && !x.leads_to(y.vt.id)) { break; } match x.inner() { Some(i) => a = i, None => break } }
         a
     }
@@ -1053,6 +1080,12 @@ impl In {
     /// `me[i]`, with one of ours that is in the memory of the app: it goes to its `index` as it is.
     #[inline(never)]
     fn own_index(&self, v: &V, me: &V) -> bool { matches!((v, me), (V::D(d), V::Ext(_)) if self.deref_fn(d.tid).is_none() && self.p.method(&self.p.types[d.tid as usize].key, "index").is_some()) }
+    /// `number[0]`, `number.len()`, whose type is one of another crate of ours: what it derefs to there.
+    #[inline(never)]
+    pub fn elsewhere(&self, v: &V, me: &V, name: &str) -> Option<V> {
+        let V::D(d) = v else { return None }; if d.tid <= ERROR || self.deref_fn(d.tid).is_some() || self.p.method(&self.p.types[d.tid as usize].key, name).is_some() { return None; }
+        if let V::Ext(x) = &self.strip(me.clone()) { if x.vt.key.is_empty() { return None; } if x.vt.deref.is_none() { return x.text().map(|s| V::Str(Str::at(unsafe { &*s }, Keep::Ours(me.clone())))); } x.derefs(changes(name)) } else { None }
+    }
     fn user(&mut self, v: &V, m: &str, args: Vec<V>) -> R {
         let t = self.type_name(v);
         // `impl Neg for Point` and `impl Neg for &Point`: for a `T` nobody says which, and they do the same.

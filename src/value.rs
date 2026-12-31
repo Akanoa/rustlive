@@ -162,6 +162,9 @@ pub struct Vt {
     pub source: Option<unsafe fn(*const ()) -> V>,
     /// `T: Deref`, with what it points to.
     pub deref: Option<(unsafe fn(*const ()) -> *const (), fn() -> &'static Vt)>,
+    pub deref_mut: Option<unsafe fn(*mut ()) -> *const ()>,
+    /// It is a text for whoever wants one: an `Atom` with a `Deref<Target = str>`.
+    pub text: Option<unsafe fn(*const ()) -> *const str>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Assign { No, Whole, Any }
@@ -623,6 +626,30 @@ impl Ext {
         if p.is_null() || self.opens() || !self.vt.key.is_empty() { return None; }
         let (f, next) = self.vt.deref.as_ref()?;
         Some(self.within(|| Self::lend(unsafe { f(p) }, next(), false)))
+    }
+    /// The same for a type of ours. The `deref` of another crate is not something that we could run, but it may well be edited there.
+    /// `change`: with its `deref_mut`, which may want to know.
+    pub fn derefs(&self, change: bool) -> Option<V> {
+        if let Some(n) = self.now() { return n.derefs(change); }
+        let (f, next) = self.vt.deref.as_ref()?; let p = self.addr(); if p.is_null() || change && self.shared { return None; }
+        self.sync(); let to = if change { let f = self.vt.deref_mut?; let to = unsafe { f(p as *mut ()) }; self.touched(); to } else { unsafe { f(p) } };
+        let v = self.within(|| Self::lend(to, next(), self.shared));
+        // The same one each time, as in `part`.
+        let V::Ext(x) = &v else { return Some(v) }; let mut l = self.parts.borrow_mut();
+        if let Some(o) = l.iter().find(|o| o.ptr.get() == x.ptr.get() && o.vt.id == x.vt.id) { return Some(V::Ext(o.clone())); }
+        l.push(x.clone()); Some(v)
+    }
+    /// Somebody comes to change what a type of others derefs to. Where that is, we know, but it may want to know as well.
+    pub fn notices(&self) -> bool {
+        if let Some(n) = self.now() { return n.notices(); }
+        let p = self.addr(); let Some(f) = self.vt.deref_mut.filter(|_| !p.is_null() && !self.shared) else { return false };
+        self.sync(); unsafe { f(p as *mut ()) }; self.touched(); true
+    }
+    /// The text that a type of others derefs to.
+    pub fn text(&self) -> Option<*const str> {
+        if let Some(n) = self.now() { return n.text(); }
+        let f = self.vt.text?; let p = self.addr(); if p.is_null() { return None; }
+        self.sync(); Some(unsafe { f(p) })
     }
     pub fn prim(&self) -> Option<V> { if !self.vt.prim { return None; } let p = self.addr(); if p.is_null() { None } else { Some(unsafe { crate::of::see_at(p, false, self.vt) }) } }
     /// The same for a `Range` of numbers.

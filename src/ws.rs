@@ -371,7 +371,9 @@ fn same_as(from: &Path, to: &Path) -> Res<()> { if to.symlink_metadata().is_err(
 fn same_as(from: &Path, to: &Path) -> Res<()> {
     if from.is_file() { return put_new(from, to); }
     if to.symlink_metadata().is_ok() { return Ok(()); }
-    let r = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(to).arg(from).output().map_err(|e| e.to_string())?;
+    // To `cmd`, what comes after a `/` is a switch.
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    let r = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(to)).arg(plain(from)).output().map_err(|e| e.to_string())?;
     if r.status.success() { Ok(()) } else { Err(format!("{}: {}", to.display(), text(&r.stderr))) }
 }
 /// Takes a link away, not what it leads to.

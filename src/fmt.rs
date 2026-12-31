@@ -77,8 +77,8 @@ impl In {
     pub fn pen(&mut self, f: &mut Pen, name: &str, a: &[V]) -> R {
         let size = |n: Option<usize>| opt(n.map(|n| us(n)));
         Ok(match name {
-            "write_str" => { let s = self.txt(&self.d(a[0].clone()))?; tell(f.write_str(&s)) }
-            "pad" => { let s = self.txt(&self.d(a[0].clone()))?; tell(f.pad(&s)) }
+            "write_str" => { let s = self.txt_in(a[0].clone())?; tell(f.write_str(&s)) }
+            "pad" => { let s = self.txt_in(a[0].clone())?; tell(f.pad(&s)) }
             "write_char" => { let V::Char(c) = self.d(a[0].clone()) else { return un("write_char") }; tell(f.write_char(c)) }
             "alternate" => V::Bool(f.alternate()), "sign_plus" => V::Bool(f.sign_plus()), "sign_minus" => V::Bool(f.sign_minus()), "sign_aware_zero_pad" => V::Bool(f.sign_aware_zero_pad()),
             "width" => size(f.width()), "precision" => size(f.precision()), "fill" => V::Char(f.fill()),

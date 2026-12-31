@@ -245,10 +245,14 @@ impl In {
             let new = match a.first() { Some(b) => match self.d(b.clone()) { V::A(b) => Some(b.v.borrow().iter().map(|x| self.d(x.clone())).collect::<Vec<_>>()), _ => None }, None => Some(vec![]) };
             if let (true, true, Some(new)) = (grows, ours, new) { let n = new.len(); l.v.borrow_mut().extend(new); return Ok(ok(if &**name == "write" { us(n) } else { V::Unit })); }
         }
+        // Nothing of its own, so it is one of what it derefs to.
+        if let Some(t) = self.elsewhere(&r0, &me, name) { return self.again(t, m, name, a, h, who.to); }
         un(format!("method `{}::{name}`", self.type_name(&r0)))
     }
     /// The same method of something else, with arguments that are there already.
     fn again(&mut self, v: V, m: M, name: &Rc<str>, a: Vec<V>, h: Option<&syn::Type>, to: To) -> R { let a: Vec<N> = a.into_iter().map(N::Const).collect(); self.method_in(v, m, name, &a, h, &Who::is(to)) }
+    /// The same, looking first at the value as it is: one of ours may deref to a text.
+    fn txt_in(&self, v: V) -> R<Str> { if let V::Ext(x) = &self.strip(v.clone()) { if x.vt.text.is_some() { if let Some(s) = crate::rt::str_arg(&V::Ext(x.clone())) { return Ok(s); } } } self.txt(&self.d(v)) }
     /// The text of a value that has to be one. Compiled code has more kinds of text than we do.
     fn txt(&self, v: &V) -> R<Str> { match str_of(v).or_else(|| crate::rt::str_arg(v)) { Some(s) => Ok(s), None => un(format!("the text of a {}", self.type_name(v))) } }
     /// The app's own `impl Deref` for a type, if it has one.
@@ -336,7 +340,7 @@ impl In {
         if let V::S(b) = r {
             match m {
                 M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.push_str(c.encode_utf8(&mut [0; 4])); return Ok(Some(V::Unit)); }
-                M::push_str | M::write_str => { let t = self.txt(&self.d(a.remove(0)))?; b.push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
+                M::push_str | M::write_str => { let t = self.txt_in(a.remove(0))?; b.push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
                 M::pop => { let c = b.borrow().chars().next_back(); if let Some(c) = c { let n = b.borrow().len() - c.len_utf8(); b.truncate(n); } return Ok(Some(opt(c.map(V::Char)))); }
                 M::clear => { b.set(String::new()); return Ok(Some(V::Unit)); }
                 M::len => return Ok(Some(us(b.borrow().len()))),
@@ -445,7 +449,7 @@ impl In {
                     let mid = if let V::A(l) = &sep { l.v.borrow().clone() } else { vec![sep] }; let mut o = vec![];
                     for (i, x) in xs.into_iter().enumerate() { if i > 0 { o.extend(mid.iter().map(V::deep)); } let V::A(l) = self.d(x) else { return un("join") }; o.extend(l.v.borrow().iter().map(V::deep)); }
                     arr(o)
-                } else { let sep = self.txt(&sep)?; let p: Vec<Str> = xs.iter().map(|x| self.txt(&self.d(x.clone()))).collect::<R<_>>()?; string(p.join(&sep)) }
+                } else { let sep = self.txt(&sep)?; let p: Vec<Str> = xs.iter().map(|x| self.txt_in(x.clone())).collect::<R<_>>()?; string(p.join(&sep)) }
             }
             M::concat => {
                 let xs: Vec<V> = v.v.borrow().iter().map(|x| self.d(x.clone())).collect();

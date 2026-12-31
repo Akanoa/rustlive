@@ -13,5 +13,8 @@ log = "0.4"
 nom = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+watched = { path = "watched" }
 
 [workspace]
+# As if it came from crates.io.
+exclude = ["watched"]

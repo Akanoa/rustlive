@@ -1,4 +1,4 @@
-use goods::{money, Code, Config, Item, Sort};
+use goods::{money, Code, Config, Item, Section, Sort, Tag, Watched};
 use store::thing::{self, Kind};
 use store::{Error, Label, Shop};
 
@@ -32,6 +32,18 @@ pub fn labels(s: &Shop) -> String { s.iter().map(|i| i.twice()).collect::<Vec<_>
 pub fn shown(s: &Shop) -> String { s.iter().map(|i| format!("{i}; ")).collect() }
 pub fn changed(mut c: Config) -> Config { c.digits += 1; c.currency.push('x'); c }
 
+pub struct Chapter { pub number: Section, pub inside: Vec<Chapter> }
+/// The next ones get other numbers, and what is in them.
+pub fn renumber(l: &mut [Chapter], level: usize, by: u32) { for c in l { c.number[level] += by; renumber(&mut c.inside, level, by); } }
+pub fn deepest(l: &[Chapter]) -> u32 { l.iter().map(|c| c.number[c.number.len() - 1].max(deepest(&c.inside))).max().unwrap_or(0) }
+fn closes(open: &str, name: &str) -> bool { open == name || matches!(open, "li") && name == "ul" }
+/// How many are still open after this one.
+pub fn close(open: &mut Vec<Tag>, name: &str) -> usize { while let Some(t) = open.pop() { if closes(&t, name) { break; } } open.len() }
+pub fn total(s: &Section) -> u32 { let mut n = 0; for x in s.iter() { n += x; } for x in &**s { n += x; } n + s.iter().copied().max().unwrap_or(0) + if s.is_empty() { 100 } else { s.first().map_or(0, |x| *x) } }
+pub fn deeper(s: &mut Section, by: u32) -> usize { s.push(by); if let Some(x) = s.last_mut() { *x += 1; } for x in s.iter_mut() { *x *= 2; } s.retain(|x| *x != 4); s.len() }
+pub fn spelled(t: &Tag) -> String { let mut out = String::new(); out.push_str(t); if t.starts_with('u') && t.len() == 2 { out += &t.to_uppercase(); } for c in t.chars().rev() { out.push(c); } if &**t == "li" { out.push('!'); } format!("{}{out}", &t[1..]) }
+pub fn watched(w: &mut Watched) -> u32 { let n = w.len() as u32; w.push(n); w[0] += 7; let m = w[0] + w.iter().sum::<u32>(); w.sort(); if w.contains(&8) { w.clear(); } m }
+
 pub fn text(n: u32) -> String {
     let s = shop();
     format!("start {} {}", n + 7, names(&s))
@@ -40,6 +52,19 @@ pub fn text(n: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_others_deref_to() {
+        let c = |n: &[u32], inside| Chapter { number: Section(n.to_vec()), inside };
+        let mut l = vec![c(&[1], vec![c(&[1, 1], vec![])]), c(&[2], vec![])];
+        renumber(&mut l, 0, 3); assert_eq!((l[0].number.clone(), l[0].inside[0].number.clone(), l[1].number.clone()), (Section(vec![4]), Section(vec![4, 1]), Section(vec![5])));
+        assert_eq!(deepest(&l), 5);
+        assert_eq!((total(&Section(vec![])), total(&Section(vec![2, 5]))), (100, 14 + 5 + 2));
+        let mut s = Section(vec![2, 5]); assert_eq!((deeper(&mut s, 3), &s), (2, &Section(vec![10, 8])));
+        assert_eq!((spelled(&Tag::new("ul")), spelled(&Tag::new("li"))), ("lulULlu".into(), "iliil!".into()));
+        let mut w = Watched::default(); w.push(1); w.push(2); assert_eq!((watched(&mut w), w.times, w.len()), (8 + 8 + 2 + 2, 6, 0));
+        let mut open = ["ul", "li", "p"].map(Tag::new).to_vec();
+        assert_eq!((close(&mut open, "p"), close(&mut open, "ul"), close(&mut open, "b")), (2, 1, 0));
+    }
     #[test]
     fn all_of_it() {
         let mut s = shop();

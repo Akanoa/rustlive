@@ -2,6 +2,7 @@
 //! each function interpreted alone, and with all of them.
 mod json;
 mod known;
+pub mod watch;
 mod pars;
 use ahash::AHashMap;
 use aho_corasick::{AhoCorasick, Input};

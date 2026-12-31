@@ -48,6 +48,15 @@ alone others 60 3
 # A library without `std`.
 rm -f bare/target/rustlive/crates/*/rejected.txt; alone bare 20
 all $R hybrid others test > $T/others.i 2>&1; result "others, interpreted" $T/others.i
+# `Mut<Health>` counts who comes to change it. What is as it was does that where rustc said; what is new is for rustc.
+cp others/src/watch.rs $T/watch.rs
+noticed() { # WHAT TO HAS_TO_SAY
+  sed "s|w.now -= by; w.had.push(by);|$2|" $T/watch.rs > others/src/watch.rs; $R hybrid others test --lib watch::tests::of_ours > $T/edited 2>&1
+  cmp -s $T/watch.rs others/src/watch.rs || ! grep -q "$3" $T/edited || ! grep -q "1 passed" $T/edited && { wrong "behind a DerefMut: $1"; tail -30 $T/edited; } || echo "behind a DerefMut: $1: ok"
+}
+noticed "what was there" "w.had.push(by); let more = 0; w.now -= by + more;" "nothing was built, interpreted: watch::hurt"
+noticed "a new variable" "let x = \&mut *w; x.now -= by; x.had.push(by);" "only rustc can tell where that is called"
+cp $T/watch.rs others/src/watch.rs
 # What a function costs does not depend on how much there is that it only passes on.
 rm -f size/target/rustlive/crates/*/rejected.txt; $R hybrid size build > $T/size.b 2>&1; B=size/target/rustlive/target/debug/size; [ -x $B ] || { wrong size; tail -20 $T/size.b; }
 for try in 1 2 3; do LIVE_QUIET=1 LIVE_SKIP=outside::len,outside::sum,outside::owns LIVE_ERRORS=$T/size.e LIVE=all $B 1000 300000 > $T/size; awk '$NF > 5' $T/size > $T/size.d; [ $(grep -c . $T/size) -gt 25 ] && [ ! -s $T/size.d ] && [ ! -s $T/size.e ] && break; done

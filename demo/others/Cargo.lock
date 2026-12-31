@@ -176,6 +176,7 @@ dependencies = [
  "nom",
  "serde",
  "serde_json",
+ "watched",
 ]
 
 [[package]]
@@ -377,6 +378,10 @@ checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "watched"
+version = "0.1.0"
 
 [[package]]
 name = "winapi"

@@ -327,6 +327,16 @@ impl Row { fn next(&mut self) { self.l.push(b','); } pub fn field<T: AsRef<[u8]>
 pub fn sink<W: ?Sized + Write>(w: &mut W, s: &str) -> fmt::Result { w.write_str(s)?; w.write_char('.') }
 pub trait Whole { type As; fn part(self) -> Self::As; }
 impl Whole for f64 { type As = i32; fn part(self) -> i32 { (self * 10.0) as Self::As } }
+#[derive(Debug)] pub enum Line2 { Name(String), Rule }
+impl Line2 { fn name_mut(&mut self) -> Option<&mut String> { match self { Line2::Name(n) => Some(n), Line2::Rule => None } } }
+pub fn last_name(l: &mut [Line2]) -> Result<(usize, &mut String), String> { l.iter_mut().enumerate().filter_map(|(i, x)| x.name_mut().map(|n| (i, n))).next_back().ok_or_else(|| "no name in there".to_string()) }
+pub enum Lines2 { Both(std::ops::Range<usize>), From(std::ops::RangeFrom<usize>), To(std::ops::RangeTo<usize>), All(std::ops::RangeFull) }
+impl std::ops::RangeBounds<usize> for Lines2 {
+    fn start_bound(&self) -> std::ops::Bound<&usize> { match self { Lines2::Both(r) => r.start_bound(), Lines2::From(r) => r.start_bound(), Lines2::To(r) => r.start_bound(), Lines2::All(r) => r.start_bound() } }
+    fn end_bound(&self) -> std::ops::Bound<&usize> { match self { Lines2::Both(r) => r.end_bound(), Lines2::From(r) => r.end_bound(), Lines2::To(r) => r.end_bound(), Lines2::All(r) => r.end_bound() } }
+}
+pub fn first_of<R: std::ops::RangeBounds<usize>>(r: &R) -> usize { match r.start_bound() { std::ops::Bound::Included(n) => *n, std::ops::Bound::Excluded(n) => *n + 1, std::ops::Bound::Unbounded => 0 } }
+pub fn within2<R: std::ops::RangeBounds<usize>>(l: &[u8], r: R) -> Vec<u8> { let from = first_of(&r); l.iter().enumerate().skip(from).filter(|x| r.contains(&x.0)).map(|x| *x.1).collect() }
 pub fn nested<T: Unit + Copy + Default + Into<u32>>(l: &[T]) -> (u32, T) { fn sum<A: Copy + Into<u32>>(l: &[A]) -> u32 { l.iter().map(|a| (*a).into()).sum() } (sum(l), T::default()) }
 
 #[cfg(test)]
@@ -412,5 +422,7 @@ mod tests {
     #[test] fn in_quotes() { assert_eq!(quotes(r#"a "b\"c\n" d"#), Ok(vec!["b\"c\n".to_string(), "d".to_string()])); assert_eq!((quotes("\"ab"), quotes(r#""ab\"#)), (Err(2), Err(0))); }
     #[test] fn a_number_in_a_struct() { assert_eq!((count_it(&2.0, 3), count_it(&2.5, 1), count_it("7", 2), count_it("x", 2)), (Some((2, true, 4)), Some((2, false, 2)), Some((7, false, 5)), None)); }
     #[test] fn put_there() { let mut a = Around { by: 1, v: vec![1, 2, 3] }; assert_eq!((put_around(&mut a, -1), put_around(&mut a, 0)), (11, 12)); assert_eq!(a.v, [7, 7, 5]); }
+    #[test] fn from_the_back() { let mut l = vec![Line2::Name("a".into()), Line2::Name("b".into()), Line2::Rule]; let (i, n) = last_name(&mut l).unwrap(); n.push('!'); assert_eq!(i, 1); assert_eq!(format!("{l:?}"), r#"[Name("a"), Name("b!"), Rule]"#); assert!(last_name(&mut l[2..]).is_err()); }
+    #[test] fn bounds_of_one() { use std::ops::Bound::*; let l = [1, 2, 3, 4]; assert_eq!((within2(&l, Lines2::Both(1..3)), within2(&l, Lines2::From(2..)), within2(&l, Lines2::To(..1)), within2(&l, Lines2::All(..))), (vec![2, 3], vec![3, 4], vec![1], l.to_vec())); assert_eq!(std::ops::RangeBounds::start_bound(&Lines2::From(2..)), Included(&2)); assert_eq!(first_of(&(3..5)), 3); assert_eq!(first_of(&(..5)), 0); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

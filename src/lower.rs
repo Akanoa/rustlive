@@ -67,6 +67,8 @@ pub enum N {
     Neg(Box<N>),
     /// Is it surely no `Deref` of a type?
     Deref(Box<N>, bool),
+    /// Goes through the `deref_mut` of somebody else's type, if this is one.
+    Step(Box<N>, Rc<crate::sure::Step>),
     Assign(Pl, Box<N>),
     OpAssign(Op, Pl, Box<N>),
     RefMut(Pl),
@@ -114,12 +116,12 @@ pub enum N {
     Unsupported(String),
 }
 
-pub struct Code { pub nslots: usize, pub coerce: Vec<Option<T>>, /** Parameters that are an `f32`. */ pub small: Vec<u32>, pub pats: Vec<(u32, P)>, pub body: N, pub ret: Option<T> }
+pub struct Code { pub nslots: usize, pub coerce: Vec<Option<T>>, /** Parameters that are an `f32`. */ pub small: Vec<u32>, /** Those that are a `&str`. */ pub texts: Vec<u32>, pub pats: Vec<(u32, P)>, pub body: N, pub ret: Option<T> }
 pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub shared: bool, pub ncap: usize }
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -135,7 +137,7 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
     f(n);
     let mut all = |l: &[N]| l.iter().for_each(|n| walk(n, f));
     match n {
-        N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
+        N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Step(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
         N::Bin(_, a, b) | N::AndAnd(a, b) | N::OrOr(a, b) | N::Index(a, b) | N::Part(a, b) | N::Repeat(a, b, _) | N::While(_, a, b) | N::For(_, _, a, _, b) => { walk(a, f); walk(b, f) }
         N::Assign(p, a) | N::OpAssign(_, p, a) => { place(p, f); walk(a, f) }
         N::RefMut(p) => place(p, f),
@@ -160,7 +162,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f);
-    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open: crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect(), assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32;
@@ -188,10 +190,11 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let (sig, b) = (&f.sig, &f.body);
     let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) } else { l.block(&f.body, ret.as_ref()) };
     let small = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if ty_name(&t.ty) == "f32")).map(|a| a.0 as u32).collect();
-    Code { small, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
+    let texts = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if matches!(&*t.ty, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))))).map(|a| a.0 as u32).collect();
+    Code { small, texts, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -509,13 +512,13 @@ impl<'p> Lw<'p> {
             Expr::Path(p) if p.path.get_ident().is_some() => match self.find(&p.path.get_ident().unwrap().to_string()) { Some(l) => N::Local(l.slot), None => self.path(&p.path) },
             Expr::Field(f) => {
                 if let Some(w) = self.no_field(f) { return w; }
-                let b = bx(self.raw(&f.base));
+                let b = self.raw(&f.base); let b = bx(self.step(e, b));
                 N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }))
             }
-            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = bx(self.raw(&i.expr));
+            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = self.raw(&i.expr); let b = bx(self.step_out(&i.expr, b));
                 if let Some((n, who)) = self.operator_of(crate::sure::brackets(i)) { return N::Method(b, crate::eval::M::Other, n, vec![self.e(&i.index, None)], None, who); }
                 N::Index(b, bx(self.e(&i.index, Some(&parse_quote!(usize))))) }
-            Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x], None), None => N::Deref(bx(x), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u)))) } }
+            Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); let x = self.step(e, x); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x], None), None => N::Deref(bx(x), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u)))) } }
             _ => self.e(e, None),
         }
     }
@@ -527,7 +530,8 @@ impl<'p> Lw<'p> {
             Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => {
                 let mut on = &**expr; while let Expr::Unary(ExprUnary { op: UnOp::Deref(_), expr, .. }) | Expr::Paren(ExprParen { expr, .. }) = on { on = expr; }
                 if let Expr::Path(p) = on { if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { l.byref.set(true); } }
-                Pl::Deref(bx(self.raw(expr)), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u))))
+                let x = self.raw(expr);
+                Pl::Deref(bx(self.step(e, x)), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u))))
             }
             e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n @ N::Method(..) if matches!(e, Expr::Index(_)) => Pl::Deref(bx(n), true), n => Pl::Temp(bx(n)) },
             e => Pl::Temp(bx(self.e(e, None))),
@@ -542,6 +546,14 @@ impl<'p> Lw<'p> {
             _ => None,
         }
     }
+    /// The `deref_mut`s of others that rustc calls at `e`, for a part of it or for what it gives.
+    fn step(&self, e: &Expr, n: N) -> N { if self.steps.is_empty() { return n; } match self.steps.get(&(crate::sure::start(e), crate::sure::finish(e))) { Some(l) => l.iter().fold(n, |n, s| N::Step(bx(n), s.clone())), None => n } }
+    /// The same for what comes out of `e`. In `health.heal(1)` it is `health` that has it, and `heal` may give that back.
+    fn step_out(&self, e: &Expr, n: N) -> N {
+        if self.steps.is_empty() { return n; }
+        let at = match e { Expr::MethodCall(m) => { let s = m.method.span().start(); (s.line, s.column + 1) } Expr::Call(c) => crate::sure::start(c), _ => return self.step(e, n) };
+        match (self.known.get(&(at, (0, 0))), self.steps.get(&(crate::sure::start(e), crate::sure::finish(e)))) { (Some(s), Some(l)) if !l.iter().any(|l| l.in_(&s.ret)) => n, _ => self.step(e, n) }
+    }
     /// Lowers something that may have one of those in it.
     fn within(&mut self, f: impl FnOnce(&mut Self) -> N) -> N { let had = std::mem::replace(&mut self.part, false); let n = f(self); if std::mem::replace(&mut self.part, had) { self.parts += 1; N::Within(bx(n)) } else { n } }
     /// The `deref` of ours that rustc has put there.
@@ -550,6 +562,11 @@ impl<'p> Lw<'p> {
     fn args(&mut self, a: &Punctuated<Expr, Token![,]>, tys: &[Option<Type>]) -> Vec<N> { a.iter().enumerate().map(|(i, e)| if Self::is_part(e) { self.part_of(e).unwrap() } else { self.e(e, tys.get(i).and_then(|t| t.as_ref())) }).collect() }
 
     pub fn e(&mut self, x: &Expr, h: Option<&Type>) -> N {
+        // `grown(health)`, where that takes a `&mut Health`.
+        if !self.steps.is_empty() && matches!(x, Expr::Path(_) | Expr::Field(_) | Expr::Index(_) | Expr::Reference(_) | Expr::Call(_) | Expr::MethodCall(_)) && self.steps.contains_key(&(crate::sure::start(x), crate::sure::finish(x))) { let n = self.e_in(x, h); return self.step_out(x, n); }
+        self.e_in(x, h)
+    }
+    fn e_in(&mut self, x: &Expr, h: Option<&Type>) -> N {
         match x {
             Expr::Lit(l) => self.lit(&l.lit, h),
             Expr::Paren(p) => self.e(&p.expr, h),
@@ -975,6 +992,7 @@ impl<'p> Lw<'p> {
             _ => To::Any,
         }
     }
+    fn step_of(&self, m: &ExprMethodCall, n: N) -> N { if self.steps.is_empty() { n } else { self.step(&Expr::MethodCall(m.clone()), n) } }
     fn method(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N { self.within(|l| l.method_in(m, h)) }
     fn method_in(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N {
         let name = m.method.to_string();
@@ -1002,6 +1020,7 @@ impl<'p> Lw<'p> {
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        let r = self.step_of(m, r);
         // `s.eat()` with a `&str` or a number in `s`, which changes `s`.
         let r = if !to_part && Self::is_place(on) && self.known.get(&(place, (0, 0))).map_or(false, |s| s.params.first().map_or(false, |p| self.changes_plain(p))) { N::RefMut(self.place(on)) } else { r };
         let ptys: Vec<Option<Type>> = if matches!(name.as_str(), "wrapping_add" | "wrapping_mul" | "wrapping_sub" | "min" | "max" | "unwrap_or") { vec![h.cloned()] } else { vec![] };

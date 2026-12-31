@@ -113,7 +113,9 @@ impl Conv for Dyn { fn to_v(self) -> V { self.0 } fn ref_v(&self) -> V { self.0.
 
 /// `Cow::Borrowed` is a text that nobody owns here either, and some ask which one it is.
 pub fn cow(v: V) -> Option<std::borrow::Cow<'static, str>> { match look(v.clone()) { s @ V::Str(_) => leak(&s).map(std::borrow::Cow::Borrowed), _ => str_arg(&v).map(|s| std::borrow::Cow::Owned(s.to_string())) } }
-pub fn str_arg(v: &V) -> Option<Str> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Str::at((*p).as_str(), Keep::Ours(v.clone()))).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Str::at(&**p, Keep::Ours(v.clone())))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
+pub fn str_arg(v: &V) -> Option<Str> { known_str(v).or_else(|| if let V::Ext(x) = v { x.text().map(|p| Str::at(unsafe { &*p }, Keep::Ours(v.clone()))) } else { None }) }
+/// The same without asking a type of others for its `Deref`, as it may have its own way to compare.
+pub fn known_str(v: &V) -> Option<Str> { match v { V::Ext(x) => unsafe { x.find::<String>().map(|p| Str::at((*p).as_str(), Keep::Ours(v.clone()))).or_else(|| x.find::<std::borrow::Cow<'static, str>>().map(|p| Str::at(&**p, Keep::Ours(v.clone())))) }.or_else(|| match through(v)? { V::Ext(_) => None, v => str_of(&v) }), v => str_of(v) } }
 /// What `Deref` of a type gives that only compiled code knows.
 pub fn through(v: &V) -> Option<V> {
     let a = [v.clone()];
@@ -310,9 +312,9 @@ impl Drop for Touch { fn drop(&mut self) { if let Some(V::Ext(x)) = &self.0 { x.
 pub trait Known: Sized {
     const VT: &'static Vt;
     /// What needs no question.
-    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
+    const BLANK: Vt = Vt { id: id_of::<Self>(), ty: std::any::type_name::<Self>, size: std::mem::size_of::<Self>(), align: std::mem::align_of::<Self>(), copy: false, key: "", me: None, drop: drops::<Self>(), clone: None, display: None, debug: None, eq: None, cmp: None, part: None, deref_mut: None, text: None, prim: false, open: None, row: None, book: None, sum: None, tup: None, app: None, store: None, see: None, to: None, make: None, fits: None, arg: None, how: How::NONE, by: None, assign: Assign::No, source: None, deref: None };
     /// For a type that we look into without its help. It is only replaced as a whole.
-    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, ..*Self::VT };
+    const SHAPED: Vt = Vt { prim: false, open: None, store: None, app: None, assign: Assign::Whole, see: None, to: None, how: How::NONE, by: None, key: "", me: None, source: None, deref: None, deref_mut: None, text: None, ..*Self::VT };
 }
 /// The same function. Only the pointer that it gets has another name.
 const fn drops<X>() -> Option<unsafe fn(*mut ())> { if std::mem::needs_drop::<X>() { Some(unsafe { std::mem::transmute::<unsafe fn(*mut X), unsafe fn(*mut ())>(std::ptr::drop_in_place::<X>) }) } else { None } }
@@ -1434,6 +1436,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
         if !b.has(&f.key) && f.built.is_some() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
+        if f.built.as_ref().map_or(false, |b| *b.1 != *f.body) { if let Some(w) = crate::sure::known(p, f).silent { return Err(format!("does {w}, and only rustc can tell where that is called")); } }
         let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
         // The wrappers for the `T` at hand are those of the function that was called first.
         if !own_frame { let own: &[&str] = &[]; for m in facts.made(&of) { let mut m = m.to_string(); while let Some(i) = m.find("::<") { let mut d = 0; let Some(e) = m[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if m[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }) else { break }; m.replace_range(i..i + 2 + e.0 + 1, ""); } if !own.iter().any(|x| last_two(named(x).0) == last_two(&m)) { return Err(format!("makes a value with `{m}` for a type that only its own caller knows")); } } }
@@ -1451,6 +1454,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
     if p.book.as_ref().map_or(false, |b| b.facts(&p.fns[id].key).writes_dyn()) { return Err("writes into something behind a `dyn`".into()); }
     if let Some(w) = p.book.as_ref().and_then(|b| { let f = b.facts(&p.fns[id].key); f.lost.first().or_else(|| f.theirs.first().filter(|_| !how.given)).cloned() }) { return Err(format!("makes {w}")); }
     if let Some(w) = p.book.as_ref().filter(|_| how.given).and_then(|b| b.facts(&p.fns[id].key).closed.first().cloned()) { return Err(format!("makes {w} for a closure")); }
+    // A range out of a field is a value here, and `Bound<&usize>` points into one.
+    if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { let t = crate::sure::flat(&quote::ToTokens::to_token_stream(t).to_string()); if t.contains("Bound<&") { return Err("returns a reference into a range".into()); } }
     // Whoever calls it knows which closure that is, and it is not one of ours.
     if let syn::ReturnType::Type(_, t) = &p.fns[id].sig.output { struct F(bool); impl<'a> syn::visit::Visit<'a> for F { fn visit_type_impl_trait(&mut self, t: &'a syn::TypeImplTrait) { self.0 |= t.bounds.iter().any(|b| if let syn::TypeParamBound::Trait(b) = b { b.path.segments.last().map_or(false, |s| matches!(s.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce")) } else { false }); } } let mut f = F(false); syn::visit::Visit::visit_type(&mut f, t); if f.0 { return Err("returns a closure".into()); } }
     // What a generic function does with its `T` needs wrappers of its own.

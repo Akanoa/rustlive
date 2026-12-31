@@ -26,6 +26,8 @@ impl In {
             V::Ext(ref x) if !x.vt.key.is_empty() && self.p.method(x.vt.name(), "into_iter").is_some() => { let f = self.p.method(x.vt.name(), "into_iter").unwrap(); let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); }
             // `&*x`, where `x` has a `Deref` of its own.
             V::Ext(ref x) if !x.vt.key.is_empty() && x.open().is_some_and(|o| matches!(&o, V::D(d) if self.deref_fn(d.tid).is_some())) => { let Some(V::D(d)) = x.open() else { unreachable!() }; let g = if mutp { self.deref_mut_fn(d.tid) } else { None }.or(self.deref_fn(d.tid)).unwrap(); let t = self.call(g, vec![v.clone()])?; return self.to_it(t, mutp); }
+            // The same for a type of another crate of ours.
+            V::Ext(ref x) if !x.vt.key.is_empty() && x.vt.deref.is_some() && x.open().is_some_and(|o| matches!(&o, V::D(_)) && self.elsewhere(&o, &v, "next").is_some()) => { let t = x.derefs(false).unwrap(); return self.to_it(t, mutp); }
             V::Ext(_) => { let h = self.host.clone(); match h.method(self, &v, "into_iter", &mut vec![], None) { Some(r) => { let r = r?; if let V::Ext(_) = &r { It::Dyn(r) } else { return self.to_it(r, mutp); } } None => It::Dyn(v) } }
             V::D(ref d) => { let n = self.p.types[d.tid as usize].key.clone(); if self.p.method(&n, "next").is_none() { if let Some(f) = self.p.method(&n, "into_iter") { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } if let Some(f) = self.deref_fn(d.tid) { let v = self.call(f, vec![v.clone()])?; return self.to_it(v, mutp); } } It::Dyn(v) }
             _ => return un("iterating this value"),
@@ -111,7 +113,11 @@ impl In {
     }
     /// The last one that is left. A closure is only asked about what comes out of it.
     pub fn from_end(&mut self, i: &mut It) -> R<Option<V>> {
-        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Parts(_, _, c) => matches!(c, Cut::At(V::Clo(_) | V::FnP(_))), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b), _ => true } }
+        fn whose(i: &It) -> &'static str { match i { It::Dyn(V::Ext(x)) => x.vt.rust(), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) => whose(i), It::Dyn(V::It(_)) => "a borrowed one", _ => "this iterator" } }
+        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Parts(_, _, c) => matches!(c, Cut::At(V::Clo(_) | V::FnP(_))), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b),
+            It::Dyn(V::It(i)) => i.try_borrow().map_or(true, |i| asks(&i)),
+            // One of `std` that goes over something that is there.
+            It::Dyn(V::Ext(x)) => !["core::slice::iter::", "alloc::vec::into_iter::", "alloc::collections::", "core::str::iter::"].iter().any(|s| x.vt.rust().starts_with(s)), _ => true } }
         Ok(match i {
             It::Range(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
             It::RevRange(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
@@ -124,7 +130,7 @@ impl In {
             It::Chain(a, b, _) => match self.from_end(b)? { Some(x) => Some(x), None => self.from_end(a)? },
             It::Dyn(V::It(rc)) => { let rc = rc.clone(); let mut inner = std::mem::replace(&mut *rc.borrow_mut(), It::Own(VecDeque::new())); let r = self.from_end(&mut inner); *rc.borrow_mut() = inner; r? }
             i if !asks(i) => { let mut l: VecDeque<V> = self.drain(i)?.into(); let x = l.pop_back(); *i = It::Own(l); x }
-            _ => return un("the last one of this iterator"),
+            i => return un(format!("the last one of {}", whose(i))),
         })
     }
 
