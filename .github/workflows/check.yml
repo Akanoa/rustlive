@@ -24,7 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable && rustc -vV
+      - name: Format
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: Clippy
+        continue-on-error: true
+        run: cargo clippy --release
       - name: Build
         run: cargo build --release
       - name: Check

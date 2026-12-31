@@ -28,6 +28,7 @@ pub fn first() { UNDO.with(|_| {}); SAID.with(|_| {}); }
 pub fn leave() { let _ = UNDO.try_with(|u| std::mem::take(&mut *u.borrow_mut())); }
 fn note(u: Undo) { if DID.with(|d| d.get()) { return; } if UNDO.with(|l| { let mut l = l.borrow_mut(); l.push(u); l.len() > 10_000 }) { did(); } }
 /// The element `i` of this list, something plain of that size, is overwritten.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn writes(p: *mut (), at: unsafe fn(*const (), usize) -> *const (), i: usize, n: usize) { if n > 16 { return did(); } let mut b = [0; 16]; unsafe { std::ptr::copy_nonoverlapping(at(p, i) as *const u8, b.as_mut_ptr(), n) }; note(Undo::Bytes(p, at, i, n, b)); }
 /// What was in there is somewhere else now. If one of those that were changed was a part of that, nobody finds it any more.
 pub fn moved(from: usize, to: usize) { if UNDO.with(|u| u.borrow().iter().any(|u| (from..to).contains(&u.of()))) { did(); } }

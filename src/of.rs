@@ -489,6 +489,7 @@ impl Slice {
 impl Rows { fn ends(&self, p: *const ()) -> (*const (), usize) { unsafe { self.vec.row.as_ref().unwrap().ends(p) } } }
 /// A reference that compiled code may keep: a new `&'static [X]` at `p`.
 #[inline(never)]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn slice_at(p: *mut (), v: V, t: &'static Rows, from: &dyn Fn(V, *mut ()) -> bool) -> bool {
     let set = |(at, n): (*const (), usize)| unsafe { (p as *mut *const [()]).write(std::ptr::slice_from_raw_parts(at as *const (), n)); true };
     let new = |v: V| match Raw::made(v.clone(), t.vec, &mut |l| vec_by(l, v.clone(), t.vec, from)) { Some(r) => set(t.ends(r.left())), None => false };
