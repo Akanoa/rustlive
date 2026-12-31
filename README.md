@@ -117,32 +117,32 @@ The first look is the one that counts. These five were new, and nothing had been
 | Failed: 38 stopped halfway, 6 gave a wrong result | 44 |
 | Too slow for the time limit | 2 |
 
-What failed there is fixed. These are 21 projects now, at commit bc03f5b:
+What failed there is fixed. These are 21 projects now, at commit bc65a2c:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
-| getopts | 33 | 31 | 2 | 0 |
-| rust-ini | 88 | 66 | 22 | 0 |
+| getopts | 39 | 37 | 2 | 0 |
+| rust-ini | 90 | 75 | 15 | 0 |
 | mailparse | 80 | 80 | 0 | 0 |
-| yaml-rust2 | 62 | 53 | 9 | 0 |
-| cron | 97 | 86 | 11 | 0 |
+| yaml-rust2 | 176 | 169 | 7 | 0 |
+| cron | 109 | 104 | 5 | 0 |
 | humantime | 26 | 26 | 0 | 0 |
-| evalexpr | 203 | 151 | 52 | 0 |
-| semver | 60 | 44 | 16 | 0 |
-| pastel | 164 | 140 | 24 | 0 |
-| rust-csv | 253 | 187 | 66 | 0 |
-| roxmltree | 174 | 162 | 11 | 1 |
-| handlebars | 220 | 187 | 33 | 0 |
-| tera | 433 | 308 | 125 | 0 |
-| fancy-regex | 469 | 406 | 63 | 0 |
-| ron | 389 | 292 | 93 | 4 |
-| fend | 534 | 258 | 276 | 0 |
-| similar | 408 | 259 | 145 | 4 |
-| minijinja | 765 | 535 | 229 | 1 |
-| algorithms | 1,158 | 960 | 188 | 10 |
-| exercism | 371 | 357 | 9 | 5 |
-| zero2prod | 69 | 52 | 17 | 0 |
-| **all** | **6,056** | **4,640** | **1,391** | **25** |
+| evalexpr | 230 | 226 | 4 | 0 |
+| semver | 62 | 47 | 15 | 0 |
+| pastel | 166 | 142 | 24 | 0 |
+| rust-csv | 293 | 276 | 17 | 0 |
+| roxmltree | 189 | 182 | 6 | 1 |
+| handlebars | 246 | 215 | 31 | 0 |
+| tera | 459 | 365 | 94 | 0 |
+| fancy-regex | 486 | 458 | 28 | 0 |
+| ron | 449 | 386 | 60 | 3 |
+| fend | 553 | 473 | 80 | 0 |
+| similar | 449 | 375 | 64 | 10 |
+| minijinja | 828 | 589 | 237 | 2 |
+| algorithms | 1,246 | 1,068 | 168 | 10 |
+| exercism | 404 | 385 | 14 | 5 |
+| zero2prod | 70 | 53 | 17 | 0 |
+| **all** | **6,650** | **5,731** | **888** | **31** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -151,15 +151,15 @@ each function. What each function did is in `projects/results`, and every pull r
 compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,420 tests, 8,403 are right,
-17 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,556 tests, 8,532 are right,
+24 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project. Of 300 edits, all give the same as with cargo, and 170 need no build.
+times in each project. Of 300 edits, all give the same as with cargo, and 217 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.

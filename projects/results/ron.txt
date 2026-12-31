@@ -1,12 +1,5 @@
-# 383 right, 1 again, 60 refused, 5 slow
-# all at once: 479 right, 7 again
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_non_numeric_range_falls_back_to_struct_form
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_range_inf_nan_start_bound_roundtrips
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_ranges
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_string_range
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_unclosed_ranges
-again all at once: 601_support_for_number_ranges@tests/601_support_for_number_ranges.rs test_untyped_range_inf_nan_end_bound
-again all at once: 613_f32_value_roundtrip@tests/613_f32_value_roundtrip.rs f32_number_compact_range_roundtrip
+# 386 right, 60 refused, 3 slow
+# all at once: 486 right
 right de::CommaSeparated::has_element
 right de::CommaSeparated::new
 refused de::CommaSeparated::next_element_seed
@@ -74,7 +67,7 @@ refused de::SerdeEnumContent::next_value_seed
 right de::Terminator::as_char
 right de::from_bytes
 right de::from_reader
-slow de::from_str
+right de::from_str
 right de::from_value
 right de::id::Deserializer::deserialize_any
 right de::id::Deserializer::deserialize_bool
@@ -158,7 +151,7 @@ right error::Error::unknown_variant
 refused error::Identifier::fmt@Display
 right error::OneOf::fmt@Display
 right error::Position::fmt@Display
-slow error::Position::from_src_end
+right error::Position::from_src_end
 right error::Span::fmt@Display
 right error::SpannedError::fmt@Display
 right extensions::Extensions::from_ident
@@ -201,10 +194,10 @@ right parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
 right parse::Parser::check_str
 right parse::Parser::check_string_literal_start
-right parse::Parser::check_struct_type
+slow parse::Parser::check_struct_type
 right parse::Parser::comma
 right parse::Parser::consume_all
-right parse::Parser::consume_char
+slow parse::Parser::consume_char
 right parse::Parser::consume_ident
 right parse::Parser::consume_str
 right parse::Parser::consume_string_continuation
@@ -214,7 +207,7 @@ right parse::Parser::decode_ascii_escape
 right parse::Parser::decode_hex
 right parse::Parser::decode_hex_ascii
 right parse::Parser::default_float
-slow parse::Parser::escaped_byte_buf
+right parse::Parser::escaped_byte_buf
 right parse::Parser::escaped_byte_string
 right parse::Parser::escaped_string
 right parse::Parser::expect_char
@@ -225,7 +218,7 @@ refused parse::Parser::identifier
 right parse::Parser::integer
 right parse::Parser::is_at_start
 right parse::Parser::is_number_start
-slow parse::Parser::new
+right parse::Parser::new
 right parse::Parser::next_bytes_is_float
 right parse::Parser::next_char
 right parse::Parser::next_chars_while_from_len
@@ -233,7 +226,7 @@ right parse::Parser::next_chars_while_len
 refused parse::Parser::parse_escape
 right parse::Parser::parse_integer
 right parse::Parser::parse_integer_digits
-slow parse::Parser::peek_char
+right parse::Parser::peek_char
 right parse::Parser::peek_char_or_eof
 right parse::Parser::pre_ws_src
 right parse::Parser::raw_byte_buf
@@ -246,7 +239,7 @@ right parse::Parser::skip_next_char
 right parse::Parser::skip_ws
 right parse::Parser::span_error
 right parse::Parser::src
-right parse::Parser::string
+slow parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
 right parse::find_double_dot
@@ -287,7 +280,7 @@ right ser::PrettyConfig::separator
 right ser::PrettyConfig::struct_names
 right ser::RangeBound::serialize
 right ser::RangeCompound::new
-again ser::RangeCompound::try_serialize_number
+right ser::RangeCompound::try_serialize_number
 right ser::Serializer::compact_arrays
 right ser::Serializer::compact_maps
 right ser::Serializer::compact_ranges

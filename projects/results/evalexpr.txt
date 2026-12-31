@@ -1,18 +1,8 @@
-# 225 right, 1 again, 4 refused
-# all at once: 51 right, 10 again
+# 226 right, 4 refused
+# all at once: 61 right
 right ()::try_from
 right Result::from@value::Value
 right String::try_from
-again all at once: integration@tests/integration.rs test_broken_string
-again all at once: integration@tests/integration.rs test_builtin_functions
-again all at once: integration@tests/integration.rs test_error_constructors
-again all at once: integration@tests/integration.rs test_errors
-again all at once: integration@tests/integration.rs test_escape_sequences
-again all at once: integration@tests/integration.rs test_implicit_context
-again all at once: integration@tests/integration.rs test_shortcut_functions
-again all at once: integration@tests/integration.rs test_string_escaping
-again all at once: integration@tests/integration.rs test_strings
-again all at once: integration@tests/integration.rs test_type_errors_in_binary_operators
 right bool::try_from
 right context::EmptyContext::are_builtin_functions_disabled
 right context::EmptyContext::call_function
@@ -165,7 +155,7 @@ right token::parse_escape_sequence
 right token::parse_integer
 right token::parse_string_literal
 right token::partial_tokens_to_tokens
-again token::str_to_partial_tokens
+right token::str_to_partial_tokens
 right token::tokenize
 right token::try_skip_comment
 right tree::Node::children

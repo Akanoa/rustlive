@@ -1,5 +1,5 @@
 # 458 right, 28 refused
-# all at once: 808 right, 1 slow
+# all at once: 809 right
 right String::as_bytes
 right String::is_char_boundary
 right String::len
@@ -19,7 +19,6 @@ right Vec::len#2
 right Vec::make_match
 right Vec::make_match#2
 right Vec::prev_codepoint_ix
-slow all at once: finding@tests/finding.rs hard_variable_lookbehind_finds_match_with_many_candidates
 right analyze::Analyzer::check_left_recursion
 right analyze::Analyzer::check_unbounded_recursion
 right analyze::Analyzer::compute_reachable_groups

@@ -1,5 +1,5 @@
 # 385 right, 14 refused, 5 slow
-# all at once: 1657 right, 5 slow
+# all at once: 1654 right, 8 slow
 right accumulate::map
 right acronym::abbreviate
 right acronym::split_camel
@@ -8,6 +8,9 @@ right affine_cipher::decode_char
 right affine_cipher::encode
 right affine_cipher::encode_char
 right affine_cipher::modular_multiplicative_inverse
+slow all at once: alphametics@alphametics/tests/alphametics.rs puzzle_with_eight_letters
+slow all at once: alphametics@alphametics/tests/alphametics.rs puzzle_with_ten_letters
+slow all at once: alphametics@alphametics/tests/alphametics.rs puzzle_with_ten_letters_and_199_addends
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_largest_palindrome_from_four_digit_factors
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_smallest_palindrome_from_four_digit_factors
 slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_abundant_number_is_classified_correctly
