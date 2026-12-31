@@ -347,7 +347,7 @@ impl In {
     fn string(&mut self, r: &V, m: M, a: &mut Vec<V>, h: Option<&syn::Type>) -> R<Option<V>> {
         if let V::S(b) = r {
             match m {
-                M::push => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.push_str(c.encode_utf8(&mut [0; 4])); return Ok(Some(V::Unit)); }
+                M::push | M::write_char => { let V::Char(c) = self.d(a.remove(0)) else { return un("push") }; b.push_str(c.encode_utf8(&mut [0; 4])); return Ok(Some(if m == M::push { V::Unit } else { ok(V::Unit) })); }
                 M::push_str | M::write_str => { let t = self.txt_in(a.remove(0))?; b.push_str(&t); return Ok(Some(if m == M::push_str { V::Unit } else { ok(V::Unit) })); }
                 M::pop => { let c = b.borrow().chars().next_back(); if let Some(c) = c { let n = b.borrow().len() - c.len_utf8(); b.truncate(n); } return Ok(Some(opt(c.map(V::Char)))); }
                 M::clear => { b.set(String::new()); return Ok(Some(V::Unit)); }

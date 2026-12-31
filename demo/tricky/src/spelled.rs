@@ -136,6 +136,15 @@ pub trait Sums { type Bits: Hex + PartialEq + Copy; fn bits(&self) -> Self::Bits
 impl Sums for Vec<u8> { type Bits = u8; fn bits(&self) -> u8 { self.iter().sum() } }
 pub fn handed<B: Sums>(b: &B, mut to: impl std::fmt::Write) -> std::fmt::Result { let n = b.bits(); if n != B::Bits::EMPTY { to.write_str("0x")?; n.hex(to)?; } Ok(()) }
 pub fn hexed(l: &[&[u8]]) -> String { let mut out = String::new(); for l in l { handed(&l.to_vec(), &mut out).unwrap(); out.push('.'); } out }
+/// Several operators of one generic type, taken by a function that only knows a `T`.
+#[derive(Clone, Copy, Debug, PartialEq)] pub struct Time<Z> { at: i64, zone: Z }
+#[derive(Clone, Copy)] pub struct Step(i64); #[derive(Clone, Copy)] pub struct Days(i64);
+macro_rules! moved { ($($t:ident $f:ident $by:ident $k:expr;)*) => { $(impl<Z> std::ops::$t<$by> for Time<Z> { type Output = Time<Z>; fn $f(self, by: $by) -> Time<Z> { Time { at: std::ops::$t::$f(self.at, by.0 * $k), zone: self.zone } } })* }; }
+moved!(Add add Step 1; Sub sub Step 1; Add add Days 24; Sub sub Days 24;);
+pub fn rounded<T: Copy + std::ops::Add<Step, Output = T> + std::ops::Sub<Step, Output = T>>(t: T, at: i64, by: i64) -> T { let low = at % by; if low * 2 >= by { t + Step(by - low) } else { t - Step(low) } }
+pub fn times(at: i64) -> Vec<Time<char>> { let t = Time { at, zone: 'z' }; vec![rounded(t, at, 10), t - Days(1) + Step(1)] }
+pub fn two(w: &mut (impl std::fmt::Write + ?Sized), n: u8) -> std::fmt::Result { w.write_char((b'0' + n / 10) as char)?; w.write_char((b'0' + n % 10) as char) }
+pub fn clock(h: u8, m: u8) -> Result<String, std::fmt::Error> { let mut s = String::new(); two(&mut s, h)?; s.push(':'); two(&mut s, m)?; Ok(s) }
 /// A set of flags, with all that a macro gives it.
 macro_rules! flags { ($n:ident: $($f:ident = $v:expr),*) => {
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct $n(u8);
@@ -209,5 +218,6 @@ mod tests {
     #[test] fn t_stock() { let s = Stock(tree! { "a" => 1u32, "b" => 5 }); assert_eq!((s.all(), s.pairs().last()), (6, Some(("b", 5)))); }
     #[test] fn t_order() { assert_eq!((order(1.0, 2.0), order(f32::NAN, 1.0)), ((Some(std::cmp::Ordering::Less), Ok(true), std::cmp::Ordering::Less), (None, Ok(false), std::cmp::Ordering::Greater))); }
     #[test] fn t_handed() { let mut out = String::from("<"); handed(&vec![200u8, 1], &mut out).unwrap(); assert_eq!((out.as_str(), hexed(&[&[1, 9], &[], &[16]])), ("<0xc9", "0xa..0x10.".into())); }
+    #[test] fn t_times() { assert_eq!((times(107), times(104)), ([110, 84].map(|at| Time { at, zone: 'z' }).to_vec(), [100, 81].map(|at| Time { at, zone: 'z' }).to_vec())); assert_eq!(clock(7, 45), Ok("07:45".into())); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

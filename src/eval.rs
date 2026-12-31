@@ -14,7 +14,7 @@ methods! { clone to_owned to_string into eq ne cmp partial_cmp total_cmp borrow 
  abs pow min max clamp wrapping_add wrapping_sub wrapping_mul wrapping_neg checked_add checked_sub checked_mul checked_div saturating_add saturating_sub saturating_mul rem_euclid div_euclid count_ones leading_zeros trailing_zeros is_power_of_two signum abs_diff rotate_left rotate_right
  sqrt powi powf floor ceil round trunc fract sin cos tan atan2 exp ln log10 log2 is_nan to_radians hypot mul_add is_finite
  is_digit to_digit is_ascii_digit is_alphabetic is_ascii_alphabetic is_alphanumeric is_ascii_alphanumeric is_numeric is_whitespace is_ascii_whitespace is_uppercase is_lowercase is_ascii_uppercase is_ascii_lowercase is_ascii_punctuation to_ascii_uppercase to_ascii_lowercase to_uppercase to_lowercase len_utf8
- len is_empty chars bytes as_bytes char_indices trim trim_start trim_end trim_matches trim_start_matches trim_end_matches split split_whitespace lines contains starts_with ends_with find rfind replace parse push push_str pop clear insert remove truncate repeat strip_prefix strip_suffix split_once rsplit_once splitn eq_ignore_ascii_case write_str
+ len is_empty chars bytes as_bytes char_indices trim trim_start trim_end trim_matches trim_start_matches trim_end_matches split split_whitespace lines contains starts_with ends_with find rfind replace parse push push_str pop clear insert remove truncate repeat strip_prefix strip_suffix split_once rsplit_once splitn eq_ignore_ascii_case write_str write_char
  swap_remove extend extend_from_slice append first last first_mut last_mut get get_mut sort sort_by sort_by_key sort_unstable sort_unstable_by sort_unstable_by_key dedup reverse swap join concat windows chunks to_vec binary_search drain splice retain resize fill capacity push_back push_front pop_front pop_back front back
  contains_key keys values values_mut into_values into_keys entry or_insert or_insert_with and_modify is_subset union intersection difference
  is_some is_none is_ok is_err is_some_and unwrap expect unwrap_or unwrap_or_else unwrap_or_default map map_err and_then or or_else ok_or ok_or_else ok err take get_or_insert get_or_insert_with filter fuse copied cloned unwrap_err expect_err map_or map_or_else zip flatten
@@ -945,11 +945,7 @@ impl In {
             _ if matches!(op, Lt | Le | Gt | Ge) => { if let (V::Ext(x), V::Ext(y)) = (&a, &b) { if x.vt.cmp.is_none() { if let Some(o) = x.partly(y) { return Ok(V::Bool(o.map_or(false, |o| match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }))); } } } let o = self.cmp(&a, &b)?; V::Bool(match op { Lt => o.is_lt(), Le => o.is_le(), Gt => o.is_gt(), _ => o.is_ge() }) }
             (V::S(s), _) if op == Add => { let Some(t) = crate::rt::str_arg(&b) else { return un("adding this to a text") }; s.push_str(&t); a }
             (V::M(x), V::M(y)) if x.set => { let y = y.m.borrow(); let x = x.m.borrow(); let mut r = BTreeMap::new(); for k in x.keys() { if match op { And => y.contains_key(k), Sub => !y.contains_key(k), _ => true } { r.insert(K(k.0.clone()), V::Unit); } } if op == Or { for k in y.keys() { r.insert(K(k.0.clone()), V::Unit); } } map(r, true) }
-            (V::D(d), _) => {
-                // `v * 2.0` and `v * w` may each have an `impl`.
-                let m = sign(op); let own = self.p.method(&self.p.types[d.tid as usize].key, m); let f = if own.is_some() { None } else { self.p.method_arg(&self.p.types[d.tid as usize].key, m, &self.type_name(&b)).filter(|f| !crate::prog::is_generic(&self.p.fns[*f as usize])) };
-                return match f { Some(f) => self.call(f, vec![a, b]), None => self.user(&a.clone(), m, vec![a, b]) };
-            }
+            (V::D(_), _) => return self.user(&a.clone(), sign(op), vec![a, b]),
             _ => return self.compiled(&a.clone(), sign(op), vec![b]).unwrap_or_else(|| un("operator on these types")),
         })
     }
@@ -1100,7 +1096,9 @@ impl In {
         let t = self.type_name(v);
         // `impl Neg for Point` and `impl Neg for &Point`: for a `T` nobody says which, and they do the same.
         let own = |p: &Prog| { let mut l = p.every(&t, m).into_iter().filter(|i| p.fns[*i as usize].imp.as_ref().map_or(false, |x| x.1.is_some() && !matches!(x.0, syn::Type::Reference(_)))); match (l.next(), l.next()) { (Some(f), None) => Some(f), _ => None } };
-        match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { None }) {
+        // `v * 2.0` and `v * w` may each have an `impl`.
+        let by_right = |i: &In| args.get(1).and_then(|b| i.p.method_arg(&t, m, &i.type_name(b)));
+        match self.p.method(&t, m).or_else(|| if matches!(m, "neg" | "not") { own(&self.p) } else { by_right(self) }) {
             // `old[i]` with an `old: Old`: the function that we are in has it for the type that this is, and only that one knows its `T`.
             Some(f) if self.live && self.host.bound(m) && crate::prog::is_generic(&self.p.fns[f as usize]) => { let h = self.host.clone(); let mut a = args.clone(); let me = a.remove(0); match h.method_bound(self, &me, m, &mut a, None) { Some(Err(e)) if matches!(&*e, Ctl::Unsupported(s) if s.starts_with("these arguments for ")) => self.call(f, args), Some(r) => r, None => self.call(f, args) } }
             Some(f) => self.call(f, args), None => un(format!("method `{t}::{m}`")) }
