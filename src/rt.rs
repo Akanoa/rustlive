@@ -502,8 +502,12 @@ fn within(i: usize) -> Within { Within(CUR.with(|c| c.replace(i)), crate::value:
 impl Drop for Within { fn drop(&mut self) { CUR.with(|c| c.set(self.0)) } }
 pub fn cur() -> usize { CUR.with(|c| c.get()) }
 fn app() -> &'static Unit { APPS.read().unwrap()[cur()] }
+/// The app, if one is registered. `None` in bare mode (`run`/`test` without `hybrid`),
+/// where no compiled app exists. Callers on paths reachable from the bare-mode
+/// interpreter must use this instead of `app()`.
+fn try_app() -> Option<&'static Unit> { APPS.read().unwrap().get(cur()).copied() }
 /// How to call a function of this crate in messages.
-fn full(key: &str) -> String { let n = app().setup.name; if n.is_empty() { key.into() } else { format!("{n}::{}", key.trim_start_matches("lib::").trim_start_matches("main::")) } }
+fn full(key: &str) -> String { let n = try_app().map_or("", |a| a.setup.name); if n.is_empty() { key.into() } else { format!("{n}::{}", key.trim_start_matches("lib::").trim_start_matches("main::")) } }
 static GEN: AtomicU64 = AtomicU64::new(0);
 static EDITS: AtomicU64 = AtomicU64::new(0);
 /// A file of any of the crates, and what it was when the app was built.
@@ -606,7 +610,8 @@ pub(crate) fn reg() -> Rc<Reg> {
         if let Some((k, g)) = &*r { if *k == n { return g.clone(); } }
         let mut g = Reg { me: cur(), ..Reg::default() };
         ranges(&mut g);
-        (app().setup.register)(&mut g);
+        // In bare mode (run/test without hybrid), no app is registered in APPS.
+        if let Some(a) = try_app() { (a.setup.register)(&mut g); }
         for (i, f) in &PATCHES.lock().unwrap()[..n] { if *i == cur() { f(&mut g); } }
         let g = Rc::new(g);
         *r = Some((n, g.clone()));
