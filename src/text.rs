@@ -93,6 +93,7 @@ impl Text {
     pub fn set(&self, s: String) { let old = self.at.take(); *self.s.borrow_mut() = s; drop(old); }
     pub fn swap(&self, o: &Text) { self.s.swap(&o.s); self.at.swap(&o.at); }
     /// Where it is, if it can be changed there.
+    #[allow(clippy::mut_from_ref)]
     fn there(&self) -> Option<(&mut String, Rc<Ext>)> {
         let a = self.at.borrow(); let a = a.as_ref().filter(|a| !a.of.shared())?;
         if let V::Ext(x) = a.of.like(a.p as *mut (), <String as crate::rt::Known>::VT) { Some((unsafe { &mut *a.p }, x)) } else { None }

@@ -62,6 +62,7 @@ impl fmt::Display for As<'_> {
 }
 type Pen = fmt::Formatter<'static>;
 /// The formatter that somebody was handed: always the real one, which knows how it was asked for.
+#[allow(clippy::mut_from_ref)]
 pub fn pen(v: &V) -> Option<&mut Pen> { if let V::Ext(x) = v { x.find::<Pen>().map(|p| { crate::again::did(); unsafe { &mut *p } }) } else { None } }
 /// For as long as the call that it is made for.
 fn lent(f: &mut fmt::Formatter<'_>) -> V { lending(None, || Ext::lend(f as *mut fmt::Formatter<'_> as *const (), <Pen as crate::rt::Known>::VT, false)) }
