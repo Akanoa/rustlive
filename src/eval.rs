@@ -271,7 +271,7 @@ impl In {
         for (to, c) in l {
             let V::Ext(x) = &c else { continue };
             if matches!(got, V::Ext(g) if g.is::<Fut>() || g.addr() == x.addr()) { return un("a `&mut` to a number that compiled code keeps"); }
-            if let Some(n) = x.prim() { let old = self.strip(to.clone()); if !crate::value::same(&n, &old) { self.write(&to, n)?; } }
+            if let Some(n) = x.prim().or_else(|| x.span()) { let old = self.strip(to.clone()); if !crate::value::same(&n, &old) { self.write(&to, n)?; } }
         }
         Ok(())
     }
@@ -685,6 +685,8 @@ impl In {
                 match p {
                     Pl::Local(s) => { let i = self.base + *s as usize; self.op_assign(*op, i, r)?; }
                     Pl::Field(at, f) if matches!(&*f.name, "start" | "end") && matches!(self.reach(at).map(|v| self.d(v))?, V::Range(_)) => { let V::Range(x) = self.evd(at)? else { return un("this range") }; let was = self.d(if &*f.name == "start" { x.0.clone() } else { x.1.clone() }); let v = self.bin(*op, was, r)?; self.store(p, v)?; }
+                    // The same of a range that is the app's: `range: &mut Range<usize>`.
+                    Pl::Field(at, f) if matches!(&*f.name, "start" | "end") && matches!(self.reach(at).map(|v| self.d(v))?, V::Ext(x) if x.span().is_some()) => { let b = self.evd(at)?; let was = self.field_of(b, f)?; let was = self.d(was); let v = self.bin(*op, was, r)?; self.store(p, v)?; }
                     _ => { let t = self.ref_mut(p)?; let mut t = if let Pl::Deref(_, false) = p { self.target(t, None)? } else { t };
                         // A guard of somebody else: what it points to.
                         while let (Pl::Deref(..), V::Ext(x)) = (p, self.d(t.clone())) { let Some(i) = x.inner() else { break }; t = i; }

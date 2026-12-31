@@ -226,6 +226,19 @@ pub enum Crate { Full(Vec<Egg>), Lid(u8, Box<Crate>), One(Egg, Egg) }
 fn crate_of(n: u8) -> Result<Crate, String> { Ok(match n { 0 => Crate::One(Egg(1), Egg(2)), n => Crate::Lid(n, Box::new(Crate::Full((1..=n).map(Egg).collect()))) }) }
 pub fn an_egg(c: Crate, from: u8) -> Option<Egg> { match c { Crate::Lid(_, inner) => if let Crate::Full(l) = *inner { for e in l { if e.0 >= from { return Some(e); } } None } else { None }, Crate::One(a, b) => if a.0 >= from { Some(a) } else { Some(b) }, c => { let Crate::Full(l) = c else { return None }; l.into_iter().next() } } }
 pub fn egg_of(n: u8, from: u8) -> Result<Option<Egg>, String> { Ok(an_egg(crate_of(n)?, from)) }
+/// What two lists have in common at their start and end, which leaves less of both.
+pub fn anchor<A: std::ops::Index<usize> + ?Sized, B: std::ops::Index<usize> + ?Sized>(a: &A, ra: &mut std::ops::Range<usize>, b: &B, rb: &mut std::ops::Range<usize>) -> usize where B::Output: PartialEq<A::Output> {
+    let was = ra.len(); while !ra.is_empty() && !rb.is_empty() && b[rb.start] == a[ra.start] { ra.start += 1; rb.start += 1; } while ra.len() > 0 && rb.len() > 0 && b[rb.end - 1] == a[ra.end - 1] { ra.end -= 1; rb.end = rb.end.saturating_sub(1); } was - ra.len() }
+pub fn anchored(a: &[u8], b: &[u8]) -> (usize, std::ops::Range<usize>, std::ops::Range<usize>) { let (mut x, mut y) = (0..a.len(), 0..b.len()); let n = anchor(a, &mut x, b, &mut y); (n, x, y) }
+pub fn both_ways<A: std::ops::Index<usize> + ?Sized>(a: &A, mut r: std::ops::Range<usize>, b: &A, mut s: std::ops::Range<usize>) -> (usize, usize, usize) where A::Output: PartialEq { r.start += 1; let n = anchor(a, &mut r, b, &mut s); (n, r.start + r.end, s.end) }
+#[derive(Debug, PartialEq)] pub struct Span2 { at: std::ops::Range<usize>, n: u8 }
+impl Span2 { pub fn cut(&mut self, a: &[u8]) -> usize { let mut other = 0..a.len(); self.n += 1; anchor(a, &mut self.at, a, &mut other) + other.start } }
+#[derive(Default)] pub struct PlainHash(u64); impl std::hash::Hasher for PlainHash { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { for b in b { self.0 = self.0.wrapping_mul(31) + *b as u64; } } fn write_usize(&mut self, n: usize) { self.0 = n as u64; } }
+pub type NumMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<PlainHash>>;
+#[derive(Debug, PartialEq)] pub struct Few<T> { first: T, rest: Vec<T> }
+impl<T> Few<T> { pub fn new(first: T) -> Self { Few { first, rest: Vec::new() } } pub fn push(&mut self, t: T) { self.rest.push(t); } pub fn len(&self) -> usize { self.rest.len() + 1 } pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> { std::iter::once(&self.first).chain(self.rest.iter()) } }
+pub fn places<L: std::ops::Index<usize, Output = usize> + ?Sized>(l: &L, r: std::ops::Range<usize>) -> Option<NumMap<usize, Few<usize>>> { let mut m = NumMap::<usize, Few<usize>>::with_capacity_and_hasher(r.len(), Default::default()); for i in r { if l[i] == 0 { return None; } if let Some(p) = m.get_mut(&l[i]) { p.push(i); } else { m.insert(l[i], Few::new(i)); } } Some(m) }
+pub fn pairs_of<L: std::ops::Index<usize, Output = usize> + ?Sized>(l: &L, r: std::ops::Range<usize>, m: &NumMap<usize, Few<usize>>) -> (usize, Vec<usize>) { let mut n = r.len(); let mut last = vec![]; for i in r.clone() { if let Some(f) = m.get(&l[i]) { n = n.saturating_add(f.len()); for x in f.iter().rev().take(1) { last.push(*x); } } } (n, last) }
 pub struct Env2<'e: 't, 't> { of: &'t Runs2<'e>, n: usize } pub struct Runs2<'e>(&'e str);
 impl<'e, 't> Env2<'e, 't> { pub fn inside<R>(&mut self, of: &'t Runs2<'e>, f: impl FnOnce(&mut Env2<'e, 't>) -> R) -> R { let had = std::mem::replace(&mut self.of, of); self.n += 1; let r = f(self); self.of = had; r } }
 pub struct Runs<'t> { code: &'t Code, name: Option<&'t str>, by: &'t str, out: Vec<String> }
@@ -360,5 +373,7 @@ mod tests {
         let went = |n, from| { let e = egg_of(n, from).unwrap(); let got = e.as_ref().map(|e| e.0); let mut w = WENT.with(|w| std::mem::take(&mut *w.borrow_mut())); w.sort(); drop(e); WENT.with(|w| w.borrow_mut().clear()); (got, w) };
         assert_eq!(went(3, 1), (Some(1), vec![2, 3])); assert_eq!(went(3, 2), (Some(2), vec![1, 3])); assert_eq!(went(3, 9), (None, vec![1, 2, 3])); assert_eq!(went(0, 1), (Some(1), vec![2])); assert_eq!(went(0, 2), (Some(2), vec![1]));
     }
+    #[test] fn a_range_changes() { assert_eq!(anchored(b"abcXdef", b"abYYef"), (4, 2..5, 2..4)); assert_eq!(anchored(b"aa", b"aa"), (2, 2..2, 2..2)); assert_eq!(both_ways::<[u8]>(b"-abc", 0..4, b"abd", 0..3), (2, 7, 3)); let mut s = Span2 { at: 1..3, n: 0 }; assert_eq!(s.cut(b"aaab"), 2 + 2); assert_eq!(s, Span2 { at: 3..3, n: 1 }); }
+    #[test] fn few_or_many() { let l = [5usize, 6, 5, 7, 5]; let m = places::<[usize]>(&l, 0..5).unwrap(); assert_eq!((m.len(), m[&5].len()), (3, 3)); assert_eq!(pairs_of::<[usize]>(&[7, 5, 9], 0..3, &m), (3 + 1 + 3, vec![3, 4])); assert!(places::<[usize]>(&[1, 0], 0..2).is_none()); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }

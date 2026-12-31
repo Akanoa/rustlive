@@ -625,6 +625,13 @@ impl Ext {
         Some(self.within(|| Self::lend(unsafe { f(p) }, next(), false)))
     }
     pub fn prim(&self) -> Option<V> { if !self.vt.prim { return None; } let p = self.addr(); if p.is_null() { None } else { Some(unsafe { crate::of::see_at(p, false, self.vt) }) } }
+    /// The same for a `Range` of numbers.
+    pub fn span(&self) -> Option<V> {
+        if !self.vt.rust().starts_with("core::ops::range::Range<") { return None; }
+        let p = self.addr(); if p.is_null() { return None; }
+        macro_rules! of { ($($t:ident $k:ident)*) => { $(if self.vt.id == id_of::<std::ops::Range<$t>>() { let r = unsafe { &*(p as *const std::ops::Range<$t>) }; return Some(crate::rt::range(V::Int(r.start as i64, T::$k), V::Int(r.end as i64, T::$k), false)); })* } }
+        of!(usize Usize u8 U8 u16 U16 u32 U32 u64 U64 isize Isize i8 I8 i16 I16 i32 I32 i64 I64); None
+    }
     /// What was there is gone, and nothing took its place yet.
     pub fn hole(&self) -> bool { emptied(self.ptr.get() as usize, self.vt.size) }
     /// `*self = v`

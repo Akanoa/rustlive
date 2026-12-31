@@ -569,7 +569,7 @@ impl<'p> Lw<'p> {
                 _ => N::Unsupported("operator".into()),
             },
             Expr::Reference(r) if r.mutability.is_none() && self.derefs(crate::sure::start(r), crate::sure::finish(r)).is_some() => { let x = self.raw(&r.expr); N::Call(self.derefs(crate::sure::start(r), crate::sure::finish(r)).unwrap(), vec![x], None) }
-            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
+            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { self.raw(&r.expr) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; self.e(&r.expr, h) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
             Expr::If(i) => {
@@ -629,7 +629,7 @@ impl<'p> Lw<'p> {
             Expr::Array(a) => { let h = h.and_then(|h| generic(h, 0)).cloned(); N::Array(a.elems.iter().map(|e| self.e(e, h.as_ref())).collect(), true) }
             Expr::Repeat(r) => { let h = h.and_then(|h| generic(h, 0)).cloned(); let a = bx(self.e(&r.expr, h.as_ref())); N::Repeat(a, bx(self.e(&r.len, None)), true) }
             Expr::Closure(c) => self.closure(c),
-            Expr::Range(r) => { let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
+            Expr::Range(r) => { let h = h.map(|h| if ty_name(h).starts_with("Range") { crate::prog::generic(h, 0).unwrap_or(h) } else { h }); let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
             // `x as Self::Float`
             Expr::Cast(c) if self.means(&c.ty).is_some() => { let mut c = c.clone(); *c.ty = self.means(&c.ty).unwrap(); self.e(&Expr::Cast(c), h) }
             Expr::Cast(c) if matches!(&*c.ty, Type::Ptr(_)) => N::Unsupported("a raw pointer".into()),

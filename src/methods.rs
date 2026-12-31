@@ -143,7 +143,7 @@ impl In {
             _ => {}
         } }
         // A `Cow<str>` is a text like any other.
-        let r0 = if let (V::Ext(x), true) = (&r0, m != M::Other && !changes(name) && !matches!(m, M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp)) { if x.opens() { r0 } else { crate::rt::str_arg(&r0).map_or(r0, V::Str) } } else { r0 };
+        let r0 = if let (V::Ext(x), true) = (&r0, m != M::Other && !changes(name) && !matches!(m, M::clone | M::to_owned | M::into | M::eq | M::ne | M::cmp | M::partial_cmp)) { if x.opens() { r0 } else if let Some(r) = x.span().filter(|_| matches!(m, M::is_empty | M::len | M::contains)) { r } else { crate::rt::str_arg(&r0).map_or(r0, V::Str) } } else { r0 };
         if let V::Ext(x) = &r0 {
             if let Some(o) = self.look(x) {
                 let t = self.type_name(&o);
