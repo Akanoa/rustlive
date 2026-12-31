@@ -144,12 +144,21 @@ impl Macros {
     pub fn says(&self) -> Vec<(&str, &str, &str)> { let mut l: Vec<_> = self.defs.iter().map(|d| (d.of.as_deref().unwrap_or(&d.file), d.name.as_str(), d.text.as_str())).collect(); l.sort(); l }
     /// Those that are still used somewhere, so that an edit of one of them is nothing for the interpreter. `l`: the files, written out.
     pub fn left<'a>(&self, l: impl IntoIterator<Item = (String, &'a str)>) -> HashSet<String> {
-        let mut out = HashSet::new();
-        for (f, s) in l {
-            let mine: Vec<(At, At)> = self.defs.iter().filter(|d| d.file == f).map(|d| (d.from, d.to)).collect(); let t = std::cell::OnceCell::new();
-            for n in &self.names { if out.contains(n) { continue; } if uses(s, n).any(|i| { let t = t.get_or_init(|| Text::new(s)); !mine.iter().any(|(a, b)| t.byte(*a).zip(t.byte(*b)).map_or(false, |(a, b)| a <= i && i < b)) }) { out.insert(n.clone()); } }
+        // Not in a comment, and not where another one is made: what that one uses only counts if it is used itself.
+        fn go(t: TokenStream, names: &HashSet<String>, out: &mut HashSet<String>) {
+            let l: Vec<TokenTree> = t.into_iter().collect(); let mut i = 0;
+            while i < l.len() {
+                match &l[i] {
+                    TokenTree::Ident(n) if is_punct(l.get(i + 1), '!') && !is_punct(l.get(i + 2), '=') => { let n = n.to_string(); if n == "macro_rules" { i += 4; continue; } if names.contains(&n) { out.insert(n); } }
+                    TokenTree::Group(g) => go(g.stream(), names, out),
+                    _ => {}
+                }
+                i += 1;
+            }
         }
-        loop { let n = out.len(); for d in &self.defs { if out.contains(&d.name) { let more: Vec<String> = self.names.iter().filter(|m| d.text.contains(m.as_str())).cloned().collect(); out.extend(more); } } if out.len() == n { return out; } }
+        let mut out = HashSet::new();
+        for (_, s) in l { if self.names.iter().any(|n| !out.contains(n) && used(s, n)) { if let Ok(t) = s.parse() { go(t, &self.names, &mut out); } } }
+        loop { let n = out.len(); for d in &self.defs { if out.contains(&d.name) { let more: Vec<String> = self.names.iter().filter(|m| used(&d.text, m)).cloned().collect(); out.extend(more); } } if out.len() == n { return out; } }
     }
     /// The crate that a macro is from, if that is not this one, and its name. `None`: nothing of the project.
     fn whose(&self, mac: &Macro, foreign: &Foreign) -> Option<(Option<String>, String)> {
@@ -608,6 +617,9 @@ mod tests {
         assert_eq!(f("macro_rules! is { ($e:expr, $p:pat) => { match $e { $p => true, _ => false } }; }\nfn f(x: u8) { is!(x, Some(1) | None) }"), "fnf(x:u8){(matchx{(Some(1)|None)=>true,_=>false})}");
         assert_eq!(f("macro_rules! go { ($f:expr, $x:expr) => { $f($x) }; }\nfn f() { go!(self.f, 1 as u8) }"), "fnf(){(self.f)(1asu8)}");
         assert_eq!(f("macro_rules! one { ($n:ident) => {{ #![allow(non_snake_case)] #[allow(unused)] let $n = 1; $n }}; }\nfn f() { let A = one!(A); }"), "fnf(){letA=({letA=1;A});}");
+        let left = |t: &str| { let m = Macros::of([("a.rs".to_string(), t)], HashSet::new()); let mut l: Vec<String> = m.left([("a.rs".to_string(), t)]).into_iter().collect(); l.sort(); l.join(" ") };
+        assert_eq!(left("//! `ok!(1)`\nmacro_rules! ok { () => { 1 }; } macro_rules! token { () => { ok!() }; } /// ok!()\nfn f() { \"token!()\"; }"), "");
+        assert_eq!(left("macro_rules! ok { () => { 1 }; } macro_rules! token { () => { ok!() }; } macro_rules! no { () => { tok!() }; }\nfn f() { [token!()] }"), "ok token");
         assert_eq!(f("macro_rules! at { () => { (line!(), column!()) }; }\nfn f() { at!() }"), "fnf(){at!()}");
         assert_eq!(f("macro_rules! at { ($($t:tt)*) => { (line!(), $($t)*) }; }\nfn f() { at!(1); at!(\n1) }"), "fnf(){(line!(),1);at!(1)}");
         assert_eq!(f("macro_rules! say { ($e:expr) => { stringify!($e) }; }\nfn f() { say!(a+b) }"), "fnf(){stringify!(a+b)}");

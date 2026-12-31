@@ -670,7 +670,7 @@ impl Cx<'_> {
                 if ty_name(&e) != ty_name(&r) { return Some("`?` on something new".into()); }
                 let (Some(a), Some(b)) = (generic(behind(&e), 1), generic(behind(&r), 1)) else { return if ty_name(&e) == "Option" { None } else { Some("`?` on something new".into()) } };
                 let (a, b) = (name_of(a), name_of(b));
-                if a == b || self.book.uses("from_residual", &format!("Result<Infallible,{a}>")).iter().any(|s| parse(&s.ret).map_or(false, |t| generic(&t, 1).map_or(false, |t| name_of(t) == b))) { None } else { Some(format!("`?` from {a} to {b}")) }
+                if a == b || ["Infallible", "!"].iter().any(|n| self.book.uses("from_residual", &format!("Result<{n},{a}>")).iter().any(|s| parse(&s.ret).map_or(false, |t| generic(&t, 1).map_or(false, |t| name_of(t) == b)))) { None } else { Some(format!("`?` from {a} to {b}")) }
             }
             ('!', e) => match self.type_of(e) { Some(t) if matches!(ty_name(behind(&t)).as_str(), "str" | "String") => None, _ => Some(format!("{}!(..) of something new", n.name)) },
             ('a', _) => Some("`.await` of something new".into()),

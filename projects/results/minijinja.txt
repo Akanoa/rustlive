@@ -202,7 +202,7 @@ right environment::Environment::add_test
 right environment::Environment::auto_reload
 right environment::Environment::clear_templates
 right environment::Environment::compile_expression
-right environment::Environment::compile_expression_owned
+refused environment::Environment::compile_expression_owned
 right environment::Environment::debug
 right environment::Environment::empty
 right environment::Environment::empty_state

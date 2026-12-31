@@ -944,8 +944,8 @@ impl<'p> Lw<'p> {
         // Rustc said which function it is.
         let site = self.known.get(&(crate::sure::start(p), (0, 0))).cloned();
         let kind = site.as_ref().map_or('?', |s| s.kind);
-        // `i64::try_from(small)`, which cannot fail.
-        if let (Some(k), true, 1) = (&site, s.last().is_some_and(|n| n == "try_from"), c.args.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
+        // `i64::try_from(small)`, which cannot fail. In newer versions of Rust, `Infallible` is `!`.
+        if let (Some(k), true, 1) = (&site, s.last().is_some_and(|n| n == "try_from"), c.args.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>").or_else(|| r.strip_suffix(", !>"))).filter(|_| crate::sure::of_std(&k.path)) {
             let mut a = self.args(&c.args, &[]); if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
         } }
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none() || k.which.is_some()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }

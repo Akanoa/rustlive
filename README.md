@@ -82,11 +82,12 @@ to it there is a second function with the same type parameters. It makes the wra
 for the `T` at hand, while the first one is interpreted.
 
 The macros of your project (`macro_rules!`) are written out in the copy that is compiled: where it
-says `ok!(self.next())`, there is the code that this makes, on the same lines. So functions that
-use them are edited like any other, and those that a macro makes as a whole are live too. An edit of
-the macro changes everything that uses it. Names that a macro brings along do not meet yours: they
-get another name there. If rustc does not accept what comes out, the macro stays one, and what uses
-it is compiled.
+says `ok!(self.next())`, there is the code that this makes, on the same lines. So functions that use
+them are edited like any other, and those that a macro makes as a whole are live too. An edit of the
+macro changes everything that uses it, and needs a build only if one of those functions cannot be
+interpreted, or if it is still a macro somewhere, in a test for example. Names that a macro brings
+along do not meet yours: they get another name there. If rustc does not accept what comes out, the
+macro stays one, and what uses it is compiled.
 
 Every crate of a workspace is interpreted by itself, with its own names: a `Config`
 here is not the `Config` there. The same goes for modules: names are looked up like
@@ -370,8 +371,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - A function that uses a macro of another library, or a procedural one, is compiled after an edit,
   except for the common ones: `println!`, `vec!`, `matches!`, `anyhow!`, `log`, `tracing`, `query!` and
   the like. Of your own macros, those with `$$` or `${count(..)}` in them, those that ask for
-  `column!()`, and those that rustc does not accept written out are left as they are. An edit of a macro
-  that is still in use somewhere, in a test for example, needs a build.
+  `column!()`, and those that rustc does not accept written out are left as they are.
 - Traits that such a macro implements are not seen. Compiled code is asked instead,
   or it refuses. An unseen `Drop` can give wrong results.
 - Swapping two `&mut` (`mem::swap(&mut self.a, &mut self.b)` where both are references) is
