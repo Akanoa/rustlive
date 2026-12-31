@@ -829,6 +829,17 @@ struct Gen { /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
+/// `(a + b) * c`: for rustc, `a + b` starts at the parenthesis. Everybody else means what is in there.
+fn peeled(lines: &[&str], from: At, to: At) -> Option<(At, At)> {
+    let byte = |(l, c): At| { let l = lines.get(l.checked_sub(1)?)?; l.char_indices().map(|x| x.0).chain([l.len()]).nth(c.checked_sub(1)?) };
+    let (a, b) = (byte(from)?, byte(to)?); if !lines[from.0 - 1][a..].starts_with('(') || to <= from { return None; }
+    let text = if from.0 == to.0 { lines[from.0 - 1].get(a..b)?.to_string() } else { let mut t = lines[from.0 - 1][a..].to_string(); for l in &lines[from.0..to.0 - 1] { t.push('\n'); t.push_str(l); } t.push('\n'); t.push_str(&lines[to.0 - 1][..b]); t };
+    if !text.ends_with(')') { return None; }
+    let mut l = text.parse::<TokenStream>().ok()?.into_iter(); let (Some(TokenTree::Group(g)), None) = (l.next(), l.next()) else { return None };
+    let l: Vec<TokenTree> = g.stream().into_iter().collect(); if l.iter().any(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) { return None; }
+    let at = |p: proc_macro2::LineColumn| (from.0 + p.line - 1, if p.line == 1 { from.1 + p.column } else { p.column + 1 });
+    Some((at(l.first()?.span().start()), at(l.last()?.span().end())))
+}
 fn ident_at(src: &[&str], line: usize, col: usize) -> Option<(String, bool)> {
     let l = *src.get(line - 1)?;
     let i = l.char_indices().nth(col - 1)?.0;
@@ -883,7 +894,7 @@ fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
 fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ") || close(p, i + 2).map_or(false, |e| !p[e..].starts_with("::"))) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
 impl Gen {
-    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (calls, consts, futs, clos, vars, mut coerced, errs): Dump) -> Res<Gen> {
+    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (mut calls, consts, futs, clos, vars, mut coerced, errs): Dump) -> Res<Gen> {
         let mut p = Prog::new(); p.cfgs = crate::cfgs::Cfgs::read(cfgs, None);
         let mut l = vec![]; files(root, &mut l);
         // With a library, main.rs is a separate crate that just uses it.
@@ -902,6 +913,8 @@ impl Gen {
                 p.load(&module(root, f), t);
             }
         }
+        let lines: HashMap<&PathBuf, Vec<&str>> = src.iter().map(|(f, t)| (f, t.split('\n').collect())).collect();
+        for c in calls.iter_mut().filter(|c| c.end.0 != 0) { if let Some(l) = lines.get(&root.join(c.file.strip_prefix("src/").unwrap_or(&c.file))) { while let Some((a, b)) = peeled(l, (c.line, c.col), c.end) { (c.line, c.col) = a; c.end = b; } } }
         // What a macro made there. rustc says `Object::new`, and names of crates are never like that.
         for c in &calls { let p = c.path.strip_prefix("_::<impl ").unwrap_or(&c.path); let h: String = p.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect(); if h.starts_with(|c: char| c.is_uppercase()) && (p[h.len()..].starts_with("::") || p.len() < c.path.len()) { top.insert(h); } }
         // Types we can take apart: no parameters, and we know where they live.
@@ -1277,6 +1290,11 @@ impl Gen {
         if let Some(k) = self.keys.borrow().get(path) { return k.clone(); }
         let k = self.key_of(path); self.keys.borrow_mut().insert(path.into(), k.clone()); k
     }
+    /// `TryFrom<value::Value>`: only we can have that for a type that is not ours.
+    fn about_ours(&self, tr: &syn::PathSegment) -> bool {
+        let syn::PathArguments::AngleBracketed(a) = &tr.arguments else { return false };
+        a.args.iter().any(|a| if let syn::GenericArgument::Type(t) = a { let mut t = t; while let Type::Reference(r) = t { t = &r.elem; } self.p.said(t).map_or(false, |i| self.p.types[i as usize].src.is_some()) } else { false })
+    }
     /// `Checked<Map<Iter<u8>, {closure@..}>>`, with a `Checked` of ours.
     fn holds_closure(&self, t: &str) -> bool {
         t.contains("{closure@") && t.match_indices('<').any(|(i, _)| { let of = t[..i].rsplit(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap(); self.types.contains(of) && close(t, i).map_or(false, |e| t[i..e].contains("{closure@")) })
@@ -1309,8 +1327,8 @@ impl Gen {
             let tr = syn::parse_str::<syn::Path>(r).ok()?.segments.into_iter().last()?;
             let ty = match self.p.said(&t).filter(|i| self.p.types[*i as usize].src.is_some()) {
                 Some(i) => self.p.types[i as usize].key.clone(),
-                // `impl Named for str` is ours as well, even if the type is not.
-                None => match &t { Type::Path(q) if q.qself.is_none() && !["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), _ => return None },
+                // `impl Named for str` is ours as well, even if the type is not. And `impl TryFrom<Value> for i64`.
+                None => match &t { Type::Path(q) if q.qself.is_none() && (!["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) || self.about_ours(&tr)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), _ => return None },
             };
             // Two modules may each have a trait of this name, for a type of `std`.
             let full = r[..r.find('<').unwrap_or(r.len())].trim_end_matches("::"); let name = last_seg(m);

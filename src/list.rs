@@ -410,7 +410,8 @@ impl Held for BTreeMap<K, V> {
     fn read(x: &Ext) -> BTreeMap<K, V> {
         let (p, b) = read(x); let mut l = vec![]; x.within(|| unsafe { b.each(p, &mut |k, at| l.push((k, at))) });
         if let (true, Some(k)) = (b.sorted, l.first()) { ranked(&k.0); }
-        l.into_iter().map(|(k, at)| { let v = if b.set { V::Unit } else { one(x, at as usize, at, &b.e, || Some(asks_for(&k))) }; (K(k), v) }).collect()
+        let n = l.len(); let l: Vec<(K, V)> = l.into_iter().map(|(k, at)| { let v = if b.set { V::Unit } else { one(x, at as usize, at, &b.e, || Some(asks_for(&k))) }; (K(k), v) }).collect();
+        let m: BTreeMap<K, V> = apart(|| l.into_iter().collect()); if m.len() != n { doubt(); } m
     }
     fn any(&self, f: &mut dyn FnMut(&V) -> bool) -> bool { self.values().any(f) }
 }

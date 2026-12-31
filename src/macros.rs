@@ -413,6 +413,8 @@ impl Written<'_> {
         // What belongs to the expression, and not to what is around it.
         if u.sort == Sort::Expr || matches!(u.sort, Sort::Stmt(false, true)) { while matches!(l.last(), Some(Bit::Own(t)) if is_punct(Some(t), ';')) && !l[..l.len() - 1].iter().scan(0, |d, b| { match b { Bit::Open(_) => *d += 1, Bit::Close(_) => *d -= 1, _ => {} } Some((*d, b)) }).any(|(d, b)| d == 0 && matches!(b, Bit::Own(t) if is_punct(Some(t), ';'))) { l.pop(); } }
         let top = u.mac.path.span().start().line; let lines = u.end.0 - top;
+        // Where that is, would be another answer in what is written out.
+        if l.windows(2).any(|w| matches!(w, [Bit::Own(TokenTree::Ident(n)), Bit::Own(t)] if is_punct(Some(t), '!') && (n == "column" || n == "line" && lines > 0))) { return None; }
         let mut p = Page { s: String::new(), line: 0, own: vec![], says: vec![], glue: false };
         // Names that you gave it.
         let mut yours = HashSet::new();
@@ -582,6 +584,8 @@ mod tests {
         assert_eq!(f("macro_rules! small { () => { 1 | 2 }; }\nfn f(x: u8) { matches!(x, small!() if x > 1) }"), "fnf(x:u8){matches!(x,(1|2)ifx>1)}");
         assert_eq!(f("macro_rules! is { ($e:expr, $p:pat) => { match $e { $p => true, _ => false } }; }\nfn f(x: u8) { is!(x, Some(1) | None) }"), "fnf(x:u8){(matchx{(Some(1)|None)=>true,_=>false})}");
         assert_eq!(f("macro_rules! go { ($f:expr, $x:expr) => { $f($x) }; }\nfn f() { go!(self.f, 1 as u8) }"), "fnf(){(self.f)(1asu8)}");
+        assert_eq!(f("macro_rules! at { () => { (line!(), column!()) }; }\nfn f() { at!() }"), "fnf(){at!()}");
+        assert_eq!(f("macro_rules! at { ($($t:tt)*) => { (line!(), $($t)*) }; }\nfn f() { at!(1); at!(\n1) }"), "fnf(){(line!(),1);at!(1)}");
         assert_eq!(f("macro_rules! say { ($e:expr) => { stringify!($e) }; }\nfn f() { say!(a+b) }"), "fnf(){stringify!(a+b)}");
     }
     #[test] fn whole_functions() {

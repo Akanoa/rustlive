@@ -1189,6 +1189,10 @@ impl PartialOrd for K { fn partial_cmp(&self, o: &K) -> Option<Ordering> { Some(
 impl Ord for K { fn cmp(&self, o: &K) -> Ordering { let (was, same) = (SORTS.with(|s| s.replace(true)), SAME.with(|s| s.replace(false))); let r = cmp_v(&self.0, &o.0); SORTS.with(|s| s.set(was)); SAME.with(|s| s.set(same)); r } }
 // A map of ours needs an order, whatever its keys have.
 thread_local!(static SORTS: Cell<bool> = const { Cell::new(false) });
+// They are out of a map of compiled code already, so no two of them are the same: any order will do.
+thread_local!(static APART: Cell<bool> = const { Cell::new(false) });
+/// Keys of a map that has them already, whatever `==` they have.
+pub fn apart<X>(f: impl FnOnce() -> X) -> X { let was = APART.with(|a| a.replace(true)); let x = f(); APART.with(|a| a.set(was)); x }
 // `==` was asked, which may say something else than an order that finds nothing between the two.
 thread_local!(static SAME: Cell<bool> = const { Cell::new(false) });
 /// Are they the same? Whether that is known for sure says `plainly`.
@@ -1249,7 +1253,7 @@ pub fn cmp_v(a: &V, b: &V) -> Ordering {
         (V::S(x), V::S(y)) => if Rc::ptr_eq(x, y) { Ordering::Equal } else { { let (x, y) = (x.borrow(), y.borrow()); if x.as_ptr() == y.as_ptr() { x.len().cmp(&y.len()) } else { (**x).cmp(&**y) } } },
         (V::A(x), V::A(y)) => { let (a, b) = (x.v.borrow().to_vec(), y.v.borrow().to_vec()); cmp_s(&a, &b) },
         // Keys that only have another order: a `HashMap` has none, and for others see `ranked`.
-        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ) || way(x.tid, crate::prog::ORD) && !asks_same() && !SORTS.with(|s| s.get()) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
+        (V::D(x), V::D(y)) if way(x.tid, crate::prog::EQ) && !APART.with(|a| a.get()) || way(x.tid, crate::prog::ORD) && !asks_same() && !SORTS.with(|s| s.get()) => { ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }
         (V::D(x), V::D(y)) if way(x.tid, crate::prog::NO_ORD) && !asks_same() && !ODD.with(|o| o.replace((o.get().0, o.get().1, true)).2) => cmp_v(a, b),
         (V::D(x), V::D(y)) => x.var.get().cmp(&y.var.get()).then_with(|| cmp_l(&x.f, &y.f)),
         (V::M(x), V::M(y)) => {

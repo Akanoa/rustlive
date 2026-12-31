@@ -1183,6 +1183,8 @@ impl Prog {
         let base = format!("{ty}::{name}");
         (1..=self.multi.get(&base).copied().unwrap_or(1)).filter_map(|n| self.fnames.get(&if n == 1 { base.clone() } else { format!("{base}#{n}") }).copied()).collect()
     }
+    /// A type of ours, by its whole name. Those of others are here as well, if they have an `impl` of ours.
+    pub fn has(&self, ty: &str) -> bool { self.tnames.get(ty).map_or(false, |i| self.types[*i as usize].src.is_some()) }
     /// The method without a trait that belongs to exactly this type: `Exact<Real>` has an `add`
     /// next to that of `Exact<Complex>`.
     pub fn inherent(&self, ty: &str, whole: &Type, name: &str) -> Option<u32> {

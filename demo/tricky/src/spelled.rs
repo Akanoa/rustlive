@@ -79,12 +79,23 @@ pub struct Careful<I> { iter: I, done: bool }
 fn careful<I: Iterator<Item = Result<u8, String>>>(iter: I) -> Careful<I> { Careful { iter, done: false } }
 impl<I: Iterator<Item = Result<u8, String>>> Careful<I> { fn all(self) -> Result<Vec<u8>, String> { let mut out = vec![]; if !self.done { for x in self.iter { out.push(ok!(x)); } } Ok(out) } }
 pub fn small(l: &[u32], max: u32) -> Result<Vec<u8>, String> { careful(l.iter().map(|n| if *n > max { Err(format!("{n} > {max}")) } else { Ok(*n as u8) })).all() }
+/// The way back, for types that are not ours.
+macro_rules! back { ($($t:ident, $($p:pat => $e:expr),+;)*) => { $(
+    impl TryFrom<Cell> for $t { type Error = String; fn try_from(c: Cell) -> Result<$t, String> { match c { $($p => $t::try_from($e).ok(),)+ _ => None }.ok_or_else(|| format!("no {}", stringify!($t))) } }
+    impl Given for $t { fn given(c: Option<&Cell>) -> Result<Self, String> { match c { Some(c) => TryFrom::try_from(c.clone()), None => Err(String::from("nothing")) } } fn owned(c: Cell) -> Result<Self, String> { TryFrom::try_from(c) } }
+)* }; }
+pub trait Given: Sized { fn given(c: Option<&Cell>) -> Result<Self, String>; fn owned(c: Cell) -> Result<Self, String>; }
+back!(i64, Cell::Num(n) => n, Cell::Yes(b) => b as u8; u8, Cell::Num(n) => n, Cell::Yes(b) => b as i64; bool, Cell::Yes(b) => b; String, Cell::Text(t) => t;);
+impl PartialEq<Cell> for i64 { fn eq(&self, c: &Cell) -> bool { matches!(c, Cell::Num(n) if n + 1 == *self) } }
+pub fn next_to(n: i64, c: &Cell) -> bool { n == *c && !(n != *c) }
 pub struct Table(BTreeMap<String, Vec<Item>>);
 impl Table {
     pub fn add(&mut self, key: &str, name: &str) -> Result<&mut Self, std::fmt::Error> { let l = self.0.entry(key.into()).or_default(); let mut s = String::new(); ok!(write!(s, "{key}/{name}")); l.push(make!(Item { name: s, n: l.len() as u32 })); Ok(self) }
     pub fn find(&self, key: &str) -> Option<&Item> { let l = some!(self.0.get(key)); some!(l.iter().max_by_key(|i| i.n), l.first()).into() }
 }
 
+macro_rules! texts { ($($x:expr),*) => { vec![$(stringify!($x)),*] }; }
+pub fn texts() -> Vec<&'static str> { texts!(a, a  +b.c, vec![1,  2], f(x)?, "t") }
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +117,12 @@ mod tests {
     }
     #[test] fn t_joined() { assert_eq!((joined(&[1, 5], Some("-")), joined(&[2], None), joined(&[], Some(","))), ("8-12".into(), "6".into(), "".into())); }
     #[test] fn t_small() { assert_eq!((small(&[1, 5], 5), small(&[1, 6], 5)), (Ok(vec![1, 5]), Err("6 > 5".into()))); }
+    #[test] fn t_back() {
+        let l = [Cell::Num(300), Cell::Yes(true), Cell::Text("t".into())];
+        assert_eq!(l.each_ref().map(|c| i64::given(Some(c)).ok()), [Some(300), Some(1), None]); assert_eq!(l.each_ref().map(|c| u8::given(Some(c)).ok()), [None, Some(1), None]);
+        assert_eq!(l.clone().map(|c| bool::owned(c).ok()), [None, Some(true), None]); assert_eq!(l.map(String::owned), [Err("no String".into()), Err("no String".into()), Ok("t".into())]); assert_eq!(u8::given(None), Err("nothing".into()));
+        assert_eq!((next_to(3, &Cell::Num(2)), next_to(3, &Cell::Num(3))), (true, false));
+    }
+    #[test] fn t_texts() { assert_eq!(texts(), ["a", "a +b.c", "vec![1, 2]", "f(x)?", "\"t\""]); }
     #[test] fn t_table() { let mut t = Table(BTreeMap::new()); t.add("k", "a").unwrap().add("k", "b").unwrap(); assert_eq!((t.find("k"), t.find("j")), (Some(&Item { name: "k/b".into(), n: 1 }), None)); }
 }

@@ -52,7 +52,9 @@ fn guards() -> String {
     let mut l = vec![given(7), given(8)]; l.remove(0); log(" e "); l.clear(); log(" f ");
     logged()
 }
+/// This one stays a macro, as it asks for its place. So nobody but rustc sees what it makes.
 macro_rules! backwards { ($t:ident) => {
+    const _: () = assert!(column!() > 0);
     impl PartialOrd for $t { fn partial_cmp(&self, o: &$t) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
     impl Ord for $t { fn cmp(&self, o: &$t) -> std::cmp::Ordering { o.0.cmp(&self.0) } }
 } }

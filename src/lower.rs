@@ -193,6 +193,23 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let texts = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if matches!(&*t.ty, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))))).map(|a| a.0 as u32).collect();
     Code { small, texts, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
+/// What `stringify!` makes of this: the text as it is, with one space where there are more. `None`: where rustc would leave one out, or put one in.
+fn written(t: proc_macro2::TokenStream) -> Option<String> {
+    use proc_macro2::TokenTree as T;
+    fn go(t: proc_macro2::TokenStream, end: &mut Option<proc_macro2::LineColumn>, out: &mut String) -> Option<()> {
+        for t in t {
+            let (s, e) = (t.span().start(), t.span().end());
+            if end.map_or(false, |e| e != s) { if matches!(&t, T::Punct(p) if matches!(p.as_char(), ',' | ';' | '.')) || matches!(&t, T::Group(_)) || out.ends_with(['(', '[', '$', '#', '!']) { return None; } out.push(' '); }
+            match t {
+                T::Group(g) => { let (a, z) = match g.delimiter() { proc_macro2::Delimiter::Parenthesis => ('(', ')'), proc_macro2::Delimiter::Bracket => ('[', ']'), _ => return None }; out.push(a); *end = Some(g.span_open().end()); go(g.stream(), end, out)?; if *end != Some(g.span_close().start()) { return None; } out.push(z); }
+                t => out.push_str(&t.to_string()),
+            }
+            *end = Some(e);
+        }
+        Some(())
+    }
+    let mut out = String::new(); go(t, &mut None, &mut out)?; Some(out)
+}
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
     let mut l = Lw { caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
@@ -906,7 +923,10 @@ impl<'p> Lw<'p> {
         if kind == 'w' && (s.len() < 2 || !has_static(&s[s.len() - 2], &s[s.len() - 1])) { let a = self.args(&c.args, &[]); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
         // `ser::Serializer::serialize_f32(self.ser, v)`: what that looks like here is not what rustc took.
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
-        if let Some(mut f) = self.func_id(&s).filter(|_| !matches!(kind, 'i' | 'w')) {
+        // `i64::try_from(n)` may be that of `std`, though we have one that takes a `Value`.
+        let theirs = |f: &u32| site.is_some() && !matches!(kind, 'f' | 'F') && { let f = &self.p.fns[*f as usize]; f.imp.as_ref().map_or(false, |i| i.1.is_some()) && f.self_ty.as_ref().map_or(false, |t| !self.p.has(t)) };
+        let of_std = self.func_id(&s).map_or(false, |f| theirs(&f));
+        if let Some(mut f) = self.func_id(&s).filter(|_| !matches!(kind, 'i' | 'w') && !of_std) {
             let q = p.qself.as_ref();
             let p = self.p;
             if p.fns[f as usize].of_trait.is_some() {
@@ -927,9 +947,14 @@ impl<'p> Lw<'p> {
         let t = self.ty_at(&s[..s.len() - 1]);
         let hint = p.path.segments[s.len() - 2].arguments.is_empty().then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
         let elem = hint.as_ref().filter(|_| t == "Box").and_then(|h| generic(h, 0)).cloned();
-        let a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
+        let mut a = self.args(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))]);
         self.mine = kind == 'i';
+        // `i64::try_from(small)`, which cannot fail.
+        if let (Some(k), "try_from", 1) = (&site, s.last().unwrap().as_str(), a.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>")).filter(|_| crate::sure::of_std(&k.path)) {
+            if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
+        } }
         match self.static_call(&t, s.last().unwrap(), a, hint.as_ref()) {
+            N::Method(r, m, n, a, h, w) if of_std && w.to == To::Any => N::Method(r, m, n, a, h, Who::is(To::Std)),
             // Unless an alias or a type of ours is behind that name.
             N::Host(p, a, h) if *p == *s[s.len() - 2..].join("::") => N::Host(Rc::from(self.p.outside(self.module, &s)), a, h),
             n => n,
@@ -981,7 +1006,10 @@ impl<'p> Lw<'p> {
     /// `s[0]` or `a + b`, if a generic function of ours does that: there may be a compiled version for these very types, and
     /// that is the one that the check has relied on.
     fn operator_of(&self, at: ((usize, usize), (usize, usize))) -> Option<(Rc<str>, Who)> {
-        let s = self.known.get(&at).filter(|s| s.which.is_some())?;
+        let s = self.known.get(&at)?;
+        // `n == *cell`, with an `impl PartialEq<Cell> for i64`: nothing about an `i64` says that there is one.
+        if s.kind == 'f' && s.which.is_none() { let f = *self.p.fnames.get(&s.path)?; self.p.fns[f as usize].self_ty.as_ref().filter(|t| !self.p.has(t))?; return Some((Rc::from(crate::sure::last(&s.path).split(['@', '#']).next().unwrap()), Who { to: To::Ours(f), ..Who::any() })); }
+        s.which.as_ref()?;
         // `Mod<u64, Q>`, with a `Q` of this function: it has a wrapper for that.
         if s.kind == '?' { let t = s.path.strip_prefix('<')?; let t = t[..t.find(['<', ' '])?].trim_start_matches('&'); if s.exact().is_none() || !self.p.tnames.contains_key(t) { return None; } return Some((Rc::from(crate::sure::last(&s.path)), Who { to: To::Bound, which: s.exact().cloned(), ..Who::any() })); }
         if !matches!(s.kind, 'f' | 'F') { return None; } let f = *self.p.fnames.get(&s.path)?;
@@ -1134,6 +1162,7 @@ impl<'p> Lw<'p> {
                     _ => return bad(&name) } }
                 N::Const(sstr(&s))
             }
+            "stringify" => written(m.tokens.clone()).map_or_else(|| bad(&name), |s| N::Const(sstr(&s))),
             "env" | "option_env" => match m.parse_body::<syn::LitStr>() { Ok(n) => N::Host(Rc::from(format!("{name} {}", n.value())), vec![], None), _ => bad(&name) },
             n if m.tokens.is_empty() && OF_CLAP.iter().any(|c| c.0 == n) => N::Host(Rc::from(format!("env {}", OF_CLAP.iter().find(|c| c.0 == n).unwrap().1)), vec![], None),
             "include_bytes" => {
