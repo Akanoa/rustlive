@@ -4,6 +4,7 @@
 //!  2. write one typed wrapper per distinct call into compiled code, conversions
 //!     for the app's own types, and an "edited?" check at each function's entry;
 //!  3. let rustc check the result, dropping wrappers it rejects.
+//!
 //! The crate's own sources are never touched.
 use crate::eval::M;
 use crate::prog::{ty_name, FnE, Prog, renamed, subst};
@@ -742,7 +743,7 @@ fn we_make(p: &str) -> bool {
     if crate::lower::has_static("iter", &name) { return true; }
     // As good as what it is made of.
     let of = if i < p.len() { split(&p[i + 1..p.len() - 1], ',') } else { vec![] };
-    crate::lower::has_method("iter_method", &name.replace("cloned", "copied").replace("peekable", "peekable")) && of.iter().filter(|a| a.contains("::") && !a.starts_with(['&', '{', '(']) && (a.contains("iter") || a.contains("Iter") || a.starts_with("std::str::") || a.starts_with("std::ops::"))).all(|a| we_make(a))
+    crate::lower::has_method("iter_method", &name.replace("cloned", "copied")) && of.iter().filter(|a| a.contains("::") && !a.starts_with(['&', '{', '(']) && (a.contains("iter") || a.contains("Iter") || a.starts_with("std::str::") || a.starts_with("std::ops::"))).all(|a| we_make(a))
         // `Enumerate<Matches>`, with a `Matches` of the app: that may have come out of compiled code as a whole.
         && !of.first().map_or(false, |a| a.starts_with(|c: char| c.is_alphabetic()) && a.len() > 2 && !a.starts_with("std::") && !a.starts_with("dyn ") && !a.starts_with("impl ") && !matches!(name.as_str(), "map" | "filter" | "filter_map" | "flat_map" | "take_while" | "skip_while" | "map_while" | "scan" | "inspect"))
 }

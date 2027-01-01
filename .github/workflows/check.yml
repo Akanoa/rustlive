@@ -29,8 +29,12 @@ jobs:
         continue-on-error: true
         run: cargo fmt --check
       - name: Clippy
-        continue-on-error: true
-        run: cargo clippy --release
+        run: cargo clippy --release -- -D warnings
+      - name: Unwrap report
+        run: |
+          echo "=== unwrap/expect count (tracked in issue #27) ==="
+          cargo clippy --release -- --force-warn clippy::unwrap_used --force-warn clippy::expect_used 2>&1 | grep -c "warning: used \`unwrap\|warning: used \`expect" || echo "0"
+          echo "=== end report ==="
       - name: Build
         run: cargo build --release
       - name: Check
