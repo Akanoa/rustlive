@@ -391,8 +391,14 @@ impl In {
             _ => self.index(b, i),
         }
     }
+    /// `l[2..][i]` is `l[2 + i]`: the list itself, where that part of it starts and ends.
+    fn part_at(&mut self, b: &N, r: &N) -> R<Option<(Rc<Arr>, usize, usize)>> {
+        let (a, from, to) = match b { N::Part(b, r) => { let Some(x) = self.part_at(b, r)? else { return Ok(None) }; x } b => { let b = self.reach(b)?; let V::A(a) = self.list_mut(b)? else { return Ok(None) }; let n = a.v.len(); (a, 0, n) } };
+        let V::Range(r) = self.evd(r)? else { return Ok(None) }; let (s, e) = self.bounds(&r, to - from)?; Ok(Some((a, from + s, from + e)))
+    }
     fn store(&mut self, p: &Pl, v: V) -> R<()> {
         match p {
+            Pl::Index(b, i) if matches!(**b, N::Part(..)) => { let N::Part(l, r) = &**b else { return un("this part") }; let i = self.evd(i)?; let Some((a, s, e)) = self.part_at(l, r)? else { return un("a part of something that is not a list") }; let n = s + self.idx(&i, e - s)?; self.write(&V::PIdx(a, n as u32), v)?; }
             Pl::Local(s) => { let i = self.base + *s as usize; self.stack[i] = as_was(&self.stack[i], v); }
             Pl::Field(at, f) if matches!(&*f.name, "start" | "end") && matches!(self.reach(at).map(|v| self.d(v))?, V::Range(_)) => {
                 let V::Range(r) = self.evd(at)? else { return un("this range") };
@@ -494,6 +500,7 @@ impl In {
         if !self.p.guards && !matches!(n, N::Index(..)) { return self.ev(n); }
         match n {
             N::Field(b, f) => { let b = self.reach(b)?; let b = if b.is_ptr() { self.d(b) } else { b }; match self.through(b, f)? { Ok((d, i)) => { let v = d.f.borrow()[i as usize].clone(); Ok(if v.is_obj() || v.is_ptr() { v } else { V::PField(d, i) }) } Err(b) => self.field_of(b, f) } }
+            N::Index(b, i) if matches!(**b, N::Part(..)) => self.in_part(b, i),
             N::Index(b, i) => { let me = self.reach(b)?; let i = self.evd(i)?; let me = here(me); let b = self.list_mut(me.clone())?; if let (V::A(l), V::Int(..)) = (&b, &i) { let n = self.idx(&i, l.v.len())?; let Some(c) = l.v.get(n) else { return un("an element that is gone") }; return Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(l.clone(), n as u32) }); } self.index_mut(me, b, i) }
             // `**x`, where `x` is a reference: the inner one only follows that.
             N::Deref(x, _) if matches!(&**x, N::Local(_)) => { let v = self.ev(x)?; let c = self.d(v.clone()); if matches!(&c, V::D(d) if self.deref_mut_fn(d.tid).is_some()) { Ok(v) } else { self.ev(n) } }
@@ -515,10 +522,15 @@ impl In {
         if let V::Ext(x) = &o { if !x.opens() { if let Some(l @ (V::A(_) | V::M(_))) = self.look(x) { return Ok(l); } } }
         Ok(o)
     }
+    fn in_part(&mut self, b: &N, i: &N) -> R {
+        let N::Part(l, r) = b else { return un("this part") }; let Some((a, s, e)) = self.part_at(l, r)? else { return un("a part of something that is not a list") };
+        let i = self.evd(i)?; let n = s + self.idx(&i, e - s)?; let Some(c) = a.v.get(n) else { return un("an element that is gone") }; Ok(if c.is_obj() || c.is_ptr() { c } else { V::PIdx(a, n as u32) })
+    }
     fn ref_mut(&mut self, p: &Pl) -> R {
         Ok(match p {
             Pl::Local(s) => { let i = self.base + *s as usize; let c = &self.stack[i]; if c.is_obj() || c.is_ptr() { here(c.clone()) } else { V::PStack(i as u32) } }
             Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); if let Some(v) = h.part(x, &f.name) { return if v.is_obj() || v.is_ptr() { Ok(v) } else { un(format!("`&mut` to `{}`", f.name)) }; } } let (d, i) = self.field_mut(b, f)?; let c = d.f.borrow()[i as usize].clone(); if c.is_obj() || c.is_ptr() { c } else { V::PField(d, i) } }
+            Pl::Index(b, i) if matches!(**b, N::Part(..)) => return self.in_part(b, i),
             Pl::Index(b, i) => {
                 let me = self.reach(b)?; let b = self.list_mut(me.clone())?; let i = self.ev(i)?; let i = self.d(i);
                 let V::A(a) = &b else { return self.index_mut(me, b, i) };
@@ -1164,7 +1176,7 @@ impl In {
     fn empty_like(&mut self, v: &V) -> R { Ok(match v { V::Char(_) => V::Char('\0'), V::A(a) if a.copy => { let l = { let l = a.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } o }; V::A(Rc::new(Arr { v: Items::new(l), copy: true, part: false })) } V::D(d) if d.tid == TUPLE => { let l = d.f.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } tuple(o) }, V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); return self.default(&t); } V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
     /// Current value of `*r`, detached so that writing through `r` cannot change it.
     fn detach(&self, r: &V) -> V {
-        let v = self.strip(r.clone()); if !matches!(v, V::Ext(_)) { stays(&v, 0); }
+        let v = self.strip(r.clone()); if !matches!(v, V::Ext(_) | V::S(_)) { stays(&v, 0); }
         match v { V::Ext(x) => x.move_out().unwrap_or(V::Ext(x)), V::S(s) => string(s.borrow().clone()), V::A(a) => V::A(Rc::new(Arr { v: Items::new(a.v.borrow().to_vec()), copy: a.copy, part: false })), V::D(d) => data(d.tid, d.var.get(), d.f.borrow().clone()), V::M(m) => { let m2 = m.m.borrow().iter().map(|(k, v)| (K(k.0.clone()), v.clone())).collect(); map(m2, m.set) } v => v }
     }
     /// Something goes where `old` was taken from. If it cannot, that is put back: nobody

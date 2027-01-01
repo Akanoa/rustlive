@@ -83,7 +83,9 @@ fn made(t: &str, locals: &HashMap<&str, &str>) -> Option<Call> {
 
 /// Closure position to parameter types and result.
 type Closures = HashMap<String, (Vec<String>, String)>;
-type Dump = (Vec<Call>, Vec<Konst>, Vec<Named>, Closures, Vec<Var>, BTreeSet<Turn>, BTreeSet<(String, String)>);
+type Dump = (Vec<Call>, Vec<Konst>, Vec<Named>, Closures, Vec<Var>, BTreeSet<Turn>, BTreeSet<(String, String)>, BTreeSet<Moved>);
+/// `pair.1` of a `(u8, &mut Dot)`: nobody makes a copy of that, it is the same `Dot`. Where it is, and its type.
+type Moved = (String, At, At, String);
 /// A pointer that became one to a `dyn Trait`: from which type to which, and where.
 type Turn = (String, String, String, At);
 /// `#[derive(Serialize)]` makes a second name for the crate, and rustc may say `ser::_::_serde::Serializer`.
@@ -94,8 +96,20 @@ fn by_crate(text: String) -> String {
     while let Some(p) = l.next() { if l.peek().is_none() { out.push_str(p); break; } out.push_str(p.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')); out.push_str("serde::"); }
     out
 }
+/// `_2 = move (_3.1: &mut i32); // scope 0 at ..`, or `_0 = &mut (*((*_1).0: &mut i32)); // ..` for the same as it is given on.
+fn moved(t: &str, locals: &HashMap<&str, &str>) -> Option<Moved> {
+    let (_, r) = t.split_once(" = ")?; let (r, s) = r.split_once("; ")?;
+    let (r, again) = match r.strip_prefix("move ") { Some(r) => (r, false), None => (r.strip_prefix("&mut (*")?.strip_suffix(')')?, true) };
+    let ty = match r.strip_suffix(')').and_then(|r| r.rsplit_once(": ").filter(|x| x.0.matches('(').count() == x.0.matches(')').count() + 1)) {
+        Some((_, t)) => t,
+        // It is a variable, or what is behind one.
+        None => { let n = r.trim_start_matches(['(', '*']); let n = &n[..n.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(n.len())]; let t = *locals.get(n)?; if again && r == n { return None; } t }
+    };
+    let s = s.split_once(" at ")?.1; let (file, line, col) = span(s).filter(|s| s.0.starts_with("src/"))?;
+    Some((file, (line, col), span_end(s), ty.to_string()))
+}
 fn read_dump(dir: &Path) -> Res<Dump> {
-    let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new();
+    let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new(); let mut same = BTreeSet::new();
     let (mut calls, mut consts, mut futs, mut clos) = (vec![], vec![], vec![], HashMap::new());
     let mut l: Vec<PathBuf> = io(std::fs::read_dir(dir), dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|f| f.to_str()).map_or(false, crate::wrap::is_dump)).collect();
     l.sort();
@@ -176,6 +190,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 // `_16 = <Box<dyn Fn(i32) -> bool> as std::ops::Fn<(i32,)>>::call(move _17, move _18)`
                 if let Some((x, r)) = t.split_once(" = <").and_then(|x| x.1.split_once(" as std::ops::Fn")) { if r.contains(">>::call") && x.contains("dyn ") { at_it(x.trim_start_matches("&mut ").trim_start_matches('&').to_string(), "()"); } }
                 if let Some(c) = made(t, &locals) { calls.push(c); }
+                if let Some(m) = moved(t, &locals) { same.insert(m); }
                 // `_7 = const <U as Unit>::MOST;`
                 if let Some((file, line, col)) = t.rsplit_once(" at ").and_then(|x| span(x.1)).filter(|s| t.contains("const <") && s.0.starts_with("src/")) {
                     for (i, _) in t.match_indices("const <") { let Some(e) = close(t, i + 6) else { continue }; let Some(r) = t[e..].strip_prefix("::") else { continue }; let n = r.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(r.len()); if n == 0 || r[n..].starts_with(['(', ':']) { continue; }
@@ -189,7 +204,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
         }
         for (n, v, s) in named { if let (Some(t), Some((file, line, col))) = (locals.get(v), span(s)) { if file.starts_with("src/") { vars.push(Var { file, line, col, name: n.into(), ty: t.to_string() }); } } }
     }
-    Ok((calls, consts, futs, clos, vars, coerced, errs))
+    Ok((calls, consts, futs, clos, vars, coerced, errs, same))
 }
 
 // ---- types ----
@@ -826,7 +841,7 @@ struct Place { file: PathBuf, at: At, id: Option<String> }
 type At = (usize, usize);
 /// Where a function starts and ends. There may be others on the same line.
 fn extent(f: &FnE) -> (At, At) { let (a, b) = (f.sig.fn_token.span.start(), f.body.brace_token.span.close().end()); ((a.line, a.column + 1), (b.line, b.column + 1)) }
-struct Gen { /** Types and which variant of them that we cannot put together. */ unmade: std::cell::RefCell<Vec<(String, u32)>>, /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool), Option<String>>>, /** See `own_key`. */ keys: std::cell::RefCell<HashMap<String, Option<String>>>, /** See `masks`. */ hidden_std: std::cell::OnceCell<HashSet<String>>, /** See `insts`. */ made: std::cell::OnceCell<Vec<(usize, Vec<Type>)>>, inner: std::cell::OnceCell<HashMap<String, String>>, /** `Rc` or `Arc`, if a `dyn` is kept in one. */ shared: std::cell::OnceCell<Vec<&'static str>>, /** What rustc calls the crate. */ name: String, /** `anyhow!(e)`: the macro, and the type of `e`. */ errs: BTreeSet<(String, String)>, vars: Vec<Var>, /** What rustc turned into a `dyn Trait`. */ coerced: BTreeSet<Turn>, /** For which of those there is a way to do that at run time. */ ways: std::cell::RefCell<HashSet<String>>, /** For each of `calls`: who runs it. */ notes: std::cell::RefCell<Vec<Note>>, /** Wrappers for the calls in a generic function, by its name. */ locals: std::cell::RefCell<HashMap<String, Vec<Line>>>, p: Prog, /** What we know of the other crates that can be edited. */ kin: Prog, /** Every call. */ places: std::cell::RefCell<Vec<Place>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(At, At, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
+struct Gen { /** What is moved and not copied, as far as that is not clear from its type. */ moves: BTreeSet<Moved>, /** Types and which variant of them that we cannot put together. */ unmade: std::cell::RefCell<Vec<(String, u32)>>, /** See `Names`. */ known: std::cell::RefCell<HashMap<(String, bool), Option<String>>>, /** See `own_key`. */ keys: std::cell::RefCell<HashMap<String, Option<String>>>, /** See `masks`. */ hidden_std: std::cell::OnceCell<HashSet<String>>, /** See `insts`. */ made: std::cell::OnceCell<Vec<(usize, Vec<Type>)>>, inner: std::cell::OnceCell<HashMap<String, String>>, /** `Rc` or `Arc`, if a `dyn` is kept in one. */ shared: std::cell::OnceCell<Vec<&'static str>>, /** What rustc calls the crate. */ name: String, /** `anyhow!(e)`: the macro, and the type of `e`. */ errs: BTreeSet<(String, String)>, vars: Vec<Var>, /** What rustc turned into a `dyn Trait`. */ coerced: BTreeSet<Turn>, /** For which of those there is a way to do that at run time. */ ways: std::cell::RefCell<HashSet<String>>, /** For each of `calls`: who runs it. */ notes: std::cell::RefCell<Vec<Note>>, /** Wrappers for the calls in a generic function, by its name. */ locals: std::cell::RefCell<HashMap<String, Vec<Line>>>, p: Prog, /** What we know of the other crates that can be edited. */ kin: Prog, /** Every call. */ places: std::cell::RefCell<Vec<Place>>, root: PathBuf, root_src: PathBuf, src: HashMap<PathBuf, String>, calls: Vec<Call>, consts: Vec<Konst>, futs: Vec<Named>, clos: Closures, scopes: HashMap<PathBuf, Vec<(At, At, HashSet<String>)>>, /** What to insert to make things visible, by how much of that rustc takes. */ wide: BTreeMap<PathBuf, Vec<Vec<(usize, String)>>>, cache: Option<Vec<Line>>, verbose: bool, report: std::cell::RefCell<BTreeMap<String, String>>, types: HashSet<String>, top: HashSet<String>, alias: HashMap<(String, String), String> }
 /// One generated line. rustc's complaints are traced back to it through its id.
 struct Line { id: String, code: String, alt: Option<Box<Line>> }
 
@@ -927,7 +942,7 @@ fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
 fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ") || close(p, i + 2).map_or(false, |e| !p[e..].starts_with("::"))) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
 impl Gen {
-    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (mut calls, consts, futs, clos, vars, mut coerced, errs): Dump) -> Res<Gen> {
+    fn new(root: &Path, root_src: PathBuf, u: &Unit, cfgs: &str, (mut calls, consts, futs, clos, vars, mut coerced, errs, moves): Dump) -> Res<Gen> {
         let mut p = Prog::new(); p.cfgs = crate::cfgs::Cfgs::read(cfgs, None);
         let mut l = vec![]; files(root, &mut l);
         // With a library, main.rs is a separate crate that just uses it.
@@ -1007,7 +1022,7 @@ impl Gen {
         let seen: HashSet<&str> = p.globs.values().flatten().filter_map(|g| g.rsplit("::").next()).collect();
         let clashes = |at: &str, n: &str| at.rsplit("::").next().map_or(false, |m| seen.contains(m)) && (PRELUDE.contains(&n) || crate::value::T::parse(n).is_some() || all_names.get(n).map_or(false, |l| l.len() > 1));
         for (file, items) in &files { let at = module(root, file); let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(items, &at, **file == root.join(&u.top), all, uses, &clashes, &mut l); ways.push(l); } ways.push(vec![]); wide.insert((*file).clone(), ways); }
-        Ok(Gen { unmade: Default::default(), known: Default::default(), keys: Default::default(), made: Default::default(), hidden_std: Default::default(), inner: Default::default(), shared: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
+        Ok(Gen { moves, unmade: Default::default(), known: Default::default(), keys: Default::default(), made: Default::default(), hidden_std: Default::default(), inner: Default::default(), shared: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
     /// The function at this place. One inside of another comes first.
     fn around(&self, file: &Path, at: At) -> Option<&FnE> { self.p.fns.iter().filter(|f| **f.file == *file && extent(f).0 <= at && at <= extent(f).1).max_by_key(|f| extent(f).0) }
@@ -2611,6 +2626,10 @@ impl Gen {
             }
         }
         for v in &self.vars { put(&v.file, (v.line, v.col), format!("v\t{}\t{}\t{}\t{}", v.line, v.col, v.name, one(&v.ty))); }
+        let open: HashSet<String> = self.p.fns.iter().flat_map(|f| crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1))).collect();
+        for (f, a, b, t) in &self.moves {
+            if t.contains("mut ") || (!t.starts_with("std::") || t.starts_with("std::option::") || t.starts_with("std::result::")) && t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)) { put(f, *a, format!("b\t{}\t{}\t{}\t{}", a.0, a.1, b.0, b.1)); }
+        }
         let mut s = String::new();
         for (k, l) in out { let _ = writeln!(s, "#{k}"); for x in l { s += &x; s.push('\n'); } }
         // `pub use Colour as Color`: rustc has the one here, and the wrappers the other.

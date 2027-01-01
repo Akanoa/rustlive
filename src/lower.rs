@@ -127,7 +127,7 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** It makes a `Cow`, and to us that is what is in it. */ cow: bool, /** See `Known`. */ refs: std::collections::HashSet<(usize, usize)>, /** See `Known`. */ own: std::collections::HashSet<(usize, usize)>, /** Variables that look like a constant: rustc said so, or it is how a type parameter is called. */ caps: Vec<String>, /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** See `Known`. */ moves: std::collections::HashSet<((usize, usize), (usize, usize))>, /** It makes a `Cow`, and to us that is what is in it. */ cow: bool, /** See `Known`. */ refs: std::collections::HashSet<(usize, usize)>, /** See `Known`. */ own: std::collections::HashSet<(usize, usize)>, /** Variables that look like a constant: rustc said so, or it is how a type parameter is called. */ caps: Vec<String>, /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
@@ -177,7 +177,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f); let open: Vec<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
-    let mut l = Lw { cow: false, refs: k.refs, own: k.own, caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { cow: false, moves: k.moves, refs: k.refs, own: k.own, caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32; let mut mine = vec![];
@@ -229,7 +229,7 @@ fn written(t: proc_macro2::TokenStream) -> Option<String> {
     let mut out = String::new(); go(t, &mut None, &mut out)?; Some(out)
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { cow: false, refs: Default::default(), own: Default::default(), caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { cow: false, moves: Default::default(), refs: Default::default(), own: Default::default(), caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -584,10 +584,12 @@ impl<'p> Lw<'p> {
                 let x = self.raw(expr);
                 Pl::Deref(bx(self.step(e, x)), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u))))
             }
-            e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(b, f), N::Index(b, i) => Pl::Index(b, i), n @ N::Method(..) if matches!(e, Expr::Index(_)) => Pl::Deref(bx(n), true), n => Pl::Temp(bx(n)) },
+            e if Self::is_place(e) => match self.raw(e) { N::Local(s) => Pl::Local(s), N::Field(b, f) => Pl::Field(bx(self.parts_in(*b)), f), N::Index(b, i) => Pl::Index(bx(self.parts_in(*b)), i), n @ N::Method(..) if matches!(e, Expr::Index(_)) => Pl::Deref(bx(n), true), n => Pl::Temp(bx(n)) },
             e => Pl::Temp(bx(self.e(e, None))),
         }
     }
+    /// `l[1..][0] = x`: what is changed is in `l`.
+    fn parts_in(&mut self, n: N) -> N { match n { N::Field(b, f) => N::Field(bx(self.parts_in(*b)), f), N::Index(b, i) => { let b = bx(self.parts_in(*b)); if let N::Range(..) = *i { self.part = true; N::Part(b, i) } else { N::Index(b, i) } } n => n } }
     /// `&mut x[a..b]`, or `x[a..b]` in front of `.reverse()`: not a copy.
     fn part_of(&mut self, e: &Expr) -> Option<N> {
         match e {
@@ -650,6 +652,8 @@ impl<'p> Lw<'p> {
         if let (Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), .. }), true) = (&*r.expr, r.mutability.is_some()) { if let Some(f) = self.derefs(crate::sure::start(u), crate::sure::finish(u)) { let x = N::RefMut(self.place(&u.expr)); return N::Call(f, vec![x], None); } }
         if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { once(self.look(&r.expr)) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; let n = self.e(&r.expr, h); once(self.seen(n)) }
     }
+    /// `pair.1` is a `&mut` to something: then it is the same one, and no copy.
+    fn moved(&self, x: &Expr) -> bool { !self.moves.is_empty() && self.moves.contains(&(crate::sure::start(x), crate::sure::finish(x))) }
     fn e_in(&mut self, x: &Expr, h: Option<&Type>) -> N {
         match x {
             Expr::Lit(l) => self.lit(&l.lit, h),
@@ -657,14 +661,14 @@ impl<'p> Lw<'p> {
             Expr::Group(p) => self.e(&p.expr, h),
             Expr::Path(p) => {
                 if let Some(f) = p.path.get_ident().and_then(|_| self.derefs(crate::sure::start(p), crate::sure::finish(p))) { let x = self.raw(x); return N::Call(f, vec![x], None); }
-                if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let n = N::Local(l.slot); return if l.owned { N::Copy(bx(n)) } else { n }; }
+                if let Some(l) = p.path.get_ident().and_then(|i| self.find(&i.to_string())) { let n = N::Local(l.slot); return if l.owned && !self.moved(x) { N::Copy(bx(n)) } else { n }; }
                 // `<Big>::add`: without the type it would be any `add`.
                 if let Some(q) = p.qself.as_ref() { return self.of_type(p, q); }
                 self.path(&p.path)
             }
-            Expr::Field(_) | Expr::Index(_) => N::Copy(bx(self.raw(x))),
+            Expr::Field(_) | Expr::Index(_) => { let n = self.raw(x); if self.moved(x) { n } else { N::Copy(bx(n)) } }
             Expr::Unary(u) => match u.op {
-                UnOp::Deref(_) => N::Copy(bx(self.raw(x))),
+                UnOp::Deref(_) => { let n = self.raw(x); if self.moved(x) { n } else { N::Copy(bx(n)) } }
                 UnOp::Not(_) | UnOp::Neg(_) if self.known.get(&(crate::sure::start(u), crate::sure::finish(u))).map_or(false, |s| s.kind == 'g') => self.only(if let UnOp::Not(_) = u.op { "!" } else { "-" }, (crate::sure::start(u), crate::sure::finish(u))).unwrap(),
                 UnOp::Not(_) | UnOp::Neg(_) if self.operator_of((crate::sure::start(u), crate::sure::finish(u))).is_some() => { let (n, who) = self.operator_of((crate::sure::start(u), crate::sure::finish(u))).unwrap(); N::Method(bx(self.e(&u.expr, None)), crate::eval::M::Other, n, vec![], None, who) }
                 UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
@@ -1141,6 +1145,8 @@ impl<'p> Lw<'p> {
         // How much room there is in a list, we do not know. Nobody can tell, unless somebody asks.
         if matches!(name.as_str(), "capacity" | "reserve" | "reserve_exact" | "shrink_to" | "shrink_to_fit") && self.known.get(&(place, (0, 0))).map_or(false, |s| crate::sure::of_std(&s.path)) && (name == "capacity" || self.p.book.as_ref().map_or(false, |b| b.asks_room(self.module))) { return N::Unsupported(format!("`.{name}()`, and somebody here asks for the capacity")); }
         if name == "to_mut" && self.cow { return N::Unsupported("`.to_mut()` of a `Cow` that was made here".into()); }
+        // `boxed.as_mut()` of a `Box<Option<u8>>` is the `Option`, and not what is in that.
+        if let ("as_ref" | "as_mut" | "borrow" | "borrow_mut", true, Some(s)) = (name.as_str(), m.args.is_empty(), self.known.get(&(place, (0, 0)))) { if let Some((t, _)) = s.path.strip_prefix('<').and_then(|p| p.split_once("> as std::")) { if ["std::boxed::Box<", "std::rc::Rc<", "std::sync::Arc<"].iter().any(|b| t.strip_prefix(b).map_or(false, |t| t.starts_with("std::option::Option<") || t.starts_with("std::result::Result<"))) { return self.raw(&m.receiver); } } }
         // Two iterators, not two values.
         if let (Some(s), [o]) = (self.known.get(&(place, (0, 0))), &m.args.iter().collect::<Vec<_>>()[..]) { if s.path.contains(" as std::iter::Iterator>::") { if let Some(b) = iter_order(&name) { let a = vec![self.raw(&m.receiver), self.raw(o)]; return N::Builtin(b, a, None); } } }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
@@ -1163,6 +1169,8 @@ impl<'p> Lw<'p> {
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        // `l[1..][0].push(4)`
+        let r = if Self::is_place(on) && matches!(r, N::Index(..) | N::Field(..)) && self.known.get(&(place, (0, 0))).map_or(true, |s| s.params.first().map_or(true, |p| p.starts_with("&mut ") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ")))) { self.parts_in(r) } else { r };
         // rustc says whether it only looks. Where it says nothing, a new one is never wrong.
         let looks = match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with('&') && !crate::sure::lends(p)), None => false };
         let r = if looks { self.seen(r) } else { r };

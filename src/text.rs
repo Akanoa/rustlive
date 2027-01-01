@@ -72,6 +72,11 @@ impl std::fmt::Debug for Str { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) ->
 pub struct Text { s: RefCell<String>, at: RefCell<Option<Spot>> }
 /// Where it is, and what it is a part of.
 struct Spot { p: *mut String, of: Ctx }
+/// The same to change it.
+pub enum Edit<'a> { Ours(RefMut<'a, String>), There(&'a mut String, Rc<Ext>) }
+impl std::ops::Deref for Edit<'_> { type Target = String; fn deref(&self) -> &String { match self { Edit::Ours(s) => s, Edit::There(s, _) => s } } }
+impl std::ops::DerefMut for Edit<'_> { fn deref_mut(&mut self) -> &mut String { match self { Edit::Ours(s) => s, Edit::There(s, _) => s } } }
+impl Drop for Edit<'_> { fn drop(&mut self) { if let Edit::There(_, x) = self { x.wrote(); } } }
 pub enum Look<'a> { Ours(Ref<'a, String>), There(&'a String) }
 impl std::ops::Deref for Look<'_> { type Target = String; #[inline(always)] fn deref(&self) -> &String { match self { Look::Ours(s) => s, Look::There(s) => s } } }
 impl Text {
@@ -89,8 +94,22 @@ impl Text {
     pub fn borrow(&self) -> Look<'_> { if let Some(a) = &*self.at.borrow() { return Look::There(unsafe { &*a.p }); } Look::Ours(self.s.borrow()) }
     /// From now on it is ours, and what is in memory is an old one.
     pub fn all(&self) { let Some(a) = self.at.take() else { return }; *self.s.borrow_mut() = unsafe { (*a.p).clone() }; }
-    pub fn borrow_mut(&self) -> RefMut<'_, String> { self.all(); self.s.borrow_mut() }
-    pub fn set(&self, s: String) { let old = self.at.take(); *self.s.borrow_mut() = s; drop(old); }
+    /// To change it, where it is.
+    pub fn borrow_mut(&self) -> Edit<'_> {
+        if let Some((s, x)) = self.there() {
+            if x.outside() { let (old, p) = (s.clone(), s as *mut String); crate::again::undoes(p as *mut (), move || unsafe { *p = old }); }
+            return Edit::There(s, x);
+        }
+        self.all(); Edit::Ours(self.s.borrow_mut())
+    }
+    pub fn set(&self, s: String) {
+        if let Some((t, x)) = self.there() {
+            let old = std::mem::replace(t, s);
+            if x.outside() { let p = t as *mut String; crate::again::undoes(p as *mut (), move || unsafe { *p = old }); }
+            x.wrote(); return;
+        }
+        let old = self.at.take(); *self.s.borrow_mut() = s; drop(old);
+    }
     pub fn swap(&self, o: &Text) { self.s.swap(&o.s); self.at.swap(&o.at); }
     /// Where it is, if it can be changed there.
     #[allow(clippy::mut_from_ref)]

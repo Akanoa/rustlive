@@ -131,7 +131,7 @@ impl In {
         let only = m == M::Other && matches!(&me, V::Ext(x) if x.open().is_none()) && !matches!(&**name, "try_into" | "fmt" | "fmt Debug" | "source");
         // The wrappers of that name are for others, and this one we can look into: it stays what it is.
         // Another `Option`, with references to what is in this one.
-        if let (M::as_ref | M::as_mut | M::as_deref | M::as_deref_mut, V::D(d)) = (m, &r0) { if d.tid == OPTION || d.tid == RESULT { let f = d.f.borrow().iter().enumerate().map(|(i, x)| if matches!(m, M::as_mut) && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), i as u32) } else { x.clone() }).collect(); return Ok(data(d.tid, d.var.get(), f)); } }
+        if let (M::as_ref | M::as_mut | M::as_deref | M::as_deref_mut, V::D(d)) = (m, &r0) { if d.tid == OPTION || d.tid == RESULT { let f = d.f.borrow().iter().enumerate().map(|(i, x)| if matches!(m, M::as_mut | M::as_deref_mut) && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), i as u32) } else { x.clone() }).collect(); return Ok(data(d.tid, d.var.get(), f)); } }
         let same = a.is_empty() && (matches!(m, M::as_ref | M::as_mut | M::borrow | M::borrow_mut) || matches!(&**name, "deref" | "deref_mut")) && !matches!(&r0, V::S(_) | V::Str(_)) && match &me { V::Ext(x) => x.open().is_some(), _ => true };
         // `(0..n).rfind(..)`: nobody has that range, and what is left of it is of no use.
         let gone = !placed && matches!(&r0, V::Range(_)) && matches!(m, M::find | M::rfind | M::find_map | M::position | M::rposition | M::any | M::all | M::nth | M::next | M::try_fold | M::try_for_each);
@@ -528,7 +528,7 @@ impl In {
             M::ok_or => if good { ok(x) } else { err(a.remove(0)) }, M::ok_or_else => if good { ok(x) } else { err(self.call_v(&a[0], vec![])?) },
             M::ok => if good { some(x) } else { none() }, M::err => if good { none() } else { some(x) },
             M::take if o => { let old = data(OPTION, d.var.get(), lift(d, at)); d.f.borrow_mut().clear(); d.var.set(0); old }
-            M::replace | M::insert if o => { let old = data(OPTION, d.var.get(), lift(d, at)); let v = a.remove(0); d.var.set(1); *d.f.borrow_mut() = vec![v.clone()]; if m == M::insert { v } else { old } }
+            M::replace | M::insert if o => { let old = data(OPTION, d.var.get(), lift(d, at)); let v = a.remove(0); d.var.set(1); *d.f.borrow_mut() = vec![v.clone()]; if m == M::insert { if v.is_obj() || v.is_ptr() { v } else { V::PField(d.clone(), 0) } } else { old } }
             M::get_or_insert => { if !good { d.var.set(1); *d.f.borrow_mut() = vec![a.remove(0)]; } let v = d.f.borrow()[0].clone(); if v.is_obj() { v } else { V::PField(d.clone(), 0) } }
             M::get_or_insert_with => { if !good { let v = self.call_v(&a[0], vec![])?; d.var.set(1); *d.f.borrow_mut() = vec![v]; } let v = d.f.borrow()[0].clone(); if v.is_obj() { v } else { V::PField(d.clone(), 0) } }
             M::filter if o => if good && self.test(&a[0], x)? { r.clone() } else { none() },
