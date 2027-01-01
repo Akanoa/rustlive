@@ -149,7 +149,8 @@ changed the constant for everybody, and a change through the `&mut` in `pair.1` 
 With five more, bitflags, uuid, chrono, http and httparse, only the unit tests of the library ran, with
 everything interpreted at once. What failed first is fixed, and of their 667 tests 664 pass now.
 Two take too long: they go through millions of names or bytes. One asks if a text is still at the
-same address, and it is not (issue #32).
+same address, and it is not (issue #32). The latest two: in num-rational 51 of 52 passed, and now
+all do. In indexmap 131 of 140 pass, eight stop halfway (issue #35), and one asks for an address.
 
 These are 23 projects now, at commit 6a5edb5:
 
