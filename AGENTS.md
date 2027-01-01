@@ -108,6 +108,6 @@ Requires Rust 1.97 or 1.101. Uses `RUSTC_BOOTSTRAP` for unstable features (`spec
 GitHub Actions runs on every PR:
 - `check.yml`: `cargo fmt --check` (advisory), `cargo clippy --release -- -D warnings` (**blocking**), unwrap/expect report (informational), Build + `./check.sh` on Ubuntu and Windows, memory checks (valgrind), std tests
 - `macos.yml`: macOS-specific checks
-- `projects.yml`: Real-world project compatibility tests (23 crates)
+- `projects.yml`: Real-world project compatibility tests (24 crates)
 
 All checks must pass before merging.

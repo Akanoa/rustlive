@@ -1,9 +1,8 @@
-# 1087 right, 160 refused, 13 slow
-# all at once: 2584 right, 7 slow
+# 1091 right, 157 refused, 12 slow
+# all at once: 2585 right, 6 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
-slow all at once: the_algorithms_rust@src/lib.rs dynamic_programming::word_break::tests::performance_stress_test_large_valid
 slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
 slow all at once: the_algorithms_rust@src/lib.rs math::elliptic_curve::tests::group_law
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
@@ -401,7 +400,7 @@ right data_structures::probabilistic::bloom_filter::BasicBloomFilter::default
 right data_structures::probabilistic::bloom_filter::BasicBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::contains
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::from_estimate
-slow data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
+right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::with_dimensions
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::contains
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::insert
@@ -557,7 +556,7 @@ right dynamic_programming::task_assignment::count_task_assignments::count_ways_u
 right dynamic_programming::trapped_rainwater::calculate_max_values
 right dynamic_programming::trapped_rainwater::create_iter
 right dynamic_programming::trapped_rainwater::trapped_rainwater
-slow dynamic_programming::word_break::search
+right dynamic_programming::word_break::search
 right dynamic_programming::word_break::word_break
 right f64::mul
 right financial::depreciation::diminishing_balance_depreciation
@@ -782,7 +781,7 @@ right hashing::fletcher::fletcher
 right hashing::md5::md5
 right hashing::md5::md5_hex
 right hashing::sha1::ch
-right hashing::sha1::compress
+slow hashing::sha1::compress
 right hashing::sha1::maj
 right hashing::sha1::pad
 right hashing::sha1::parity
@@ -916,7 +915,7 @@ slow math::elliptic_curve::EllipticCurve::add
 right math::elliptic_curve::EllipticCurve::cardinality
 refused math::elliptic_curve::EllipticCurve::cardinality_counted_legendre
 refused math::elliptic_curve::EllipticCurve::cardinality_counted_table
-slow math::elliptic_curve::EllipticCurve::contains
+right math::elliptic_curve::EllipticCurve::contains
 right math::elliptic_curve::EllipticCurve::eq
 right math::elliptic_curve::EllipticCurve::hash
 right math::elliptic_curve::EllipticCurve::infinity
@@ -1047,7 +1046,7 @@ refused math::quadratic_residue::tonelli_shanks
 right math::random::IterMut::next
 right math::random::PCG32::advance
 right math::random::PCG32::get_u32
-right math::random::PCG32::get_u64
+slow math::random::PCG32::get_u64
 right math::random::PCG32::iter_mut
 right math::random::PCG32::new_default
 right math::random::PCG32::next
@@ -1153,8 +1152,8 @@ right sorting::dutch_national_flag_sort::dutch_national_flag_sort
 right sorting::exchange_sort::exchange_sort
 right sorting::gnome_sort::gnome_sort
 refused sorting::have_same_elements
-refused sorting::heap_sort::build_heap
-refused sorting::heap_sort::heap_sort
+right sorting::heap_sort::build_heap
+right sorting::heap_sort::heap_sort
 refused sorting::heap_sort::heapify
 right sorting::insertion_sort::insertion_sort
 right sorting::intro_sort::insertion_sort
@@ -1173,7 +1172,7 @@ right sorting::quick_sort::_quick_sort
 right sorting::quick_sort::partition
 right sorting::quick_sort::quick_sort
 refused sorting::quick_sort_3_ways::_quick_sort_3_ways
-refused sorting::quick_sort_3_ways::quick_sort_3_ways
+right sorting::quick_sort_3_ways::quick_sort_3_ways
 right sorting::radix_sort::radix_sort
 right sorting::selection_sort::selection_sort
 right sorting::shell_sort::shell_sort

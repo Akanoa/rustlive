@@ -1,4 +1,4 @@
-# 1080 right, 214 refused, 6 slow
+# 1084 right, 210 refused, 6 slow
 # all at once: 167 right, 3 slow
 slow all at once: bigint@tests/bigint.rs test_signed_bytes_be_round_trip
 slow all at once: modpow@tests/modpow.rs bigint::test_modpow_big
@@ -324,7 +324,7 @@ right bigint::BigInt::pow#3
 right bigint::BigInt::pow#4
 right bigint::BigInt::pow#7
 right bigint::BigInt::pow#8
-refused bigint::BigInt::pow#9
+right bigint::BigInt::pow#9
 right bigint::BigInt::prev_multiple_of
 right bigint::BigInt::product
 right bigint::BigInt::rem
@@ -772,7 +772,7 @@ refused biguint::BigUint::nth_root
 right biguint::BigUint::one
 right biguint::BigUint::parse_bytes
 right biguint::BigUint::partial_cmp
-refused biguint::BigUint::pow
+right biguint::BigUint::pow
 right biguint::BigUint::pow#11
 right biguint::BigUint::pow#12
 right biguint::BigUint::pow#13
@@ -780,7 +780,7 @@ right biguint::BigUint::pow#15
 right biguint::BigUint::pow#16
 right biguint::BigUint::pow#17
 right biguint::BigUint::pow#19
-refused biguint::BigUint::pow#2
+right biguint::BigUint::pow#2
 right biguint::BigUint::pow#20
 right biguint::BigUint::pow#21
 right biguint::BigUint::pow#23
@@ -788,7 +788,7 @@ right biguint::BigUint::pow#24
 refused biguint::BigUint::pow#25
 refused biguint::BigUint::pow#27
 refused biguint::BigUint::pow#28
-refused biguint::BigUint::pow#29
+right biguint::BigUint::pow#29
 right biguint::BigUint::pow#5
 right biguint::BigUint::pow#7
 right biguint::BigUint::pow#8

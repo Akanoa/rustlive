@@ -150,9 +150,11 @@ With five more, bitflags, uuid, chrono, http and httparse, only the unit tests o
 everything interpreted at once. What failed first is fixed, and of their 667 tests 664 pass now.
 Two take too long: they go through millions of names or bytes. One asks if a text is still at the
 same address, and it is not (issue #32). The latest two: in num-rational 51 of 52 passed, and now
-all do. In indexmap 131 of 140 pass, eight stop halfway (issue #35), and one asks for an address.
+all do. In indexmap 131 of 140 passed and eight stopped halfway. Those work now. Their
+reasons were not about indexmap: in evalexpr, 52 functions had lost their wrappers in the same way.
+The ninth asks for an address.
 
-These are 23 projects now, at commit 6a5edb5:
+These are 24 projects now, at commit 6a5edb5:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -179,6 +181,7 @@ These are 23 projects now, at commit 6a5edb5:
 | zero2prod | 70 | 53 | 17 | 0 |
 | serde_json | 500 | 427 | 73 | 0 |
 | num-bigint | 1,300 | 1,080 | 214 | 6 |
+| indexmap | 1 | 1 | 0 | 0 |
 | **all** | **8,737** | **7,605** | **1,086** | **46** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
@@ -343,7 +346,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - What the check misses shows when the code runs. Mostly the function starts over as
   compiled code. If it had already changed something, that one call panics, and the next
   one gets the compiled version. A wrong result without a word, or a crash, is possible too:
-  none in the 23 projects above.
+  none in the 24 projects above.
 - A list of the interpreter has no room to spare that one could ask for. Where a module calls
   `.capacity()`, the functions in it that make or fill such a list are compiled.
 - A function that returns a `&mut` to a text or a number is compiled: the interpreter has a copy
