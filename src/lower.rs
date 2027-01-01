@@ -1145,7 +1145,7 @@ impl<'p> Lw<'p> {
     fn method_in(&mut self, m: &ExprMethodCall, h: Option<&Type>) -> N {
         let name = m.method.to_string();
         let place = { let s = m.method.span().start(); (s.line, s.column + 1) };
-        if let Some(u) = self.only(&m.method, (place, (0, 0))) { if !(has_method("iter_method", &name) && !matches!(name.as_str(), "sum" | "product") && self.made_here(&m.receiver)) { return u; } }
+        if let Some(u) = self.only(&m.method, (place, (0, 0))) { let open = || self.known.get(&(place, (0, 0))).map_or(false, |s| self.p.fnames.get(self.key).map_or(false, |i| crate::prog::type_params(&self.p.fns[*i as usize]).contains(&s.ret))); if !(has_method("iter_method", &name) && !matches!(name.as_str(), "sum" | "product") && self.made_here(&m.receiver) && /* Into a `C` that only whoever calls us knows. */ !(name == "collect" && open())) { return u; } }
         // How much room there is in a list, we do not know. Nobody can tell, unless somebody asks.
         if matches!(name.as_str(), "capacity" | "reserve" | "reserve_exact" | "shrink_to" | "shrink_to_fit") && self.known.get(&(place, (0, 0))).map_or(false, |s| crate::sure::of_std(&s.path)) && (name == "capacity" || self.p.book.as_ref().map_or(false, |b| b.asks_room(self.module))) { return N::Unsupported(format!("`.{name}()`, and somebody here asks for the capacity")); }
         if name == "to_mut" && self.cow { return N::Unsupported("`.to_mut()` of a `Cow` that was made here".into()); }

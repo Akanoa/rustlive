@@ -723,9 +723,9 @@ fn arg(t: &Type, i: usize, long: For) -> Option<(String, String)> {
     let get = |f: String| format!("let mut a{i} = ::rustlive::or_no!(c.{f}); ");
     if txt(e) == "str" { return Some((format!("let a{i} = ::rustlive::or_no!(c.text({})); ", how(0)), if long == For::Call { format!("rt::near(&z, a{i})") } else { format!("a{i}") })); }
     if formatter(t) { return Some((format!("let a{i} = ::rustlive::or_no!(c.next()); "), "f".into())); }
-    if open(t) && matches!(e, Type::Slice(_)) { return if mu { None } else { own(t) }; }
+    if let (true, false, Type::Slice(_)) = (open(t), mu, e) { return own(t); }
     // Also from behind a `&`: what is in there is not copied but moved into the argument, and comes back.
-    let moved = |t: &Type| if moves(t) { MOVES } else { 0 };
+    let moved = |t: &Type| if moves(t) || open(t) { MOVES } else { 0 };
     if let Type::Slice(s) = e { if !giveable(&s.elem) { return None; } return Some((get(format!("list::<{}>({})", name(&s.elem), how(moved(&s.elem)))), if long == For::Call { format!("&{m}*a{i}") } else { format!("a{i}.long{}()", if mu { "_mut" } else { "" }) })); }
     let (f, deref) = if open(t) && !dynamic(e) || hashed(e) { (format!("at::<{}>({})", name(e), how(VAGUE)), false) }
         else if dynamic(e) && !mu { return if long == For::Call { own(t) } else { giveable(t).then(|| (format!("let a{i} = ::rustlive::or_no!(c.kept::<{}>()); ", name(t)), format!("a{i}"))) } }
@@ -820,6 +820,8 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
     // `Option::as_ref` is not that of the trait: there is only one.
     let one = matches!(name, "as_ref" | "as_mut") && ["std::option::Option::", "std::result::Result::"].iter().any(|s| c.path.starts_with(s));
     if matches!(name, "into" | "try_into" | "as_ref" | "as_mut" | "borrow" | "parse") && !one { return false; }
+    // A part of a list that is kept: of one that we made there is none, before it is in the memory of the app.
+    if name == "get_mut" && c.path.contains("::get_mut::<std::ops::Range") { return false; }
     // `iter().sum::<Duration>()`
     if matches!(name, "sum" | "product") && c.path.contains("Iterator>::") { let t = c.ret.as_str(); let t = t.strip_prefix("std::option::Option<").or(t.strip_prefix("std::result::Result<")).map_or(t, |t| t.split([',', '>']).next().unwrap()); if crate::value::T::parse(t).is_none() && !matches!(t, "f32" | "f64") { return false; } }
     if matches!(name, "from" | "try_from") { let none = HashSet::new(); let (t, f) = last_two_segs(&c.path); return crate::lower::has_static(&t, &f) && self::plain(&c.ret, &none) && c.params.iter().all(|p| self::plain(p, &none)); }
@@ -2023,7 +2025,7 @@ impl Gen {
         // `Self::Error` is `<T as TryFrom<X>>::Error`.
         let me = &i.0;
         // `Self::Output` in an `impl IndexMut` is that of `Index`.
-        let of = i.1.as_ref().map_or(quote::quote!(<#me>), |t| { let mut t = t.clone(); if let Some(l) = t.segments.last_mut() { match &*l.ident.to_string() { "IndexMut" => l.ident = quote::format_ident!("Index"), "DerefMut" => l.ident = quote::format_ident!("Deref"), _ => {} } } let t = match t.segments.last().map(|l| l.ident.to_string()).as_deref() { Some("Index" | "Deref") if t.segments.len() == 1 => { let l = t.segments.last().unwrap(); quote::quote!(::std::ops::#l) } _ => t.to_token_stream() }; quote::quote!(<#me as #t>) });
+        let of = i.1.as_ref().map_or(quote::quote!(<#me>), |t| { let mut t = t.clone(); if let Some(l) = t.segments.last_mut() { match &*l.ident.to_string() { "IndexMut" => l.ident = quote::format_ident!("Index"), "DerefMut" => l.ident = quote::format_ident!("Deref"), "DoubleEndedIterator" | "ExactSizeIterator" | "FusedIterator" => l.ident = quote::format_ident!("Iterator"), _ => {} } } let t = match t.segments.last().map(|l| l.ident.to_string()).as_deref() { Some("Index" | "Deref" | "Iterator") if t.segments.len() == 1 => { let l = t.segments.last().unwrap(); if l.ident == "Iterator" { quote::quote!(::std::iter::#l) } else { quote::quote!(::std::ops::#l) } } _ => t.to_token_stream() }; quote::quote!(<#me as #t>) });
         syn::parse2(go(t.to_token_stream(), &me.to_token_stream(), &of)).unwrap_or_else(|_| t.clone())
     }
     fn ret(s: &Signature) -> Type { match &s.output { ReturnType::Default => syn::parse_quote!(()), ReturnType::Type(_, t) => (**t).clone() } }
@@ -2225,7 +2227,17 @@ impl Gen {
             if names.len() > had { if let Some(n) = names.last() { lack.retain(|x| x != n); } }
         }
         let with: HashMap<String, TokenStream> = crate::prog::type_params(f).iter().map(|t| (t.clone(), quote::format_ident!("{}", ours(t)).to_token_stream())).collect();
-        let own = apart(&f.sig.generics); let theirs = f.imp.as_ref().map(|i| &i.2).or(f.of_trait.as_ref().map(|t| &t.1)).map(apart);
+        let (mut own, mut theirs) = (apart(&f.sig.generics), f.imp.as_ref().map(|i| &i.2).or(f.of_trait.as_ref().map(|t| &t.1)).map(apart));
+        // `C: FromIterator<Self::Item>`: outside of the `impl` nobody knows what `Self` is.
+        struct Any; impl syn::visit_mut::VisitMut for Any { fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) { if l.ident == "_" { l.ident = quote::format_ident!("some__"); } } }
+        struct S<'a>(&'a FnE, bool); impl syn::visit_mut::VisitMut for S<'_> { fn visit_type_mut(&mut self, t: &mut Type) {
+            let has = |t: &Type| txt(t).contains("'_"); let had = has(t); *t = Gen::this(self.0, t);
+            // The one of an `impl Iterator for Union<'_, T>`, which cannot stand in a `where`.
+            if !had && has(t) { self.1 = true; Any.visit_type_mut(t); }
+            syn::visit_mut::visit_type_mut(self, t);
+        } }
+        let mut me = S(f, false); if f.imp.is_some() { for g in [&mut own].into_iter().chain(theirs.as_mut()) { syn::visit_mut::VisitMut::visit_generics_mut(&mut me, g); } }
+        if me.1 { own.params.insert(0, syn::parse_quote!('some__)); }
         let (g, ig) = (&own, theirs.as_ref());
         let mut all: Vec<&GenericParam> = ig.iter().flat_map(|g| &g.params).chain(&g.params).collect();
         all.sort_by_key(|p| !matches!(p, GenericParam::Lifetime(_)));
@@ -2259,6 +2271,7 @@ impl Gen {
                 syn::visit::visit_type(self, t);
             } }
             let mut w = W(self, &f.module, &known, vec![]); if let Some(i) = &f.imp { syn::visit::Visit::visit_type(&mut w, &i.0); } syn::visit::Visit::visit_signature(&mut w, &f.sig); for g in ig.iter().chain([&g]) { syn::visit::Visit::visit_generics(&mut w, g); } l.extend(w.3);
+            if let (true, Some(i)) = (me.1, &f.imp) { l.extend(crate::prog::idents(i.0.to_token_stream()).into_iter().filter(|i| of.contains(i)).map(|i| format!("{}: 'some__", ours(&i)))); }
             l.sort(); l.dedup(); if !bounds.is_empty() { l.insert(0, bounds); } l.join(", ")
         };
         names.sort(); names.dedup(); lack.retain(|x| !names.contains(x)); lack.sort(); lack.dedup();

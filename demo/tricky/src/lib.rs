@@ -19,6 +19,8 @@ pub mod consts;
 pub mod copies;
 #[allow(unused)] pub mod clones;
 #[allow(unused)] pub mod moves;
+#[allow(unused)] pub mod handed;
+#[allow(unused)] pub mod selves;
 pub mod over;
 pub mod spelled;
 pub mod bound;

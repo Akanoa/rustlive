@@ -437,7 +437,8 @@ impl In {
             M::front_mut => self.elem(v, 0, true), M::back_mut => self.elem(v, len.wrapping_sub(1), true),
             M::first | M::front => self.elem(v, 0, false), M::last | M::back => self.elem(v, len.wrapping_sub(1), false), M::first_mut => self.elem(v, 0, true), M::last_mut => self.elem(v, len.wrapping_sub(1), true),
             M::get => match &a[0] { V::Range(r) => match self.bounds(r, len) { Ok((x, y)) => some(v.v.slice(x..y, false).unwrap_or_else(|| arr(v.v.some(x..y)))), Err(_) => none() }, i => self.elem(v, n(i), false) },
-            M::get_mut => self.elem(v, n(&a[0]), true),
+            // A part of it: where it is in memory, or as compiled code does it.
+            M::get_mut => match &a[0] { V::Range(r) => match self.bounds(r, len) { Ok((x, y)) => match v.v.slice(x..y, true) { Some(l) => some(l), None => return Ok(None) }, Err(_) => none() }, i => self.elem(v, n(i), true) },
             M::contains => { for i in 0..len { let Some(x) = v.v.get(i) else { break }; if self.eq(&x, &a[0])? { return Ok(Some(V::Bool(true))); } } V::Bool(false) }
             M::starts_with => { let V::A(o) = &a[0] else { return un("starts_with") }; let (x, y) = (v.v.some(0..len.min(o.v.len())), o.v.borrow().clone()); if x.len() < y.len() { return Ok(Some(V::Bool(false))); } for (x, y) in x.iter().zip(&y) { if !self.eq(x, y)? { return Ok(Some(V::Bool(false))); } } V::Bool(true) }
             M::sort | M::sort_unstable | M::sort_by | M::sort_unstable_by | M::sort_by_key | M::sort_unstable_by_key => {

@@ -116,7 +116,13 @@ unsafe fn slice<X>(p: *mut (), v: V, _: Table) -> bool { slice_at(p, v, <X as Of
 shape!(['a, X] &'a [X], (as_it_lies, slice::<X>), row: row::<Self>(), see: Some(see_still));
 /// It points into a list of compiled code. What changes in it goes back there.
 unsafe fn part_to(p: *mut (), vt: Table) -> V { crate::value::lasts(Ext::moved(p, vt)) }
-shape!(['a, X] &'a mut [X], (part_to, take_at), row: row::<Self>());
+/// `&mut self.entries` of a `Vec`, or of an array: where its elements are. If we made the list, it is in the memory of the app from now on.
+unsafe fn part<X>(p: *mut (), v: V, vt: Table) -> bool {
+    if is_a(&v, vt) { return take_at(p, v, vt); }
+    let rows = <X as Of>::ROWS; let l = crate::of::slice_arg(v, true, rows, &|v, p| unsafe { make_at(p, v, <X as Shape>::TABLE) }, crate::of::own_at).and_then(|l| l.house(rows));
+    match l { Some((at, n, k)) => { crate::rt::keeps(&k); (p as *mut *mut [()]).write(std::ptr::slice_from_raw_parts_mut(at as *mut (), n)); true } None => false }
+}
+shape!(['a, X] &'a mut [X], (part_to, part::<X>), row: row::<Self>());
 
 // ---- types that are something else for the interpreter ----
 
@@ -287,7 +293,7 @@ goes!([X: Iterator] std::iter::Peekable<X>, |v| { let V::It(i) = &v else { retur
 goes!([X] std::iter::Empty<X>, |v| left(&v)?.is_empty().then(std::iter::empty));
 goes!([X] std::iter::Once<X>, |v| { let mut l: Vec<X> = from(arr(left(&v)?))?; if l.len() == 1 { l.pop().map(std::iter::once) } else { None } });
 // The parts of these, put together again.
-fn part_of<X>(i: &It) -> Option<X> { from::<X>(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup())))) }
+fn part_of<X>(i: &It) -> Option<X> { from::<X>(/* One of ours with a `next` is what it is. */ plain_it(V::It(std::rc::Rc::new(std::cell::RefCell::new(i.dup()))))) }
 macro_rules! parts { ($([$($g:tt)*] $t:ty, $p:pat => $e:expr;)*) => { $(goes!([$($g)*] $t, |v| { let V::It(i) = &v else { return None }; let i = i.borrow(); let $p = &*i else { return None }; $e });)* } }
 parts! {
     [X: Iterator] std::iter::Enumerate<X>, It::Enumerate(i, 0) => Some(part_of::<X>(i)?.enumerate());
