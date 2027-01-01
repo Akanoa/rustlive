@@ -199,8 +199,8 @@ impl In {
                 let want_max = matches!(m, M::max | M::max_by | M::max_by_key);
                 let mut best: Option<(V, V)> = None;
                 while let Some(x) = self.next(&mut i)? {
-                    let x = self.strip(x);
-                    let k = if matches!(m, M::min_by_key | M::max_by_key) { self.call_v(&g, vec![x.clone()])? } else { x.clone() };
+                    // What comes out may be a `&mut` to a number, so that stays as it is.
+                    let k = if matches!(m, M::min_by_key | M::max_by_key) { self.call_v(&g, vec![x.clone()])? } else { self.strip(x.clone()) };
                     best = Some(match best { None => (k, x), Some((bk, bx)) => {
                         let o = if matches!(m, M::min_by | M::max_by) { let v = self.call_v(&g, vec![bk.clone(), k.clone()])?; self.ordering(&v)? } else { self.cmp(&bk, &k)? };
                         if if want_max { o.is_gt() } else { o.is_le() } { (bk, bx) } else { (k, x) }

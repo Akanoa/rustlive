@@ -409,7 +409,7 @@ impl In {
             Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
             Pl::Wild => {}
             Pl::Temp(_) => return un("assigning to this expression"),
-            Pl::Tuple(ps) => { let V::D(d) = &v else { return un("destructuring assignment") }; let f = d.f.borrow().clone(); for (p, v) in ps.iter().zip(f) { self.store(p, v)?; } }
+            Pl::Tuple(ps) => { let f = match &v { V::D(d) => d.f.borrow().clone(), V::A(l) => l.v.borrow().to_vec(), _ => return un("destructuring assignment") }; for (p, v) in ps.iter().zip(f) { self.store(p, v)?; } }
         }
         Ok(())
     }
@@ -588,7 +588,11 @@ impl In {
     fn bind_in(&mut self, p: &P, d: &Rc<Data>, i: u32) -> R<bool> {
         if let P::Wild = p { return Ok(true); }
         let x = d.f.borrow()[i as usize].clone();
-        let x = if matches!(p, P::Bind(_, r, _) if r.get()) && !x.is_obj() && !x.is_ptr() { V::PField(d.clone(), i) } else { x };
+        let x = if matches!(p, P::Bind(_, r, _) if r.get()) && !x.is_obj() && !x.is_ptr() {
+            // A number that should be a reference, in an `Option` that is gone afterwards: what is written there would be lost.
+            if Rc::strong_count(d) == 1 { return un("a `&mut` that we only have the number of"); }
+            V::PField(d.clone(), i)
+        } else { x };
         self.bind(p, x)
     }
 

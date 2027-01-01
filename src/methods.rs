@@ -40,7 +40,7 @@ impl In {
             if let Some(r) = host.method_bound(self, &r, w, &mut a, said) { return r; }
             let (n, tr) = name.split_once('@').map_or((&**name, None), |x| (x.0, Some(x.1)));
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
-            return match tr.and_then(|tr| self.p.method_of(&t, tr, n)).or_else(|| self.p.method(&t, n)) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, n, &mut a, said).unwrap_or_else(|| un(format!("`{n}` of a type parameter"))) };
+            return match tr.and_then(|tr| self.p.method_of(&t, tr, n)).or_else(|| self.method_with(&t, n, &a)) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, n, &mut a, said).unwrap_or_else(|| un(format!("`{n}` of a type parameter"))) };
         }
         // Several traits have it, and this is the one that is meant.
         let own; let name = if let Some((n, tr)) = name.split_once('@') {
@@ -67,7 +67,7 @@ impl In {
             let mut a = self.args(an)?; let host = self.host.clone();
             if let Some(r) = host.method_bound(self, &r, name, &mut a, said) { return r; }
             let t = if let V::D(d) = &r0 { self.p.types[d.tid as usize].key.clone() } else { self.type_name(&r0) };
-            return match self.p.method(&t, name) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, name, &mut a, said).unwrap_or_else(|| un(format!("`{name}` of a type parameter"))) };
+            return match self.method_with(&t, name, &a) { Some(f) => { a.insert(0, at); self.call(f, a) } None => host.method(self, if placed { &at } else { &me }, name, &mut a, said).unwrap_or_else(|| un(format!("`{name}` of a type parameter"))) };
         }
         if let (V::D(d), To::Any | To::Bound | To::Here) = (&r0, who.to) {
             let (k, f) = who.hit.get();
@@ -92,6 +92,7 @@ impl In {
             match m { M::len => return Ok(us(v.v.len())), M::push if an.len() == 1 => { let x = self.ev(&an[0])?; let (me, r0) = self.still(me, r0.clone()); if let V::A(v) = &r0 { if v.v.push(&x) { return Ok(V::Unit); } let put = matches!(me, V::Ext(_)) && crate::value::lends(&x); v.v.borrow_mut().push(x); if put { crate::value::put_in(&me); } } return Ok(V::Unit); } _ => {} }
         }
         let mut a = self.args(an)?; let (me, r0) = self.still(me, r0);
+        if let (V::D(d), [x], To::Any | To::Bound | To::Here) = (&r0, &a[..], who.to) { let t = &self.p.types[d.tid as usize].key; if self.p.one_of_several(&format!("{t}::{name}")) { if let Some(f) = self.p.method_arg(t, name, &self.type_name(x)) { a.insert(0, me); return self.call(f, a); } } }
         if let ("write_all", [b]) = (&**name, &a[..]) {
             let t = match &r0 { V::D(d) if d.tid > ERROR => self.p.types[d.tid as usize].key.clone(), V::Ext(_) => self.type_name(&r0), _ => String::new() };
             if self.p.tnames.contains_key(&t) && self.p.method(&t, "write_all").is_none() && self.p.method(&t, "write").is_some() { let b = self.d(b.clone()); let l: Option<Vec<u8>> = match &b { V::A(l) => l.v.borrow().iter().map(|x| if let V::Int(n, _) = self.d(x.clone()) { Some(n as u8) } else { None }).collect(), b => crate::rt::str_arg(b).map(|s| s.as_bytes().to_vec()) }; if let Some(l) = l { if let Some(r) = self.write_bytes(&t, me.clone(), &l) { return r; } } }
@@ -270,6 +271,8 @@ impl In {
         if !crate::value::went_any() { return (me, r0); }
         match crate::value::now_at(&me, false) { Some(n) => { let r0 = if let V::Ext(_) = &n { self.d(n.clone()) } else { n.clone() }; (n, r0) } None => (me, r0) }
     }
+    /// `sum.add(x)`, with an `impl Add<u64> for Sum` and an `impl Add<&Sum> for Sum`: `x` says which one.
+    fn method_with(&self, ty: &str, name: &str, a: &[V]) -> Option<u32> { let [x] = a else { return self.p.method(ty, name) }; self.p.method(ty, name).or_else(|| self.p.method_arg(ty, name, &self.type_name(x))) }
     pub fn deref_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "Deref") { self.p.method(&t.key, "deref") } else { None } }
     pub fn deref_mut_fn(&self, tid: u32) -> Option<u32> { let t = &self.p.types[tid as usize]; if tid > ERROR && t.traits.iter().any(|t| t == "DerefMut") { self.p.method(&t.key, "deref_mut") } else { None } }
     fn finish_iter(&mut self, i: It, m: M, a: &mut Vec<V>, h: Option<&syn::Type>, name: &str) -> R { match self.iter_method(i, m, a, h)? { Some(v) => Ok(v), None => un(format!("iterator method `{name}`")) } }

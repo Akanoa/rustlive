@@ -306,7 +306,7 @@ fn places(b: &Block) -> Vec<Place> {
     }
     let mut r = R(vec![], false); visit::Visit::visit_block(&mut r, b); r.0
 }
-fn behind_text(t: &str) -> &str { let mut t = t; while let Some(r) = t.strip_prefix('&') { let r = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; t = r.strip_prefix("mut ").unwrap_or(r); } t }
+pub fn behind_text(t: &str) -> &str { let mut t = t; while let Some(r) = t.strip_prefix('&') { let r = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; t = r.strip_prefix("mut ").unwrap_or(r); } t }
 /// `T`, without its `&`, and `Trait>::name` of `<T as Trait>::name`.
 fn halves(path: &str) -> Option<(&str, &str)> {
     let mut r = path.strip_prefix('<')?; loop { if let Some(x) = r.strip_prefix('&') { r = x.trim_start(); if r.starts_with('\'') { r = r.split_once(' ').map_or(r, |x| x.1); } r = r.strip_prefix("mut ").unwrap_or(r); } else { break; } }
@@ -442,7 +442,7 @@ fn is_mut(t: &Type) -> bool {
 }
 /// Something that may be `Copy`, and has parts that can change.
 fn is_own(t: &Type) -> bool { match t { Type::Path(p) => !p.path.get_ident().map_or(false, |i| i == "bool" || i == "char") && !matches!(ty_name(t).as_str(), "String" | "Vec" | "Box" | "Rc" | "Arc" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque"), Type::Tuple(t) => t.elems.iter().any(is_own), Type::Array(_) => true, _ => false } }
-fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || i == "f64" || i == "f32")) }
+fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "f64" | "f32" | "u128" | "i128"))) }
 /// The fields of types that are not ours.
 fn theirs(p: &Prog, f: &FnE, book: &Book, facts: &Facts, now: Code, k: &mut Known) {
     let mut c = Cx { p, f, same: true, book, facts, was: Code::default(), now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default() };

@@ -1174,7 +1174,7 @@ impl Gen {
             let place = |id: Option<&String>| { note(if id.is_some() { 'w' } else { 'g' }, id.map_or("", |s| s)); self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: id.cloned() }); };
             // What has to do with a `T` may well work for the types that it stands for.
             // An iterator that is only passed on is one that we made, and we have to have the method.
-            let ours_only = c.path.contains("Iterator>::") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::Iter", "std::str::"].iter().any(|s| behind(p).starts_with(s))) && !crate::lower::has_method("iter_method", fname) && !matches!(fname, "next" | "next_back" | "nth" | "as_str" | "by_ref" | "size_hint");
+            let ours_only = (c.path.contains("Iterator>::") || fname == "peek_mut") && c.params.first().map_or(false, |p| ["std::iter::", "std::slice::Iter", "std::str::"].iter().any(|s| behind(p).starts_with(s))) && !crate::lower::has_method("iter_method", fname) && !matches!(fname, "next" | "next_back" | "nth" | "as_str" | "by_ref" | "size_hint");
             // `iter().sum::<Duration>()`
             let ours_only = ours_only || matches!(fname, "sum" | "product") && c.path.contains(" as std::iter::Iterator>::");
             // For us a `&mut` is what it points to, so that would be swapped instead.
