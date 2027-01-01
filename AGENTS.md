@@ -33,23 +33,23 @@ When editing:
 ### Linting
 
 ```bash
-# Run clippy (advisory in CI — reports but doesn't block)
-cargo clippy --release
+# Run clippy (BLOCKING in CI — -D warnings)
+cargo clippy --release -- -D warnings
 ```
 
-Clippy runs as **advisory** in CI. The crate has `#![allow()]` for many lints that conflict with the dense style (see `src/lib.rs`). Deny-by-default lints that flag intentional patterns (raw pointer derefs, interior mutability) have targeted `#[allow()]` attributes.
+Clippy runs with `-D warnings` in CI — **all warnings block merges**. The crate has a minimal set of `#![allow()]` for lints that conflict with the dense style (see `src/lib.rs`). Deny-by-default lints that flag intentional patterns (raw pointer derefs, interior mutability) have targeted `#[allow()]` attributes.
 
 ### Avoiding `unwrap()` and `expect()`
 
-Non-test code should **not** use `.unwrap()` or `.expect()` — they cause panics. The lints `clippy::unwrap_used` and `clippy::expect_used` are set to **warn** level in `lib.rs` and `main.rs`, and `clippy.toml` exempts test code (`allow-unwrap-in-tests = true`).
+Non-test code should **not** use `.unwrap()` or `.expect()` — they cause panics. These lints are `allow`ed at crate level so `-D warnings` passes, but a separate CI step ("Unwrap report") tracks the count using `--force-warn`. `clippy.toml` exempts test code (`allow-unwrap-in-tests = true`).
 
 When editing non-test code:
 - Use `?` with proper error types instead of `.unwrap()`
 - Use `if let` / `match` for `Option`/`Result` handling
 - Use `.unwrap_or()`, `.unwrap_or_else()`, `.ok_or()` for fallback values
-- If an invariant is truly guaranteed, document why and use a targeted `#[allow(clippy::unwrap_used)]`
+- If an invariant is truly guaranteed, document why
 
-There are ~270 existing `.unwrap()` calls in non-test code. New code should not add more. Gradual replacement is tracked in issue #27.
+There are ~294 existing `.unwrap()`/`.expect()` calls in non-test code (visible in the CI "Unwrap report" step). New code should not add more. Gradual replacement is tracked in issue #27 — once the count reaches zero, the crate-level `allow` will be removed and these lints will become blocking.
 
 ## Build
 
@@ -106,7 +106,7 @@ Requires Rust 1.97 or 1.101. Uses `RUSTC_BOOTSTRAP` for unstable features (`spec
 ## CI
 
 GitHub Actions runs on every PR:
-- `check.yml`: Build + `./check.sh` on Ubuntu and Windows, memory checks (valgrind), std tests
+- `check.yml`: `cargo fmt --check` (advisory), `cargo clippy --release -- -D warnings` (**blocking**), unwrap/expect report (informational), Build + `./check.sh` on Ubuntu and Windows, memory checks (valgrind), std tests
 - `macos.yml`: macOS-specific checks
 - `projects.yml`: Real-world project compatibility tests (22 crates)
 
