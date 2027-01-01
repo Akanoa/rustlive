@@ -85,8 +85,12 @@ pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.int
 fn points(v: &V) -> bool { matches!(v, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) }
 /// The function behind an operator.
 pub fn sign(op: Op) -> &'static str { match op { Op::Add => "add", Op::Sub => "sub", Op::Mul => "mul", Op::Div => "div", Op::Rem => "rem", Op::And => "bitand", Op::Or => "bitor", Op::Xor => "bitxor", Op::Shl => "shl", Op::Shr => "shr", Op::Eq => "eq", Op::Ne => "ne", Op::Lt => "lt", Op::Le => "le", Op::Gt => "gt", Op::Ge => "ge" } }
-fn overflow<X>(op: Op) -> R<X> {
-    pn(match op { Op::Add => "attempt to add with overflow", Op::Sub => "attempt to subtract with overflow", Op::Mul => "attempt to multiply with overflow", Op::Div => "attempt to divide by zero", _ => "attempt to calculate the remainder with a divisor of zero" })
+/// `zero`: that is what it was divided by. If not, it was `MIN / -1`.
+fn overflow<X>(op: Op, zero: bool) -> R<X> {
+    pn(match op {
+        Op::Add => "attempt to add with overflow", Op::Sub => "attempt to subtract with overflow", Op::Mul => "attempt to multiply with overflow", Op::Shl => "attempt to shift left with overflow", Op::Shr => "attempt to shift right with overflow",
+        Op::Div if zero => "attempt to divide by zero", Op::Div => "attempt to divide with overflow", _ if zero => "attempt to calculate the remainder with a divisor of zero", _ => "attempt to calculate the remainder with overflow",
+    })
 }
 
 /// Same-typed integer operations that cannot overflow silently.
@@ -117,6 +121,16 @@ fn itself(v: &V, open: &V) -> V { if matches!((v, open), (V::Ext(x), V::D(_)) if
 /// `l[i]`, if there is nothing more to it.
 #[inline]
 fn element(l: &V, i: i64) -> Option<V> { match l { V::A(a) => a.v.get(i as usize), V::Ext(x) => crate::list::nth(x, i as usize), _ => None } }
+/// Where the interpreter was when compiled code called it back. A panic of compiled code goes right
+/// through everything that runs in here, and somebody behind it may catch that and go on.
+pub struct Place(*mut In, [usize; 5]);
+impl Place { /** `i` is there as long as this is. */ pub unsafe fn new(i: *mut In) -> Place { let me = unsafe { &*i }; Place(i, [me.base, me.stack.len(), me.temps.len(), me.parts.len(), me.depth]) } }
+impl Drop for Place {
+    fn drop(&mut self) {
+        if !std::thread::panicking() { return; } let (i, [base, stack, temps, parts, depth]) = (unsafe { &mut *self.0 }, self.1);
+        i.settle(parts); i.release(temps); i.stack.truncate(stack); i.base = base; i.depth = depth; i.fresh = false; i.direct = false; i.which = None;
+    }
+}
 impl In {
     pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { id: INS.with(|n| { n.set(n.get() + 1); n.get() }), parts: vec![], fresh: false, direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
@@ -135,7 +149,7 @@ impl In {
         for (i, a) in sig.inputs.iter().enumerate() {
             let Some(v) = self.stack.get(nb + i).filter(|v| points(v)).cloned() else { continue };
             let syn::FnArg::Typed(a) = a else { continue }; let syn::Type::Reference(r) = &*a.ty else { continue };
-            if let V::Int(n, T::Lit) = self.strip(v.clone()) { let (mut x, t) = (V::Int(n, T::Lit), ty_name(&r.elem)); if let Some(t) = T::parse(&t) { x.typed(t); } else { crate::wide::typed(&mut x, &t); } if !matches!(x, V::Int(_, T::Lit)) { self.write(&v, x)?; } }
+            if let V::Int(n, T::Lit) = self.strip(v.clone()) { let (mut x, t) = (V::Int(n, T::Lit), ty_name(&p.plain(&p.fns[id as usize].scope, &r.elem))); if let Some(t) = T::parse(&t) { x.typed(t); } else { crate::wide::typed(&mut x, &t); } if !matches!(x, V::Int(_, T::Lit)) { self.write(&v, x)?; } }
         }
         Ok(())
     }
@@ -795,8 +809,8 @@ impl In {
             }
             N::AndAnd(a, b) => V::Bool(self.truth(a)? && self.truth(b)?),
             N::OrOr(a, b) => V::Bool(self.truth(a)? || self.truth(b)?),
-            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), V::W(x) => crate::wide::w(x.not()), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
-            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::W(x) => match x.neg() { Some(x) => crate::wide::w(x), None => return pn("attempt to negate with overflow") }, V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
+            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, T::Lit) if i32::try_from(x).is_err() => return un("`!` of a number, and nothing says how many bits it has"), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), V::W(x) => crate::wide::w(x.not()), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
+            N::Neg(a) => match self.evd(a)? { V::Int(x, t) if t != T::Lit && x as i128 == t.min() => return pn("attempt to negate with overflow"), V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::W(x) => match x.neg() { Some(x) => crate::wide::w(x), None => return pn("attempt to negate with overflow") }, V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
             N::ForRange(id, s, a, b, inc, body) => {
                 let (V::Int(a, ta), V::Int(b, tb)) = (match (self.evd(a)?, self.evd(b)?) {
                     (V::Char(a), V::Char(b)) => {
@@ -866,7 +880,7 @@ impl In {
                 if let Some(r) = rest { let r = self.evd(r)?; if let V::D(d) = &r { f.clone_from(&d.f.borrow()); } }
                 for (i, e) in fs {
                     let mut x = self.ev(e)?;
-                    if let V::Int(_, T::Lit) = &x { if let syn::Type::Path(p) = &self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize] { if let Some(t) = p.path.get_ident().and_then(|i| T::parse(&i.to_string())) { x.typed(t); } else { crate::wide::typed(&mut x, &ty_name(&self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize])); } } }
+                    if let V::Int(_, T::Lit) = &x { let ty = &self.p.types[*t as usize]; let of = &ty.variants[*v as usize].ftypes[*i as usize]; let mut n = ty_name(of); if self.p.aliases.contains_key(&n) { n = ty_name(&self.p.plain(&ty.module, of)); } if let Some(t) = T::parse(&n) { x.typed(t); } else { crate::wide::typed(&mut x, &n); } }
                     f[*i as usize] = x;
                 }
                 data(*t, *v, f)
@@ -898,7 +912,7 @@ impl In {
                 let r = self.ev(&code.0);
                 self.base = old; self.stack.truncate(nb);
                 let mut v = r?;
-                if let Some(t) = T::parse(&ty_name(&self.p.globals[i].ty)) { v.typed(t); } else { crate::wide::typed(&mut v, &ty_name(&self.p.globals[i].ty)); }
+                if let V::Int(_, T::Lit) = &v { let g = &self.p.globals[i]; let n = ty_name(&self.p.plain(&g.module, &g.ty)); if let Some(t) = T::parse(&n) { v.typed(t); } else { crate::wide::typed(&mut v, &n); } }
                 if !fresh { *self.p.globals[i].val.borrow_mut() = Some(v.clone()); } v
             }
             N::Default(t) => return self.default(t),
@@ -950,36 +964,37 @@ impl In {
         use Op::*;
         Ok(match (&a, &b) {
             (V::Int(x, tx), V::Int(y, ty)) => {
-                let (x, y) = (*x, *y);
+                let (x, y) = (*x, *y); let by = if (0..256).contains(&y) { y as u32 } else { u32::MAX };
                 let t = if *tx == T::Lit && !matches!(op, Shl | Shr) { *ty } else { *tx };
                 if t.big() {
                     let (x, y) = (x as u64, y as u64);
                     let r = match op {
                         Add => x.checked_add(y), Sub => x.checked_sub(y), Mul => x.checked_mul(y), Div => x.checked_div(y), Rem => x.checked_rem(y),
-                        And => Some(x & y), Or => Some(x | y), Xor => Some(x ^ y), Shl => x.checked_shl(y as u32), Shr => x.checked_shr(y as u32),
+                        And => Some(x & y), Or => Some(x | y), Xor => Some(x ^ y), Shl => x.checked_shl(by), Shr => x.checked_shr(by),
                         Eq => return Ok(V::Bool(x == y)), Ne => return Ok(V::Bool(x != y)), Lt => return Ok(V::Bool(x < y)), Le => return Ok(V::Bool(x <= y)), Gt => return Ok(V::Bool(x > y)), Ge => return Ok(V::Bool(x >= y)),
                     };
-                    return match r { Some(r) => Ok(V::Int(r as i64, t)), None => overflow(op) };
+                    return match r { Some(r) => Ok(V::Int(r as i64, t)), None => overflow(op, y == 0) };
                 }
                 // `index == !0`
                 let (x, y) = if (x | y) < 0 && !t.signed() && !matches!(op, Shl | Shr) { (t.wrap(x as i128), t.wrap(y as i128)) } else { (x, y) };
                 let r = match op {
-                    Add => x.checked_add(y), Sub => x.checked_sub(y), Mul => x.checked_mul(y), Div => x.checked_div(y), Rem => x.checked_rem(y),
+                    Add => x.checked_add(y), Sub => x.checked_sub(y), Mul => x.checked_mul(y), Div => x.checked_div(y), Rem if y == -1 && t != T::Lit && x as i128 == t.min() => None, Rem => x.checked_rem(y),
                     // `!1` that meets a `u8` here.
                     And | Or | Xor => { let r = match op { And => x & y, Or => x | y, _ => x ^ y }; return Ok(V::Int(if t == T::Lit { r } else { t.wrap(r as i128) }, t)); }
                     // `1 << 40` that meets its type later, as in `x |= 1 << n`: all bits are there.
                     Shl if t == T::Lit && (0..64).contains(&y) => return Ok(V::Int(x << y, t)),
                     // `1 << 100` of something that an edit brought: rustc has not said yet what it is.
                     Shl if t == T::Lit && (64..128).contains(&y) => return un("a number that may have 128 bits"),
-                    Shl => if y as u32 >= t.bits() { return pn("attempt to shift left with overflow") } else { return Ok(V::Int(t.wrap((x as i128) << y), t)) }, Shr => Some(x >> y),
+                    Shl | Shr if by >= if t == T::Lit { 64 } else { t.bits() } => return overflow(op, false),
+                    Shl => { return Ok(V::Int(t.wrap((x as i128) << y), t)) }, Shr => Some(x >> y),
                     Eq => return Ok(V::Bool(x == y)), Ne => return Ok(V::Bool(x != y)), Lt => return Ok(V::Bool(x < y)), Le => return Ok(V::Bool(x <= y)), Gt => return Ok(V::Bool(x > y)), Ge => return Ok(V::Bool(x >= y)),
                 };
-                match r { Some(r) if matches!(t, T::I64 | T::Isize) || t.fits(r as i128) => V::Int(r, t), _ => return overflow(op) }
+                match r { Some(r) if matches!(t, T::I64 | T::Isize) || t.fits(r as i128) => V::Int(r, t), _ => return overflow(op, y == 0) }
             }
             (V::W(x), V::Int(..) | V::W(_)) if matches!(op, Shl | Shr) => { let n = match &b { V::Int(n, _) => u32::try_from(*n).unwrap_or(u32::MAX), V::W(n) => n.count(), _ => 0 }; return match x.shift(op == Shl, n) { Some(v) => Ok(v), None => pn(format!("attempt to shift {} with overflow", if op == Shl { "left" } else { "right" })) }; }
             (V::Int(..), V::W(n)) if matches!(op, Shl | Shr) => return self.bin(op, a, V::Int(n.count() as i64, T::U32)),
-            (V::W(x), V::Int(..) | V::W(_)) => { let Some(y) = x.with(&b) else { return un("this number") }; return match x.calculate(op, y) { Some(v) => Ok(v), None => overflow(op) }; }
-            (V::Int(..), V::W(y)) => { let Some(x) = y.with(&a) else { return un("this number") }; return match x.calculate(op, **y) { Some(v) => Ok(v), None => overflow(op) }; }
+            (V::W(x), V::Int(..) | V::W(_)) => { let Some(y) = x.with(&b) else { return un("this number") }; return match x.calculate(op, y) { Some(v) => Ok(v), None => overflow(op, y.bits() == 0) }; }
+            (V::Int(..), V::W(y)) => { let Some(x) = y.with(&a) else { return un("this number") }; return match x.calculate(op, **y) { Some(v) => Ok(v), None => overflow(op, y.bits() == 0) }; }
             // A plain `0.5` is whatever it meets.
             (V::F32(x), V::F(y)) => return self.bin(op, V::F32(*x), V::F32(*y as f32)), (V::F(x), V::F32(y)) => return self.bin(op, V::F32(*x as f32), V::F32(*y)),
             (V::F32(x), V::F32(y)) => match op {
@@ -1195,7 +1210,7 @@ impl In {
             }
         })
     }
-    fn empty_like(&mut self, v: &V) -> R { Ok(match v { V::Char(_) => V::Char('\0'), V::A(a) if a.copy => { let l = { let l = a.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } o }; V::A(Rc::new(Arr { v: Items::new(l), copy: true, part: false })) } V::D(d) if d.tid == TUPLE => { let l = d.f.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } tuple(o) }, V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); return self.default(&t); } V::Int(_, t) => V::Int(0, *t), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
+    fn empty_like(&mut self, v: &V) -> R { Ok(match v { V::Char(_) => V::Char('\0'), V::A(a) if a.copy => { let l = { let l = a.v.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } o }; V::A(Rc::new(Arr { v: Items::new(l), copy: true, part: false })) } V::D(d) if d.tid == TUPLE => { let l = d.f.borrow().clone(); let mut o = vec![]; for x in l { let x = self.d(x); o.push(self.empty_like(&x)?); } tuple(o) }, V::D(d) if d.tid > ERROR => { let t = syn::parse_str(&self.p.types[d.tid as usize].key).unwrap(); return self.default(&t); } V::Int(_, t) => V::Int(0, *t), V::W(x) => x.with(&V::Int(0, T::Lit)).map_or_else(|| v.clone(), crate::wide::w), V::Bool(_) => V::Bool(false), V::F(_) => V::F(0.0), V::F32(_) => V::F32(0.0), V::S(_) => string(""), V::Str(_) => sstr(""), V::A(_) => arr(vec![]), V::M(m) => map(BTreeMap::new(), m.set), V::D(d) if d.tid == OPTION => none(), _ => return un("mem::take on this type") }) }
     /// Current value of `*r`, detached so that writing through `r` cannot change it.
     fn detach(&self, r: &V) -> V {
         let v = self.strip(r.clone()); if !matches!(v, V::Ext(_) | V::S(_)) { stays(&v, 0); }

@@ -200,7 +200,7 @@ impl In {
         let put = matches!(me, V::Ext(_)) && a.iter().any(crate::value::lends);
         let res = match &r0 {
             V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
-            V::W(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); match x.method(m, &a)? { Ok(v) => v, Err(op) => return overflow(op) } }
+            V::W(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); match x.method(m, &a)? { Ok(v) => v, Err(op) => return overflow(op, matches!(a.first(), Some(V::Int(0, _))) || matches!(a.first(), Some(V::W(y)) if y.bits() == 0)) } }
             V::F32(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.small(*x, m, &a)? }
             V::F(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.float(*x, m, &a)? }
             V::Bool(b) => match m { M::then => Some(if *b { some(self.call_v(&a[0], vec![])?) } else { none() }), M::then_some => Some(if *b { some(a.remove(0)) } else { none() }), _ => None },
@@ -282,18 +282,19 @@ impl In {
         let w = t.wide(x);
         let (y, yt) = match a.first() { Some(V::Int(y, u)) => (u.wide(*y), *u), _ => (0, t) };
         let t = if t == T::Lit { yt } else { t };
+        if t == T::Lit && (i32::try_from(w).is_err() || i32::try_from(y).is_err()) && !matches!(m, M::min | M::max | M::signum | M::to_string) { return un("a number, and nothing says how many bits it has"); }
         let mk = |v: i128| V::Int(v as i64, t);
         let chk = |v: Option<i128>| opt(v.filter(|v| t.fits(*v)).map(|v| V::Int(v as i64, t)));
         let sat = |v: i128| V::Int(v.clamp(t.min(), t.max()) as i64, t);
         Ok(Some(match m {
-            M::abs => mk(w.abs()), M::signum => mk(w.signum()), M::min => mk(w.min(y)), M::max => mk(w.max(y)), M::abs_diff => V::Int((w - y).unsigned_abs() as i64, match t { T::I8 => T::U8, T::I16 => T::U16, T::I32 => T::U32, T::I64 => T::U64, T::Isize => T::Usize, t => t }),
+            M::abs => if t.fits(w.abs()) { mk(w.abs()) } else { return crate::eval::pn("attempt to negate with overflow") }, M::signum => mk(w.signum()), M::min => mk(w.min(y)), M::max => mk(w.max(y)), M::abs_diff => V::Int((w - y).unsigned_abs() as i64, match t { T::I8 => T::U8, T::I16 => T::U16, T::I32 => T::U32, T::I64 => T::U64, T::Isize => T::Usize, t => t }),
             M::clamp => { let V::Int(z, u) = a[1] else { return un("clamp") }; mk(w.clamp(y, u.wide(z))) }
-            M::pow => { let mut r: i128 = 1; for _ in 0..y { r = match r.checked_mul(w) { Some(r) if t.fits(r) => r, _ => return overflow(Op::Mul) }; } mk(r) }
+            M::pow => { let mut r: i128 = 1; for _ in 0..y { r = match r.checked_mul(w) { Some(r) if t.fits(r) => r, _ => return crate::eval::pn(crate::wide::no_power()) }; } mk(r) }
             M::wrapping_add => V::Int(t.wrap(w + y), t), M::wrapping_sub => V::Int(t.wrap(w - y), t), M::wrapping_mul => V::Int(t.wrap(w.wrapping_mul(y)), t), M::wrapping_neg => V::Int(t.wrap(-w), t),
             M::checked_add => chk(Some(w + y)), M::checked_sub => chk(Some(w - y)), M::checked_mul => chk(w.checked_mul(y)), M::checked_div => chk(w.checked_div(y)),
             M::saturating_add => sat(w + y), M::saturating_sub => sat(w - y), M::saturating_mul => sat(w.saturating_mul(y)),
-            M::rem_euclid => if y == 0 { return overflow(Op::Rem) } else { mk(w.rem_euclid(y)) }, M::div_euclid => if y == 0 { return overflow(Op::Div) } else { mk(w.div_euclid(y)) },
-            M::count_ones => V::Int((w & t.max().max(0) | if w < 0 { 0 } else { w }).count_ones() as i64, T::U32),
+            M::rem_euclid | M::div_euclid if y == 0 || y == -1 && w == t.min() => return overflow(if m == M::rem_euclid { Op::Rem } else { Op::Div }, y == 0), M::rem_euclid => mk(w.rem_euclid(y)), M::div_euclid => mk(w.div_euclid(y)),
+            M::count_ones => V::Int((w & ((1 << t.bits()) - 1)).count_ones() as i64, T::U32),
             M::leading_zeros => V::Int(((w as u128) << (128 - t.bits())).leading_zeros().min(t.bits()) as i64, T::U32), M::trailing_zeros => V::Int((w.trailing_zeros().min(t.bits())) as i64, T::U32),
             M::is_power_of_two => V::Bool(w > 0 && w & (w - 1) == 0),
             M::rotate_left | M::rotate_right => { let b = t.bits(); let k = if m == M::rotate_left { y as u32 % b } else { (b - y as u32 % b) % b }; let mask = if b == 64 { u64::MAX } else { (1 << b) - 1 }; let u = x as u64 & mask; let r = if k == 0 { u } else { (u << k | u >> (b - k)) & mask }; V::Int(t.wrap(r as i128), t) }

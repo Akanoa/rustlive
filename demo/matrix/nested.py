@@ -10,7 +10,7 @@ nest('holdvec','Holder<Vec<{T}>>','Holder { id: 1, x: vec![{0}, {1}, {2}], name:
 nest('arcmap','Arc<BTreeMap<i32, {T}>>','Arc::new(BTreeMap::from([(1, {0}), (2, {1})]))'); nest('tupvec','(Vec<{T}>, usize)','(vec![{0}, {1}, {2}], 3)'); nest('optopt','Option<Option<{T}>>','Some(Some({0}))'); nest('optref','Option<Holder<Option<{T}>>>','Some(Holder { id: 1, x: Some({0}), name: "n".to_string() })')
 nest('boxhold','Box<Holder<{T}>>','Box::new(Holder { id: 1, x: {0}, name: "n".to_string() })'); nest('rchold','Rc<Holder<Vec<{T}>>>','Rc::new(Holder { id: 1, x: vec![{0}, {1}], name: "n".to_string() })'); nest('cellmap','RefCell<HashMap<String, {T}>>','RefCell::new(HashMap::from([("a".to_string(), {0})]))'); nest('cellopt','RefCell<Option<{T}>>','RefCell::new(Some({0}))')
 nest('rwvec','std::sync::RwLock<Vec<{T}>>','std::sync::RwLock::new(vec![{0}, {1}])'); nest('cowvec',"Cow<'static, [{T}]>",'Cow::Owned(vec![{0}, {1}])')
-was=container
+was=globals().get('was',container)
 def container(kind,e):
     if kind in NEST: ty,mk=NEST[kind]; return fill(ty,e),fill(mk,e)
     return was(kind,e)

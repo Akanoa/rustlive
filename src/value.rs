@@ -49,7 +49,7 @@ impl T {
 /// What `!0` is depends on its type: all the bits that there are.
 /// The name of a type of whole numbers, also of one with 128 bits.
 pub fn int(name: &str) -> bool { T::parse(name).is_some() || crate::wide::is(name) }
-impl V { #[inline] pub fn typed(&mut self, t: T) { if let V::Int(n, k @ T::Lit) = self { *k = t; if *n < 0 { *n = t.wrap(*n as i128); } } } }
+impl V { #[inline] pub fn typed(&mut self, t: T) { if let (V::Int(n, k @ T::Lit), true) = (self, t != T::Lit) { *k = t; if *n < 0 { *n = t.wrap(*n as i128); } } } }
 #[derive(Clone)]
 pub enum V {
     Unit,

@@ -483,7 +483,7 @@ fn last_two(p: &str) -> &str { match p.rmatch_indices("::").nth(1) { Some((i, _)
 
 // ---- the program in memory, one copy per thread ----
 
-pub struct Setup { /** What runs before `main`. */ pub ready: &'static extern "C" fn(), /** Built as a test. */ pub test: bool, /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], pub register: fn(&mut Reg) }
+pub struct Setup { /** What runs before `main`. */ pub ready: &'static extern "C" fn(), /** Built as a test. */ pub test: bool, /** The crate, if there are several. */ pub name: &'static str, /** Where it is in the workspace. */ pub at: &'static str, pub src: &'static str, pub base: &'static str, /** Crates like this whose types it can use. */ pub kin: &'static [&'static str], /** 97 for Rust 1.97. */ pub rust: u32, pub register: fn(&mut Reg) }
 /// Runs a task without letting it change threads, if this runtime would.
 static STAY: std::sync::OnceLock<fn(Task)> = std::sync::OnceLock::new();
 /// A crate that can be edited, with its own program, types and functions: `lib::Config`
@@ -744,6 +744,7 @@ fn moved(was: &str, now: &str, line: usize) -> Option<usize> {
 }
 /// Every crate does this when one of its functions is called for the first time.
 pub fn init(me: &'static Me, s: Setup) {
+    crate::wide::RUST.store(s.rust, Relaxed);
     let a: &'static Unit = Box::leak(Box::new(Unit { setup: s, same: Default::default(), hot: Default::default() }));
     let i = { let mut l = APPS.write().unwrap(); l.push(a); l.len() - 1 };
     me.set(i);
@@ -1015,11 +1016,11 @@ pub(crate) fn give(call: impl FnOnce(Vec<V>) -> Option<V>, a: Vec<V>) -> Option<
 /// All that is left in it, which may run closures.
 pub fn drained(i: &Rc<RefCell<It>>) -> Option<Vec<V>> {
     let n = ACTIVE.with(|c| c.borrow().iter().rev().find(|x| x.0 == cur()).map(|x| x.1))?;
-    let mut it = std::mem::replace(&mut *i.borrow_mut(), It::Own(Default::default()));
+    let mut it = std::mem::replace(&mut *i.borrow_mut(), It::Own(Default::default())); let _at = unsafe { crate::eval::Place::new(n) };
     let r = { let _l = lend_to(None); unsafe { (*n).drain(&mut it) } };
     match r { Ok(l) => { for v in &l { if let V::Ext(x) = v { x.sync(); } } Some(l) } Err(e) => { finish("an iterator", Err(e)); None } }
 }
-fn called(i: *mut In, f: &V, a: Vec<V>) -> V { let r = { let _l = lend_to(None); unsafe { (*i).call_v(f, a) } }; finish("closure", r) }
+fn called(i: *mut In, f: &V, a: Vec<V>) -> V { let _at = unsafe { crate::eval::Place::new(i) }; let r = { let _l = lend_to(None); unsafe { (*i).call_v(f, a) } }; finish("closure", r) }
 pub use crate::stacks::{at_home, room, roomy};
 struct Active;
 impl Active { fn new(i: &mut In) -> Active { ACTIVE.with(|c| c.borrow_mut().push((cur(), i))); Active } }

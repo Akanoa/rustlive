@@ -121,7 +121,7 @@ impl In {
         if matches!(n.as_str(), "Box" | "Rc" | "Arc" | "Cow") { return part(0, Some(&v)); }
         let id = self.p.said(&t).or_else(|| self.p.type_of(m, &t)); let ours = id.map_or(false, |i| i > ERROR); let number = crate::value::T::parse(&n);
         // A type of others may look like anything in here.
-        let known = ours || number.is_some() || matches!(t, Type::Slice(_) | Type::Array(_) | Type::Tuple(_)) || matches!(n.as_str(), "f64" | "f32" | "bool" | "char" | "str" | "String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Option" | "Result" | "Ordering");
+        let known = ours || crate::value::int(&n) || matches!(t, Type::Slice(_) | Type::Array(_) | Type::Tuple(_)) || matches!(n.as_str(), "f64" | "f32" | "bool" | "char" | "str" | "String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Option" | "Result" | "Ordering");
         if !known { return None; }
         match &v {
             V::Int(_, crate::value::T::Lit) => if number.is_some() { None } else { Some(false) }, V::Int(_, k) => Some(number == Some(*k)), V::W(x) => Some(x.name() == n),

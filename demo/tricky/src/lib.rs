@@ -22,6 +22,7 @@ pub mod copies;
 #[allow(unused)] pub mod handed;
 #[allow(unused)] pub mod selves;
 #[allow(unused)] pub mod wide;
+#[allow(unused)] pub mod alias;
 pub mod over;
 pub mod spelled;
 pub mod bound;

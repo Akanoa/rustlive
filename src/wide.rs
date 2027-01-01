@@ -10,6 +10,14 @@ pub enum Wide { I(i128), U(u128) }
 use Wide::{I, U};
 macro_rules! each { ($w:expr, $x:ident => $e:expr) => { match $w { I($x) => $e, U($x) => $e } } }
 
+/// The Rust that the app was built with: 97 for 1.97.
+pub static RUST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn minor(v: &str) -> u32 { v.split('.').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0) }
+/// `i32::pow` says this since Rust 1.98.
+pub fn no_power() -> &'static str {
+    #[cfg(feature = "cli")] if RUST.load(std::sync::atomic::Ordering::Relaxed) == 0 { RUST.store(minor(&crate::ws::rustc_version()), std::sync::atomic::Ordering::Relaxed); }
+    if RUST.load(std::sync::atomic::Ordering::Relaxed) >= 98 { "attempt to exponentiate with overflow" } else { "attempt to multiply with overflow" }
+}
 pub fn is(name: &str) -> bool { matches!(name, "u128" | "i128") }
 pub fn w(x: Wide) -> V { V::W(Rc::new(x)) }
 /// `170141183460469231731687303715884105728`, as one of these. With a `-` in front it is an `i128`, too.
@@ -26,7 +34,6 @@ pub fn typed(v: &mut V, name: &str) { if let (V::Int(_, T::Lit), true) = (&*v, i
 
 impl Wide {
     pub fn name(self) -> &'static str { match self { I(_) => "i128", U(_) => "u128" } }
-    pub fn zero(self) -> bool { each!(self, x => x == 0) }
     /// All its bits.
     pub fn bits(self) -> i128 { each!(self, x => x as i128) }
     pub fn float(self) -> f64 { each!(self, x => x as f64) }
@@ -62,7 +69,7 @@ impl Wide {
         let count = |n: u32| V::Int(n as i64, T::U32);
         // Those with a number of another type, or with none.
         macro_rules! own { ($x:expr, $k:ident) => { { let x = $x; match m {
-            M::pow => return Ok(x.checked_pow(n).map(|x| Some(w($k(x)))).ok_or(Op::Mul)),
+            M::pow => match x.checked_pow(n) { Some(x) => w($k(x)), None => return pn(no_power()) },
             M::count_ones => count(x.count_ones()), M::leading_zeros => count(x.leading_zeros()), M::trailing_zeros => count(x.trailing_zeros()),
             M::rotate_left => w($k(x.rotate_left(n))), M::rotate_right => w($k(x.rotate_right(n))), M::wrapping_neg => w($k(x.wrapping_neg())),
             _ => return Ok(Ok(None)),

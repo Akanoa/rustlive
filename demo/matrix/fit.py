@@ -1,7 +1,7 @@
 # Writes drop.txt: the functions that rustc does not take, which nobody finds out by looking at them.
 # For a new line in table.py or a new version of rustc. It changes src/, so run it in a copy.
 import subprocess,json,re,os,sys
-# `python3 fit.py`, then `python3 fit.py id`.
+# `python3 fit.py`, then `python3 fit.py id` and `python3 fit.py wide`.
 drop=set() if len(sys.argv)<2 else set(open('drop.txt').read().split())
 if not drop: open('drop.txt','w')
 for i in range(12):

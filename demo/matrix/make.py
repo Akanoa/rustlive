@@ -32,6 +32,8 @@ E={
 }
 # Without a `clone`, which is a way of its own through everything: `python3 make.py id` makes these.
 E_ID=T('Id',['Id("cc".to_string())','Id("a".to_string())','Id("bé".to_string())','Id("a".to_string())'],'x.0.len() > 1','x.0.len() as i64','eq ord hash default')
+# Numbers with 128 bits are something else to the interpreter: `python3 make.py wide` makes these.
+E_WIDE={t:T(t,[a,'1','2','1'],'*x > 1','(*x % 100) as i64','eq ord hash clone copy default num show plain') for t,a in (('u128','340282366920938463463374607431768211400'),('i128','170141183460469231731687303715884105700'))}
 only=None
 ALL=list(E); CORE=['i32','string','own','text','kind','f64','pair','tup','opt','boxed']
 out=[]; n=0; turn={}
@@ -95,13 +97,16 @@ def one(params,ret,body,args,name): case(name,params,ret,body,args)
 exec(open(os.path.join(D,'table.py')).read())
 EVERY,AT=(int(x) for x in (sys.argv[1:3] if len(sys.argv)>2 else (1,0)))
 usual=len(out); E['id']=E_ID; only='id'; exec(open(os.path.join(D,'table.py')).read())
+ids=len(out); E.update(E_WIDE)
+for only in E_WIDE: exec(open(os.path.join(D,'table.py')).read())
+WHICH=next((k for k in ('id','wide') if k in sys.argv),'')
 drop=set(open(os.path.join(D,'drop.txt')).read().split()) if os.path.exists(os.path.join(D,'drop.txt')) else set()
 seen=set(); kept=0; files={}
 for at,(nm,params,ret,body,args) in enumerate(out):
     k=(tuple(params),ret,body)
     if k in seen or nm in drop: continue
     seen.add(k)
-    if len(seen)%EVERY!=AT or (at>=usual)!=('id' in sys.argv): continue
+    if len(seen)%EVERY!=AT or ('' if at<usual else 'id' if at<ids else 'wide')!=WHICH: continue
     kept+=1; files.setdefault(kept//400,[]).append((nm,params,ret,body,args))
 for f in os.listdir(D+'/src'):
     if f.startswith('c') and f[1:-3].isdigit(): os.remove(D+'/src/'+f)

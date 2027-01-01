@@ -1122,6 +1122,17 @@ impl Prog {
             self.globals.push(Global { key, fixed, built: expr.clone(), expr, ty, module: module.into(), self_ty, val: RefCell::new(None), code: RefCell::new(None) });
         }
     }
+    /// `[Word; 8]` with a `type Word = u64;` is a `[u64; 8]`: which kind of number that is has to be seen.
+    pub fn plain(&self, module: &str, t: &Type) -> Type {
+        struct P<'a>(&'a Prog, &'a str);
+        impl visit_mut::VisitMut for P<'_> {
+            fn visit_type_mut(&mut self, t: &mut Type) {
+                if let Type::Path(p) = &*t { if p.qself.is_none() && p.path.segments.last().is_some_and(|s| s.arguments.is_empty() && self.0.aliases.contains_key(&s.ident.to_string())) { let to = self.0.unfold(self.1, t); let n = ty_name(&to); if crate::value::int(&n) || matches!(n.as_str(), "f64" | "f32") { *t = to; return; } } }
+                visit_mut::visit_type_mut(self, t);
+            }
+        }
+        let mut t = t.clone(); if !self.aliases.is_empty() { visit_mut::VisitMut::visit_type_mut(&mut P(self, module), &mut t); } t
+    }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
         self.here.borrow_mut().clear();

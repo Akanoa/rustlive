@@ -434,3 +434,11 @@ mod tests {
     #[test] fn a_name_in_bytes() { let p = Path2 { all: b"a/bc"[..].into(), name: b"bc".to_vec().into() }; assert_eq!((p.part(true), p.part(false), p.longer(3)), (&b"bc"[..], &b"a/bc"[..], true)); }
     #[test] fn nested_in() { assert_eq!(nested(&[Hour(1), Hour(1)]), (7200, Hour(0))); assert_eq!(2.55.part(), 25); }
 }
+/// The panic comes from `std`, goes through what calls it, and is caught behind that.
+pub fn caught<R>(f: impl FnOnce() -> R) -> Option<R> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok() }
+pub fn quotients(l: &[i32], by: &[i32]) -> Vec<String> {
+    let mut out = vec![]; let (mut n, mut sum) = (0, 0);
+    for (i, a) in l.iter().enumerate() { let b = by[i % by.len()]; let more = a + 1; let r = caught(|| { let twice = more * 2; n += 1; twice.wrapping_div(b) }); sum += r.unwrap_or(100); out.push(format!("{i} {a} {b} {more} {r:?} {n} {sum}")); }
+    out
+}
+#[test] fn panics_from_std() { assert_eq!(quotients(&[1, 2, 3, 4], &[2, 0, 5]), ["0 1 2 2 Some(2) 1 2", "1 2 0 3 None 2 102", "2 3 5 4 Some(1) 3 103", "3 4 2 5 Some(5) 4 108"]); }

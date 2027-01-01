@@ -27,13 +27,15 @@ impl fmt::Debug for Bare { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Res
 #[derive(Debug)]
 pub struct Holder<T> { pub id: u32, pub x: T, pub name: String }
 /// What came out, sorted where the order means nothing.
+/// What it gives, or what it says when it stops.
+pub fn said(f: impl FnOnce() -> String) -> String { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| format!("PANIC {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())) }
 pub struct Told { pub only: Option<String>, pub from: usize, pub n: usize }
 impl Told {
     pub fn one(&mut self, name: &str, f: impl FnOnce() -> String) {
         if self.only.as_ref().map_or(false, |o| !name.contains(o.as_str())) { return; }
         self.n += 1; if self.n <= self.from { return; }
         print!("{name}\t"); let _ = std::io::Write::flush(&mut std::io::stdout());
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| format!("PANIC {}", e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()));
+        let r = said(f);
         // Nobody knows the order of these.
         let r = if ["hmap", "hset", "kmap", "cellmap"].iter().any(|k| name.contains(k)) { let mut l: Vec<&str> = r.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect(); l.sort(); l.join(" ") } else { r };
         println!("{}", r.replace('\n', "\\n"));

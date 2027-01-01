@@ -2,7 +2,8 @@
 # All that `demo/matrix` can make: twelve thousand small functions, one for every method of `std` in daily
 # use, for values of many kinds, in every way such a value can get into a function, and more than two
 # thousand calls of functions with type parameters. Then two thousand more for a type without a `clone`,
-# and seven thousand that change something behind a `&mut`, in each way to get one.
+# and seven thousand that change something behind a `&mut`, in each way to get one. Five thousand with
+# `u128` and `i128`, and a thousand with what each kind of number gives at its edges, or how it stops.
 # `check.sh` takes every 10th of the first.
 #
 #     ./std.sh           compiles them, interprets each one, and compares what comes out
@@ -50,4 +51,6 @@ P
 one all 14000 "open.py" "make.py" || bad=1
 one id 2000 "make.py id" || bad=1
 one ways 7000 "ways.py" || bad=1
+one wide 5000 "make.py wide" || bad=1
+one edges 1000 "edges.py" || bad=1
 exit $bad

@@ -69,7 +69,7 @@ fn short(t: &str) -> String {
     out.push_str(&word); out.replace("<>", "")
 }
 #[derive(Default)]
-pub struct Facts { /** Calculations with 128 bits. */ pub wides: HashMap<(At, At), Type>, /** What is moved, where one could think that it is copied. */ pub moves: HashSet<(At, At)>, /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, /** And what cannot be made with one of ours in it. */ pub closed: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, /** Where rustc goes through the `DerefMut` of somebody else's type. */ steps: HashMap<(At, At), Vec<Rc<Step>>>, vars: Vec<(String, At, String)> }
+pub struct Facts { /** What only fits into 128 bits, and of which kind it is here. */ pub bigs: HashMap<String, Option<Type>>, /** Calculations with 128 bits. */ pub wides: HashMap<(At, At), Type>, /** What is moved, where one could think that it is copied. */ pub moves: HashSet<(At, At)>, /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, /** And what cannot be made with one of ours in it. */ pub closed: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, /** Where rustc goes through the `DerefMut` of somebody else's type. */ steps: HashMap<(At, At), Vec<Rc<Step>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
 pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>>, room: OnceCell<Vec<String>> }
 
@@ -116,6 +116,7 @@ impl Book {
         if let Some((a, b)) = self.at.get(key) { for l in self.text[*a..*b].lines() {
             if let Some((at, s)) = l.strip_prefix("c\t").and_then(site) { if let Some(t) = Step::of(&s) { f.steps.entry((at, s.end)).or_default().push(t); } f.calls.entry(at).or_default().push(Rc::new(s)); }
             if let Some((l, t)) = l.strip_prefix("n\t").and_then(|l| l.rsplit_once('\t')) { let mut p = l.split('\t').map(|n| n.parse().unwrap_or(0)); let mut n = || p.next().unwrap_or(0); if let Ok(t) = syn::parse_str(t) { f.wides.insert(((n(), n()), (n(), n())), t); } }
+            if let Some((n, t)) = l.strip_prefix("m\t").and_then(|l| l.split_once('\t')) { let t = syn::parse_str::<Type>(t).ok(); f.bigs.entry(n.into()).and_modify(|o| if *o != t { *o = None; }).or_insert(t); }
             if let Some(l) = l.strip_prefix("b\t") { let mut p = l.split('\t').map(|n| n.parse().unwrap_or(0)); let mut n = || p.next().unwrap_or(0); f.moves.insert(((n(), n()), (n(), n()))); }
             if let Some(l) = l.strip_prefix("d\t") { f.lost.push(l.into()); }
             if let Some(l) = l.strip_prefix("o\t") { f.theirs.push(l.into()); }
@@ -424,14 +425,14 @@ fn read(b: &Block) -> Code {
 
 /// What we know about a function as it is now.
 #[derive(Default)]
-pub struct Known { /** Variables with numbers in a list, a tuple or so: `let l = vec![1, 2];`. */ pub shapes: HashMap<At, Type>, /** Calculations with 128 bits, where the numbers in them do not say so: `1 << 100`. */ pub wides: HashMap<(At, At), Type>, /** Fields and the like that have a `&mut`, or something with one in it: to use them makes no copy. */ pub moves: HashSet<(At, At)>, /** Variables that are a reference, or may be one: nobody makes a copy of what is behind it. */ pub refs: HashSet<At>, /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that have a value of their own, which is no number: what they get out of a pattern may have to be a copy. */ pub own: HashSet<At>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
+pub struct Known { /** See `Facts`. */ pub bigs: HashMap<String, Option<Type>>, /** Variables with numbers in a list, a tuple or so: `let l = vec![1, 2];`. */ pub shapes: HashMap<At, Type>, /** Calculations with 128 bits, where the numbers in them do not say so: `1 << 100`. */ pub wides: HashMap<(At, At), Type>, /** Fields and the like that have a `&mut`, or something with one in it: to use them makes no copy. */ pub moves: HashSet<(At, At)>, /** Variables that are a reference, or may be one: nobody makes a copy of what is behind it. */ pub refs: HashSet<At>, /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that have a value of their own, which is no number: what they get out of a pattern may have to be a copy. */ pub own: HashSet<At>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
 
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
     let facts = book.facts(&f.key); let caps = facts.vars.iter().map(|v| &v.0).filter(|n| n.starts_with(|c: char| c.is_uppercase())).cloned().collect();
     // As it was built: every place is where it was.
     if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
-        let new = read(&f.body); let mut k = Known { caps, moves: facts.moves.clone(), wides: facts.wides.clone(), ..Known::default() };
+        let new = read(&f.body); let mut k = Known { caps, moves: facts.moves.clone(), wides: facts.wides.clone(), bigs: facts.bigs.clone(), ..Known::default() };
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } else if is_star(n) && facts.plain(n) { k.plain.insert((n.at, n.end)); } }
         let open = no_copies(f);
         for v in &facts.vars { if !v.0.is_empty() { if let Some(t) = parse(&v.2) { if lent(&t, &open) || has_mut(&t) { k.refs.insert(v.1); } if !is_num(&t) && has_num(&t) { k.shapes.insert(v.1, t.clone()); } if is_num(&t) { k.nums.insert(v.1, t); } else if is_mut(&t) { k.muts.insert(v.1); } else if is_own(&t) { k.own.insert(v.1); } } } }
@@ -462,7 +463,7 @@ fn is_mut(t: &Type) -> bool {
 fn is_own(t: &Type) -> bool { match t { Type::Path(p) => !p.path.get_ident().map_or(false, |i| i == "bool" || i == "char") && !matches!(ty_name(t).as_str(), "String" | "Vec" | "Box" | "Rc" | "Arc" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque"), Type::Tuple(t) => t.elems.iter().any(is_own), Type::Array(_) => true, _ => false } }
 fn is_num(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::int(&i.to_string()) || matches!(i.to_string().as_str(), "f64" | "f32"))) }
 /// A list, a tuple or so with numbers in it.
-fn has_num(t: &Type) -> bool {
+pub fn has_num(t: &Type) -> bool {
     match t { Type::Array(a) => has_num(&a.elem), Type::Slice(a) => has_num(&a.elem), Type::Reference(r) => has_num(&r.elem), Type::Tuple(t) => t.elems.iter().any(has_num), Type::Path(p) => is_num(t) || p.path.segments.last().map_or(false, |s| matches!(&s.arguments, PathArguments::AngleBracketed(a) if a.args.iter().any(|a| matches!(a, GenericArgument::Type(t) if has_num(t))))), _ => false }
 }
 /// The fields of types that are not ours.
@@ -478,7 +479,11 @@ pub fn fields(p: &Prog, f: &FnE, book: &Book) -> Vec<(String, String)> {
     k.calls.values().filter(|s| s.kind == 'x').map(|s| (s.ret.clone(), s.path.clone())).collect()
 }
 /// How the wrapper of a field is called.
-pub fn field_name(of: &str, name: &str) -> String { format!("field {} {name}", bare(of)) }
+pub fn field_name(of: &str, name: &str) -> String {
+    // `Reverse<&u8>` is another type than `Reverse<u8>`. Whether it is behind a reference itself does not matter.
+    let mut t = of.trim(); while let Some(r) = t.strip_prefix('&') { t = r.trim_start(); if t.starts_with('\'') { t = t.split_once(' ').map_or("", |x| x.1.trim_start()); } t = t.strip_prefix("mut ").unwrap_or(t); }
+    format!("field {}{} {name}", "&".repeat(t.matches('&').count()), bare(of))
+}
 /// The types of ours in this one.
 fn mentions(p: &Prog, t: &Type) -> Vec<u32> {
     struct M<'a>(&'a Prog, Vec<u32>); impl<'a> visit::Visit<'a> for M<'_> { fn visit_type(&mut self, t: &'a Type) { if let Type::Path(_) = t { if let Some(i) = self.0.said(t).filter(|i| *i > crate::value::ERROR) { self.1.push(i); } } visit::visit_type(self, t); } }
@@ -580,7 +585,7 @@ impl Cx<'_> {
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
         for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end, which: None })); } }
         self.fields(&mut k); self.steps(&mut k);
-        let open = no_copies(self.f); self.moves(&mut k, &open); self.wides(&mut k);
+        let open = no_copies(self.f); self.moves(&mut k, &open); self.wides(&mut k); k.bigs = self.facts.bigs.clone();
         for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if lent(&t, &open) || has_mut(&t) { k.refs.insert(d.at); } if !is_num(&t) && has_num(&t) { k.shapes.insert(d.at, t.clone()); } if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } else if is_own(&t) { k.own.insert(d.at); } } }
         k
     }
