@@ -74,7 +74,7 @@ pub struct NoHost;
 impl Host for NoHost {}
 
 thread_local!(static INS: Cell<u64> = const { Cell::new(0) });
-pub struct In { /** No other one of this thread has it, also after this one is gone. */ pub id: u64, /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next call is one that compiled code sent us. */ pub direct: bool, /** Which compiled version of it, if it is generic. */ pub which: Option<Rc<str>>, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
+pub struct In { /** No other one of this thread has it, also after this one is gone. */ pub id: u64, /** Parts of lists that are being changed: which list, where, and the part. */ parts: Vec<(Rc<Arr>, usize, Rc<Arr>)>, /** The next constant has to be a new one. */ fresh: bool, /** The next call is one that compiled code sent us. */ pub direct: bool, /** Which compiled version of it, if it is generic. */ pub which: Option<Rc<str>>, pub host: Rc<dyn Host>, pub p: Rc<Prog>, pub stack: Vec<V>, pub base: usize, pub out: String, pub lowered: usize, pub depth: usize, pub capture: bool, /** Inside a compiled program: its output and ours go to the same place, in order. */ pub live: bool, /** Locks and the like that end with the current statement. */ temps: Vec<V> }
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
@@ -118,7 +118,7 @@ fn itself(v: &V, open: &V) -> V { if matches!((v, open), (V::Ext(x), V::D(_)) if
 #[inline]
 fn element(l: &V, i: i64) -> Option<V> { match l { V::A(a) => a.v.get(i as usize), V::Ext(x) => crate::list::nth(x, i as usize), _ => None } }
 impl In {
-    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { id: INS.with(|n| { n.set(n.get() + 1); n.get() }), parts: vec![], direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
+    pub fn new(p: Rc<Prog>, host: Rc<dyn Host>) -> In { In { id: INS.with(|n| { n.set(n.get() + 1); n.get() }), parts: vec![], fresh: false, direct: false, which: None, host, p, stack: Vec::with_capacity(1 << 10), base: 0, out: String::new(), lowered: 0, depth: 0, capture: false, live: false, temps: vec![] } }
 
     fn code(&mut self, id: u32) -> Rc<Code> {
         let f = &self.p.fns[id as usize];
@@ -838,6 +838,8 @@ impl In {
             }
             N::Array(a, c) => { let mut f = Vec::with_capacity(a.len()); for x in a { f.push(self.ev(x)?); } V::A(Rc::new(Arr { v: Items::new(f), copy: *c, part: false })) }
             N::Repeat(e, k, c) => {
+                // `[EMPTY; 3]` does not clone.
+                if let N::Fresh(_) = **e { let V::Int(k, _) = self.evd(k)? else { return un("array length") }; let mut l = vec![]; for _ in 0..k { l.push(self.ev(e)?); } return Ok(V::A(Rc::new(Arr { v: Items::new(l), copy: *c, part: false }))); }
                 let v = self.ev(e)?;
                 let V::Int(k, _) = self.evd(k)? else { return un("array length") };
                 let f = if v.is_obj() { let mut l = vec![]; for _ in 1..k { l.push(self.cloned(&v)?); } if k > 0 { l.push(v); } l } else { vec![v; k as usize] };
@@ -846,18 +848,23 @@ impl In {
             N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { regs: self.host.now(), code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
             N::Range(a, b, i) => { let a = match a { Some(a) => self.evd(a)?, None => V::Unit }; let b = match b { Some(b) => self.evd(b)?, None => V::Unit }; V::Range(Rc::new((a, b, *i))) }
             N::Cast(e, t) => { let v = self.evd(e)?; return self.cast(v, t); }
+            // A number is a number. Of everything else there is a new one each time.
+            N::Fresh(n) => match self.ev(n)? {
+                v @ (V::Unit | V::Int(..) | V::Bool(_) | V::Char(_) | V::F(_) | V::F32(_) | V::Str(_) | V::FnP(_)) => v,
+                _ => { let old = std::mem::replace(&mut self.fresh, true); let r = self.ev(n); self.fresh = old; return r; }
+            },
             N::Global(g) => {
-                let i = *g as usize;
-                if let Some(v) = &*self.p.globals[i].val.borrow() { return Ok(v.clone()); }
-                let (n, slots) = lower_global(&self.p, &self.p.globals[i]);
+                let i = *g as usize; let fresh = std::mem::replace(&mut self.fresh, false);
+                if !fresh { if let Some(v) = &*self.p.globals[i].val.borrow() { return Ok(v.clone()); } }
+                let code = self.p.globals[i].code.borrow().clone(); let code = code.unwrap_or_else(|| { let c = Rc::new(lower_global(&self.p, &self.p.globals[i])); *self.p.globals[i].code.borrow_mut() = Some(c.clone()); c });
                 let nb = self.stack.len();
-                self.stack.resize(nb + slots, V::Unit);
+                self.stack.resize(nb + code.1, V::Unit);
                 let old = std::mem::replace(&mut self.base, nb);
-                let r = self.ev(&n);
+                let r = self.ev(&code.0);
                 self.base = old; self.stack.truncate(nb);
                 let mut v = r?;
                 if let Some(t) = T::parse(&ty_name(&self.p.globals[i].ty)) { v.typed(t); }
-                *self.p.globals[i].val.borrow_mut() = Some(v.clone()); v
+                if !fresh { *self.p.globals[i].val.borrow_mut() = Some(v.clone()); } v
             }
             N::Default(t) => return self.default(t),
             N::From(t, e) => { let v = self.ev(e)?; let v = self.strip(v); return self.conv(t, v); }

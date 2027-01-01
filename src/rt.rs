@@ -552,7 +552,7 @@ fn leave() -> Option<()> {
     // Somebody still has a value or a closure of ours, in a `static` or a `thread_local!` of the app.
     if AWAY.try_with(|a| a.borrow().iter().flatten().any(|a| a.n.load(Relaxed) != 0)).ok()? { return None; }
     for l in live.iter().flatten() { if Rc::strong_count(&l.prog) != 1 || Rc::weak_count(&l.prog) != 0 { return None; } }
-    for l in live.iter().flatten() { for g in &l.prog.globals { let v = g.val.take(); drop(v); } }
+    for l in live.iter().flatten() { for g in &l.prog.globals { let v = g.val.take(); drop(v); let c = g.code.take(); drop(c); } }
     for r in &mut reg { if r.as_ref().map_or(false, |r| Rc::strong_count(&r.1) != 1) { *r = None; } }
     let mut made = MADE.try_with(|l| std::mem::take(&mut *l.borrow_mut())).unwrap_or_default(); made.retain(|_, r| Rc::strong_count(r) == 1);
     let files = crate::hand::leave()?;

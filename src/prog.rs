@@ -50,7 +50,14 @@ pub struct FnE {
     pub built: Option<(Signature, Rc<Block>)>,
     pub code: RefCell<Option<Rc<Code>>>,
 }
-pub struct Global { /** With its module. */ pub key: String, /** A `static` that can change, or that only compiled code can make: there is one of it, in the app. */ pub fixed: bool, built: Expr, pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>> }
+pub struct Global { /** With its module. */ pub key: String, /** A `static` that can change, or that only compiled code can make: there is one of it, in the app. */ pub fixed: bool, built: Expr, pub expr: Expr, pub ty: Type, pub module: String, pub self_ty: Option<String>, pub val: RefCell<Option<V>>, /** How it is made, and how many places that needs. */ pub code: RefCell<Option<Rc<(crate::lower::N, usize)>>> }
+impl Global {
+    /// Nobody can tell whether there is one of it or a new one for each use.
+    pub fn same(&self) -> bool { never_changes(&self.ty) || matches!(&self.ty, Type::Reference(r) if r.mutability.is_none()) }
+    /// It has a `Cell` or the like in it, so somebody who only looks can change it.
+    pub fn inner(&self) -> bool { let e = &self.expr; idents(quote::quote!(#e)).iter().any(|i| ["Cell", "Atomic", "Mutex", "RwLock", "Once"].iter().any(|n| i.contains(n))) }
+    pub fn forget(&self) { *self.val.borrow_mut() = None; *self.code.borrow_mut() = None; }
+}
 
 /// Numbers and text, and lists of them.
 fn never_changes(t: &Type) -> bool { match t { Type::Reference(r) => r.mutability.is_none() && never_changes(&r.elem), Type::Array(a) => never_changes(&a.elem), Type::Slice(a) => never_changes(&a.elem), Type::Tuple(t) => t.elems.iter().all(never_changes), Type::Paren(p) => never_changes(&p.elem), Type::Path(p) => p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "str" | "bool" | "char" | "f32" | "f64")), _ => false } }
@@ -1105,20 +1112,20 @@ impl Prog {
                 if fixed && old.built != expr { self.stale.push(format!("static {name}")); }
                 self.changed.push(format!("const {name}"));
                 old.expr = expr; old.ty = ty; old.fixed = fixed;
-                for g in &self.globals { *g.val.borrow_mut() = None; }
+                for g in &self.globals { g.forget(); }
             }
         } else {
             self.relower = true;
             let i = self.globals.len() as u32;
             self.gnames.insert(key.clone(), i);
             self.gsimple.entry(name).or_default().push(i);
-            self.globals.push(Global { key, fixed, built: expr.clone(), expr, ty, module: module.into(), self_ty, val: RefCell::new(None) });
+            self.globals.push(Global { key, fixed, built: expr.clone(), expr, ty, module: module.into(), self_ty, val: RefCell::new(None), code: RefCell::new(None) });
         }
     }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
         self.here.borrow_mut().clear();
-        if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } }
+        if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } for g in &self.globals { *g.code.borrow_mut() = None; } }
         self.guards = self.types.iter().any(|t| t.traits.iter().any(|t| t == "DerefMut"));
         self.ways = self.types.iter().map(|t| {
             if t.src.is_none() && !t.kin { return 0; }

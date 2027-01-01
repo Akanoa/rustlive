@@ -100,6 +100,8 @@ pub enum N {
     Struct(u32, u32, Vec<(u32, N)>, Option<Box<N>>),
     Data(u32, u32, Vec<N>),
     Array(Vec<N>, bool),
+    /// `let mut c = Self::EMPTY;`: what a constant gives is new each time, also a part of it.
+    Fresh(Box<N>),
     /// `&Color::Red`: rustc makes one of them for the whole program, and so do we.
     Once(std::cell::OnceCell<V>, Box<N>),
     Repeat(Box<N>, Box<N>, bool),
@@ -146,7 +148,7 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
     f(n);
     let mut all = |l: &[N]| l.iter().for_each(|n| walk(n, f));
     match n {
-        N::Once(_, a) | N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Step(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
+        N::Once(_, a) | N::Fresh(a) | N::Within(a) | N::Copy(a) | N::Not(a) | N::Neg(a) | N::Deref(a, _) | N::Step(a, _) | N::Cast(a, _) | N::Try(a, _) | N::Await(a) | N::From(_, a) | N::Field(a, _) | N::LetSlot(_, a, _) | N::Loop(_, a) | N::LetCond(_, a) => walk(a, f),
         N::Bin(_, a, b) | N::AndAnd(a, b) | N::OrOr(a, b) | N::Index(a, b) | N::Part(a, b) | N::Repeat(a, b, _) | N::While(_, a, b) | N::For(_, _, a, _, b) => { walk(a, f); walk(b, f) }
         N::Assign(p, a) | N::OpAssign(_, p, a) => { place(p, f); walk(a, f) }
         N::RefMut(p) => place(p, f),
@@ -451,7 +453,7 @@ impl<'p> Lw<'p> {
             Pat::TupleStruct(t) if self.vague(&t.path) => P::Bad, Pat::Struct(t) if self.vague(&t.path) => P::Bad, Pat::Path(t) if self.vague(&t.path) => P::Bad,
             Pat::Wild(_) | Pat::Rest(_) => P::Wild,
             // A name like that is a constant. Nobody calls a variable so, and it would match everything.
-            Pat::Ident(i) if !named && i.subpat.is_none() && i.by_ref.is_none() && i.mutability.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => match self.path(&i.ident.clone().into()) { N::Host(p, ..) => P::Eq(p), N::Const(v) => P::Lit(v), n @ N::Global(_) => P::Is(Box::new(n)), _ => P::Bad },
+            Pat::Ident(i) if !named && i.subpat.is_none() && i.by_ref.is_none() && i.mutability.is_none() && i.ident.to_string().starts_with(|c: char| c.is_uppercase()) && self.unit_variant(&i.ident.to_string()).is_none() => match self.path(&i.ident.clone().into()) { N::Host(p, ..) => P::Eq(p), N::Const(v) => P::Lit(v), n @ (N::Global(_) | N::Fresh(_)) => P::Is(Box::new(self.seen(n))), _ => P::Bad },
             Pat::Ident(i) => {
                 let n = i.ident.to_string();
                 if !named && i.subpat.is_none() { if let Some((t, v)) = self.unit_variant(&n) { return P::Data(t, v, vec![]); } }
@@ -476,7 +478,7 @@ impl<'p> Lw<'p> {
                 self.scopes.last_mut().unwrap().extend(s);
                 P::Or(v)
             }
-            Pat::Path(q) => match self.ctor(&q.path) { Some((t, v)) => P::Data(t, v, vec![]), None => match self.path(&q.path) { N::Host(p, ..) => P::Eq(p), n @ N::Global(_) => P::Is(Box::new(n)), _ => self.const_pat(&Expr::Path(q.clone())) } },
+            Pat::Path(q) => match self.ctor(&q.path) { Some((t, v)) => P::Data(t, v, vec![]), None => match self.path(&q.path) { N::Host(p, ..) => P::Eq(p), n @ (N::Global(_) | N::Fresh(_)) => P::Is(Box::new(self.seen(n))), _ => self.const_pat(&Expr::Path(q.clone())) } },
             Pat::TupleStruct(t) => match self.ctor(&t.path) {
                 Some((ty, v)) => {
                     let total = self.p.types[ty as usize].variants[v as usize].fields.len();
@@ -504,7 +506,7 @@ impl<'p> Lw<'p> {
                 let (a, b) = (f(&r.start), f(&r.end));
                 let closed = matches!(r.limits, RangeLimits::Closed(_));
                 if a.is_some() != r.start.is_some() || b.is_some() != r.end.is_some() {
-                    let mut f = |e: &Option<Box<Expr>>| match e { None => Some(None), Some(e) => match self.e(e, None) { n @ (N::Const(_) | N::Global(_)) => Some(Some(n)), N::Neg(n) if matches!(*n, N::Const(_)) => Some(Some(N::Neg(n))), _ => None } };
+                    let mut f = |e: &Option<Box<Expr>>| match e { None => Some(None), Some(e) => match { let n = self.e(e, None); self.seen(n) } { n @ (N::Const(_) | N::Global(_)) => Some(Some(n)), N::Neg(n) if matches!(*n, N::Const(_)) => Some(Some(N::Neg(n))), _ => None } };
                     return match (f(&r.start), f(&r.end)) { (Some(a), Some(b)) => P::Within(Box::new((a, b)), closed), _ => P::Bad };
                 }
                 P::Range(a, b, matches!(r.limits, RangeLimits::Closed(_)))
@@ -544,16 +546,19 @@ impl<'p> Lw<'p> {
             Expr::Path(p) if p.path.get_ident().is_some() => match self.find(&p.path.get_ident().unwrap().to_string()) { Some(l) => N::Local(l.slot), None => self.path(&p.path) },
             Expr::Field(f) => {
                 if let Some(w) = self.no_field(f) { return w; }
-                let b = self.raw(&f.base); let b = bx(self.step(e, b));
-                N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() }))
+                let b = self.raw(&f.base); let b = self.step(e, b); let (b, new) = match b { N::Fresh(b) => (b, true), b => (bx(b), false) };
+                let n = N::Field(b, fref(&match &f.member { Member::Named(i) => i.to_string(), Member::Unnamed(i) => i.index.to_string() })); if new { N::Fresh(bx(n)) } else { n }
             }
-            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = self.raw(&i.expr); let b = bx(self.step_out(&i.expr, b));
+            Expr::Index(i) => { if let Some(u) = self.only("[..]", crate::sure::brackets(i)) { return u; } let b = self.look(&i.expr); let b = bx(self.step_out(&i.expr, b));
                 if let Some((n, who)) = self.operator_of(crate::sure::brackets(i)) { return N::Method(b, crate::eval::M::Other, n, vec![self.e(&i.index, None)], None, who); }
                 let t = self.place_of(i); N::Index(b, bx(self.e(&i.index, Some(&t)))) }
             Expr::Unary(u @ ExprUnary { op: UnOp::Deref(_), expr, .. }) => { let x = self.raw(expr); let x = self.step(e, x); match self.derefs(crate::sure::start(u), crate::sure::finish(u)) { Some(f) => N::Call(f, vec![x], None), None => N::Deref(bx(x), self.plain.contains(&(crate::sure::start(u), crate::sure::finish(u)))) } }
             _ => self.e(e, None),
         }
     }
+    /// Somebody who only looks does not need a constant of his own.
+    fn look(&mut self, e: &Expr) -> N { let n = self.raw(e); self.seen(n) }
+    fn seen(&self, n: N) -> N { match n { N::Fresh(n) if !self.p.globals.iter().enumerate().any(|(i, g)| { let mut in_it = false; if g.inner() { walk(&n, &mut |n| in_it |= matches!(n, N::Global(g) if *g as usize == i)); } in_it }) => *n, n => n } }
     /// What kind of number says where: `diagonals[-1]` of a type with its own `Index<isize>`.
     fn place_of(&self, i: &ExprIndex) -> Type { self.known.get(&crate::sure::brackets(i)).and_then(|s| crate::sure::parse(s.params.get(1)?)).filter(|t| int_ty(t).is_some()).unwrap_or_else(|| parse_quote!(usize)) }
     fn place(&mut self, e: &Expr) -> Pl {
@@ -620,7 +625,7 @@ impl<'p> Lw<'p> {
                 _ => N::Unsupported("operator".into()),
             },
             Expr::Reference(r) if r.mutability.is_none() && self.derefs(crate::sure::start(r), crate::sure::finish(r)).is_some() => { let x = self.raw(&r.expr); N::Call(self.derefs(crate::sure::start(r), crate::sure::finish(r)).unwrap(), vec![x], None) }
-            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { once(self.raw(&r.expr)) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; once(self.e(&r.expr, h)) },
+            Expr::Reference(r) => if r.mutability.is_some() { if self.theirs(&r.expr).map_or(false, |s| !self.p.provided.contains(&format!("&mut {}", crate::sure::field_name(&s.ret, &s.path)))) { return N::Unsupported("`&mut` to a field of a type that only compiled code knows".into()); } if let Expr::Index(i) = &*r.expr { if matches!(&*i.index, Expr::Range(_)) { return N::Unsupported("&mut slices".into()); } } let to = if let Expr::Tuple(_) = &*r.expr { Pl::Temp(bx(self.e(&r.expr, None))) } else if !Self::is_place(&r.expr) { Pl::Temp(bx(self.e(&r.expr, match h { Some(Type::Reference(t)) => Some(&*t.elem), _ => None }))) } else { self.place(&r.expr) }; N::RefMut(to) } else if Self::is_place(&r.expr) { once(self.look(&r.expr)) } else { let h = if let Some(Type::Reference(t)) = h { Some(&*t.elem) } else { None }; let n = self.e(&r.expr, h); once(self.seen(n)) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
             Expr::Assign(a) => { let v = bx(self.e(&a.right, None)); N::Assign(self.place(&a.left), v) }
             Expr::If(i) => {
@@ -717,7 +722,7 @@ impl<'p> Lw<'p> {
             _ => return N::Unsupported("operator".into()),
         };
         if !matches!(op, Op::Lt | Op::Le | Op::Gt | Op::Ge) { if let Some((n, who)) = self.operator_of((crate::sure::start(b), crate::sure::finish(b))) {
-            let same = matches!(op, Op::Eq | Op::Ne); let l = if same || assign.is_some() { self.raw(&b.left) } else { self.e(&b.left, None) }; let r = if same { self.raw(&b.right) } else { self.e(&b.right, None) };
+            let same = matches!(op, Op::Eq | Op::Ne); let l = if same { self.look(&b.left) } else if assign.is_some() { self.raw(&b.left) } else { self.e(&b.left, None) }; let r = if same { self.look(&b.right) } else { self.e(&b.right, None) };
             let no = op == Op::Ne && &*n == "eq"; let n = N::Method(bx(l), crate::eval::M::Other, n, vec![r], None, who); return if no { N::Not(bx(n)) } else { n };
         } }
         if assign.is_some() {
@@ -728,8 +733,8 @@ impl<'p> Lw<'p> {
         }
         let cmp = matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
         let h = if cmp { None } else { h };
-        let l = if cmp { self.raw(&b.left) } else { self.e(&b.left, h) };
-        let r = if cmp { self.raw(&b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
+        let l = if cmp { self.look(&b.left) } else { self.e(&b.left, h) };
+        let r = if cmp { self.look(&b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
         // `x < !0 % 10`: only rustc knows how many bits that has.
         if match op { Op::Shr => loose(&l), Op::Div | Op::Rem => loose(&l) && (loose(&r) || plain(&r)) || plain(&l) && loose(&r), _ => false } { return N::Unsupported("`!0` of a type that is not written".into()); }
         N::Bin(op, bx(l), bx(r))
@@ -859,7 +864,7 @@ impl<'p> Lw<'p> {
         }
         N::Host(to, vec![], None)
     }
-    fn global(&self, g: u32) -> N { let x = &self.p.globals[g as usize]; if x.fixed { N::Host(Rc::from(format!("static {}", x.key.replace("::", "."))), vec![], None) } else { N::Global(g) } }
+    fn global(&self, g: u32) -> N { let x = &self.p.globals[g as usize]; if x.fixed { N::Host(Rc::from(format!("static {}", x.key.replace("::", "."))), vec![], None) } else if x.same() { N::Global(g) } else { N::Fresh(bx(N::Global(g))) } }
     fn func_id(&self, s: &[String]) -> Option<u32> {
         if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_at(&s[..s.len() - 1]), s.last().unwrap()) { return Some(f); } }
         self.p.resolve_fn(self.module, s)
@@ -1095,6 +1100,9 @@ impl<'p> Lw<'p> {
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        // rustc says whether it only looks. Where it says nothing, a new one is never wrong.
+        let looks = match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with('&') && !crate::sure::lends(p)), None => false };
+        let r = if looks { self.seen(r) } else { r };
         let r = self.step_of(m, r);
         // `s.eat()` with a `&str` or a number in `s`, which changes `s`.
         let r = if !to_part && Self::is_place(on) && self.known.get(&(place, (0, 0))).map_or(false, |s| s.params.first().map_or(false, |p| self.changes_plain(p))) { N::RefMut(self.place(on)) } else { r };
@@ -1224,7 +1232,7 @@ impl<'p> Lw<'p> {
                 let Ok(l) = list() else { return bad(&name) };
                 let mut l: Vec<Expr> = l.into_iter().collect();
                 if l.len() < 2 { return bad(&name); }
-                let (a, b) = (bx(self.raw(&l[0])), bx(self.raw(&l[1])));
+                let (a, b) = (bx(self.look(&l[0])), bx(self.look(&l[1])));
                 l.drain(..2);
                 let msg = if l.is_empty() { None } else { Some(bx(self.format(FK::Str, None, l, ""))) };
                 N::AssertEq(a, b, name != "assert_ne", msg)
@@ -1257,8 +1265,8 @@ impl<'p> Lw<'p> {
         let mut it = l.into_iter();
         let fs = match it.next() { Some(Expr::Lit(ExprLit { lit: Lit::Str(s), .. })) => s.value(), None => String::new(), _ => return N::Unsupported("format string".into()) };
         for e in it {
-            if let Expr::Assign(a) = &e { if let Expr::Path(p) = &*a.left { if let Some(i) = p.path.get_ident() { names.push((i.to_string(), args.len())); args.push(self.raw(&a.right)); continue; } } }
-            args.push(self.raw(&e));
+            if let Expr::Assign(a) = &e { if let Expr::Path(p) = &*a.left { if let Some(i) = p.path.get_ident() { names.push((i.to_string(), args.len())); args.push(self.look(&a.right)); continue; } } }
+            args.push(self.look(&e));
         }
         let mut specs = vec![];
         let mut lit = String::from(pre);
