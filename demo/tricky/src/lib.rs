@@ -16,6 +16,7 @@ pub mod results;
 mod asked;
 mod behind;
 pub mod consts;
+pub mod copies;
 pub mod over;
 pub mod spelled;
 pub mod bound;

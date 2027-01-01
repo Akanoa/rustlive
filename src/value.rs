@@ -609,7 +609,7 @@ impl Ext {
     fn fresh(&self, p: *const (), vt: &'static Vt) -> V {
         // If it is about to go, there is no place any more.
         if let Some(b) = &vt.book { let m = match self.me.upgrade() { Some(me) => Pairs::of(me), None => Pairs::new(self.within(|| unsafe { b.map(p) })) }; return V::M(Rc::new(MapV { m, set: b.set })); }
-        if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: false, part: r.part })); }
+        if let Some(r) = &vt.row { let v = match self.me.upgrade() { Some(me) => Items::of(me), None => Items::new(self.within(|| unsafe { r.list(p) })) }; return V::A(Rc::new(Arr { v, copy: vt.copy && vt.rust().starts_with('['), part: r.part })); }
         self.within(|| unsafe { if let Some(a) = &vt.app { a.open(p, vt) } else if let Some(s) = &vt.sum { s.open(p) } else if let Some(t) = vt.tup { crate::of::tup_open(p, t) } else { vt.open.unwrap()(p) } })
     }
     /// It is a list, and what is in memory is all there is to know.

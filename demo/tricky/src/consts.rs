@@ -68,8 +68,12 @@ impl Big {
     const ZERO: Big = Big { data: Digits::In(None) };
     pub fn of(l: &[u64]) -> Big { let mut b = Self::ZERO; match l { [] => {} [x] => b.data = Digits::In(Some(*x)), l => b.data = Digits::Heap(l.to_vec()) } b }
     pub fn plus(&mut self, b: &[u64]) -> u64 { add_to(&mut self.data, b) + add_to(&mut self.data[..1], &[1]) }
+    fn digits(&mut self) -> &mut Digits { &mut self.data }
+    pub fn more(&mut self, b: &Big) -> u64 { add_to(self.digits(), &b.data) + add_to(lent(&mut self.data), b.shown()) }
+    fn shown(&self) -> &Digits { &self.data }
     pub fn sum(a: &[u64], b: &[u64]) -> Big { let mut n = Big { data: Digits::Heap(vec![0; a.len().max(b.len()) + 1]) }; add_to(&mut n.data, a); add_to(&mut *n.data, b); n.data[0] += 1; n }
 }
+fn lent(d: &mut Digits) -> &mut Digits { d }
 pub fn compared(a: std::borrow::Cow<Big>, b: &Big) -> (std::cmp::Ordering, bool, bool) { use std::borrow::Cow; let b = Cow::Borrowed(b); (a.cmp(&b), a < b, Box::new(a.into_owned()) == Box::new(b.into_owned())) }
 static WORDS: [&str; 2] = ["a", "b"];
 pub fn words() -> String { let mut w = WORDS; w[0] = "z"; w.concat() + &WORDS.concat() }
@@ -89,7 +93,7 @@ pub fn words() -> String { let mut w = WORDS; w[0] = "z"; w.concat() + &WORDS.co
         use std::cmp::Ordering::*; assert_eq!(order(&[1, 2], &[1, 3]), (Less, false, vec![(1, 3), (2, 1)])); assert_eq!((order(&[1], &[1]).0, order(&[1], &[1]).1), (Equal, true)); let mut l = [1, 2]; over(&mut l, &[10, 20]); assert_eq!(l, [11, 22]);
     }
     #[test] fn t_digits() {
-        let (mut a, mut b) = (Big::of(&[u64::MAX, 1]), Big::of(&[4])); assert_eq!((a.plus(&[1, 1]), b.plus(&[3]), &a.data[..], &b.data), (0, 0, &[1, 3][..], &Digits::In(Some(8)))); assert_eq!(Big::sum(&[5], &[6, 7]), Big::of(&[12, 7, 0])); assert_eq!(Big::of(&[]), Big::ZERO);
+        let (mut a, mut b) = (Big::of(&[u64::MAX, 1]), Big::of(&[4])); assert_eq!((a.plus(&[1, 1]), b.plus(&[3]), &a.data[..], &b.data), (0, 0, &[1, 3][..], &Digits::In(Some(8)))); assert_eq!(Big::sum(&[5], &[6, 7]), Big::of(&[12, 7, 0])); assert_eq!(Big::of(&[]), Big::ZERO); let (mut c, d) = (Big::of(&[1, 2]), Big::of(&[10, 20])); assert_eq!((c.more(&d), c), (0, Big::of(&[21, 42])));
         use std::{borrow::Cow, cmp::Ordering::*}; assert_eq!((compared(Cow::Borrowed(&a), &b), compared(Cow::Owned(b.clone()), &b)), ((Greater, false, false), (Equal, false, true)));
     }
     #[test] fn t_others() { assert_eq!((stepped::<Conf>(2).width, stepped::<Conf>(3).width, stepped::<u8>(3)), (82, 83, 8)); assert_eq!((counted(), counted()), (21, 21)); let mut n = Num::of(2); assert_eq!((swapped(&mut n).worth(), swapped(&mut n).worth(), n), (2, 0, Num::ZERO)); assert_eq!((words(), words()), ("zbab".into(), "zbab".into())); }

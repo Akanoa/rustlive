@@ -189,6 +189,7 @@ impl In {
         // `same(&atom)`, with a `name: &str` in there.
         for i in &c.texts { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::Ext(x) = v { if x.vt.text.is_some() { if let Some(s) = crate::rt::str_arg(v) { *v = V::Str(s); } } } } }
         for i in &c.small { if let Some(v) = self.stack.get_mut(nb + *i as usize) { if let V::F(x) = v { *v = V::F32(*x as f32); } } }
+        for i in &c.mine { let v = std::mem::replace(&mut self.stack[nb + *i as usize], V::Unit); let v = self.copy(here(v)); self.stack[nb + *i as usize] = v; }
         self.stack.resize(nb + c.nslots, V::Unit);
         let old = std::mem::replace(&mut self.base, nb);
         let mut r = Ok(V::Unit);
@@ -340,6 +341,8 @@ impl In {
         if self.temps.len() > n && !has_let(c) { self.release_cold(n); }
         Ok(b)
     }
+    /// `*cell.borrow()` and `*rc`: what is copied is in there, and not the guard.
+    fn behind(v: V) -> V { let mut i = v.clone(); while let V::Ext(x) = &i { if x.vt.copy { return i; } match x.inner() { Some(n) => i = n, None => break } } v }
     fn copy(&self, v: V) -> V {
         match &v {
             V::D(d) if self.p.types[d.tid as usize].copy => data(d.tid, d.var.get(), d.f.borrow().iter().map(|x| self.copy(x.clone())).collect()),
@@ -613,7 +616,7 @@ impl In {
         match n {
             N::Local(s) => Ok(here(self.stack[self.base + *s as usize].clone())),
             N::Const(v) => Ok(v.clone()),
-            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => Ok(v), v => Ok(self.copy(v)) },
+            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => Ok(v), v => Ok(self.copy(if let N::Deref(..) = **n { Self::behind(v) } else { v })) },
             N::Bin(op, a, b) => {
                 if let Some(v) = self.leaf_bin(*op, a, b) { return Ok(v); }
                 let was = self.ev(a)?; let (a, was) = if let V::Ext(_) = &was { (self.d(was.clone()), Some(was)) } else { (if was.is_ptr() { self.d(was) } else { was }, None) };
@@ -704,7 +707,7 @@ impl In {
         Ok(match n {
             N::Local(s) => here(self.stack[self.base + *s as usize].clone()),
             N::Const(v) => v.clone(),
-            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => v, v => self.copy(v) },
+            N::Copy(n) => match self.ev(n)? { v @ (V::Int(..) | V::Bool(_) | V::F(_) | V::F32(_)) => v, v => self.copy(if let N::Deref(..) = **n { Self::behind(v) } else { v }) },
             N::Bin(op, a, b) => {
                 let a = self.evd(a)?;
                 let b = self.evd(b)?;
@@ -849,7 +852,7 @@ impl In {
                 let f = if v.is_obj() { let mut l = vec![]; for _ in 1..k { l.push(self.cloned(&v)?); } if k > 0 { l.push(v); } l } else { vec![v; k as usize] };
                 V::A(Rc::new(Arr { v: Items::new(f), copy: *c, part: false }))
             }
-            N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().map(|s| self.stack[self.base + *s as usize].clone()).collect())) } else { None }; V::Clo(Rc::new(Clo { regs: self.host.now(), code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
+            N::Closure(c, caps) => { let env = if c.ncap > 0 { Some(RefCell::new(caps.iter().zip(&c.own).map(|(s, own)| { let v = self.stack[self.base + *s as usize].clone(); if *own { self.copy(here(v)) } else { v } }).collect())) } else { None }; V::Clo(Rc::new(Clo { regs: self.host.now(), code: c.clone(), base: self.base, env, frame: RefCell::default() })) }
             N::Range(a, b, i) => { let a = match a { Some(a) => self.evd(a)?, None => V::Unit }; let b = match b { Some(b) => self.evd(b)?, None => V::Unit }; V::Range(Rc::new((a, b, *i))) }
             N::Cast(e, t) => { let v = self.evd(e)?; return self.cast(v, t); }
             // A number is a number. Of everything else there is a new one each time.
