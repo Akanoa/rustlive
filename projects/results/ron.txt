@@ -1,7 +1,7 @@
-# 450 right, 65 refused, 11 slow
+# 461 right, 57 refused, 8 slow
 # all at once: 489 right
 right de::CommaSeparated::has_element
-slow de::CommaSeparated::new
+right de::CommaSeparated::new
 refused de::CommaSeparated::next_element_seed
 refused de::CommaSeparated::next_key_seed
 refused de::CommaSeparated::next_value_seed
@@ -25,7 +25,7 @@ refused de::Deserializer::deserialize_newtype_struct
 refused de::Deserializer::deserialize_option
 refused de::Deserializer::deserialize_seq
 right de::Deserializer::deserialize_str
-right de::Deserializer::deserialize_string
+slow de::Deserializer::deserialize_string
 refused de::Deserializer::deserialize_struct
 refused de::Deserializer::deserialize_tuple
 refused de::Deserializer::deserialize_tuple_struct
@@ -40,7 +40,7 @@ right de::Deserializer::extensions
 right de::Deserializer::from_bytes
 right de::Deserializer::from_bytes_with_options
 right de::Deserializer::from_str
-right de::Deserializer::from_str_with_options
+slow de::Deserializer::from_str_with_options
 refused de::Deserializer::handle_any_struct
 right de::Deserializer::handle_float_range_or_value
 refused de::Deserializer::handle_struct_after_name
@@ -64,10 +64,10 @@ right de::RangeToMapAccess::next_key_seed
 right de::RangeToMapAccess::next_value_seed
 right de::SerdeEnumContent::next_key_seed
 refused de::SerdeEnumContent::next_value_seed
-slow de::Terminator::as_char
+right de::Terminator::as_char
 right de::from_bytes
 right de::from_reader
-right de::from_str
+slow de::from_str
 right de::from_value
 right de::id::Deserializer::deserialize_any
 right de::id::Deserializer::deserialize_bool
@@ -151,7 +151,7 @@ right error::Error::unknown_variant
 refused error::Identifier::fmt@Display
 right error::OneOf::fmt@Display
 right error::Position::fmt@Display
-slow error::Position::from_src_end
+right error::Position::from_src_end
 right error::Span::fmt@Display
 right error::SpannedError::fmt@Display
 right extensions::Extensions::from_ident
@@ -164,25 +164,25 @@ right i16::checked_mul_ext
 right i16::checked_sub_ext
 right i16::from_u8
 right i16::parse
-refused i16::try_from_parsed_integer
+right i16::try_from_parsed_integer
 right i32::checked_add_ext
 right i32::checked_mul_ext
 right i32::checked_sub_ext
 right i32::from_u8
 right i32::parse
-refused i32::try_from_parsed_integer
+right i32::try_from_parsed_integer
 right i64::checked_add_ext
 right i64::checked_mul_ext
 right i64::checked_sub_ext
 right i64::from_u8
 right i64::parse
-refused i64::try_from_parsed_integer
+right i64::try_from_parsed_integer
 right i8::checked_add_ext
 right i8::checked_mul_ext
 right i8::checked_sub_ext
 right i8::from_u8
 right i8::parse
-refused i8::try_from_parsed_integer
+right i8::try_from_parsed_integer
 refused options::IntegerType::parse_signed
 refused options::IntegerType::parse_unsigned
 right options::Options::default
@@ -210,8 +210,8 @@ right parse::ParsedInteger::try_from_parsed_integer
 right parse::ParsedStr::try_from_bytes
 right parse::Parser.byte_string::expected_byte_string_found_base64
 right parse::Parser.check_struct_type::check_struct_type_inner
-slow parse::Parser::advance_bytes
-slow parse::Parser::any_number
+right parse::Parser::advance_bytes
+right parse::Parser::any_number
 right parse::Parser::attribute
 right parse::Parser::bool
 right parse::Parser::byte_literal
@@ -223,7 +223,7 @@ right parse::Parser::check_char
 right parse::Parser::check_ident
 refused parse::Parser::check_ident_other_char
 right parse::Parser::check_str
-right parse::Parser::check_string_literal_start
+slow parse::Parser::check_string_literal_start
 right parse::Parser::check_struct_type
 right parse::Parser::comma
 right parse::Parser::consume_all
@@ -237,9 +237,9 @@ right parse::Parser::decode_ascii_escape
 right parse::Parser::decode_hex
 right parse::Parser::decode_hex_ascii
 right parse::Parser::default_float
-right parse::Parser::escaped_byte_buf
+slow parse::Parser::escaped_byte_buf
 right parse::Parser::escaped_byte_string
-slow parse::Parser::escaped_string
+right parse::Parser::escaped_string
 right parse::Parser::expect_char
 right parse::Parser::extension_list
 refused parse::Parser::float
@@ -257,7 +257,7 @@ refused parse::Parser::parse_escape
 right parse::Parser::parse_integer
 right parse::Parser::parse_integer_digits
 right parse::Parser::peek_char
-slow parse::Parser::peek_char_or_eof
+right parse::Parser::peek_char_or_eof
 right parse::Parser::pre_ws_src
 right parse::Parser::raw_byte_buf
 right parse::Parser::raw_byte_string
@@ -269,7 +269,7 @@ right parse::Parser::skip_next_char
 right parse::Parser::skip_ws
 right parse::Parser::span_error
 right parse::Parser::src
-right parse::Parser::string
+slow parse::Parser::string
 right parse::ParserCursor::eq
 right parse::ParserCursor::partial_cmp
 right parse::find_double_dot
@@ -411,25 +411,25 @@ right u16::checked_mul_ext
 right u16::checked_sub_ext
 right u16::from_u8
 right u16::parse
-refused u16::try_from_parsed_integer
+right u16::try_from_parsed_integer
 right u32::checked_add_ext
 right u32::checked_mul_ext
 right u32::checked_sub_ext
 right u32::from_u8
 right u32::parse
-refused u32::try_from_parsed_integer
+right u32::try_from_parsed_integer
 right u64::checked_add_ext
 right u64::checked_mul_ext
 right u64::checked_sub_ext
 right u64::from_u8
 right u64::parse
-refused u64::try_from_parsed_integer
+right u64::try_from_parsed_integer
 right u8::checked_add_ext
 right u8::checked_mul_ext
 right u8::checked_sub_ext
 right u8::from_u8
 right u8::parse
-refused u8::try_from_parsed_integer
+right u8::try_from_parsed_integer
 right value::MapAccessor::next_key_seed
 right value::MapAccessor::next_value_seed
 right value::SeqAccessor::next_element_seed
@@ -483,7 +483,7 @@ right value::number::F64::cmp
 right value::number::F64::eq
 right value::number::F64::from@f64
 right value::number::F64::get
-slow value::number::F64::new
+right value::number::F64::new
 right value::number::Number::from@f32
 right value::number::Number::from@f64
 right value::number::Number::from@i16
@@ -497,7 +497,7 @@ right value::number::Number::from@u8
 right value::number::Number::into_f64
 right value::number::Number::new
 right value::number::Number::serialize
-slow value::number::Number::visit
+right value::number::Number::visit
 right value::number::NumberDeserializer::decrease_recursion_limit
 right value::number::NumberDeserializer::deserialize_any
 right value::number::NumberDeserializer::deserialize_newtype_struct

@@ -1,4 +1,4 @@
-# 1090 right, 160 refused, 10 slow
+# 1087 right, 160 refused, 13 slow
 # all at once: 2584 right, 7 slow
 right String::into_pressure_unit
 right String::into_weight_unit
@@ -401,7 +401,7 @@ right data_structures::probabilistic::bloom_filter::BasicBloomFilter::default
 right data_structures::probabilistic::bloom_filter::BasicBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::contains
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::from_estimate
-right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
+slow data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::with_dimensions
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::contains
 refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::insert
@@ -557,7 +557,7 @@ right dynamic_programming::task_assignment::count_task_assignments::count_ways_u
 right dynamic_programming::trapped_rainwater::calculate_max_values
 right dynamic_programming::trapped_rainwater::create_iter
 right dynamic_programming::trapped_rainwater::trapped_rainwater
-right dynamic_programming::word_break::search
+slow dynamic_programming::word_break::search
 right dynamic_programming::word_break::word_break
 right f64::mul
 right financial::depreciation::diminishing_balance_depreciation
@@ -596,7 +596,7 @@ right general::huffman_encoding::HuffmanNode::partial_cmp
 right general::kadane_algorithm::max_sub_array
 right general::kmeans::f64::distance
 right general::kmeans::f64::kmeans
-refused general::kmeans::f64::nearest_centroids
+right general::kmeans::f64::nearest_centroids
 right general::kmeans::f64::recompute_centroids
 right general::mex::mex_using_set
 right general::mex::mex_using_sort
@@ -647,7 +647,7 @@ right graph::ant_colony_optimization::AntColonyOptimization::solve
 right graph::ant_colony_optimization::AntColonyOptimization::update_pheromones
 right graph::ant_colony_optimization::City::distance_to
 right graph::ant_colony_optimization::ant_colony_optimization
-right graph::astar::Candidate::cmp
+slow graph::astar::Candidate::cmp
 slow graph::astar::Candidate::partial_cmp
 refused graph::astar::astar
 right graph::bellman_ford::bellman_ford
@@ -782,7 +782,7 @@ right hashing::fletcher::fletcher
 right hashing::md5::md5
 right hashing::md5::md5_hex
 right hashing::sha1::ch
-slow hashing::sha1::compress
+right hashing::sha1::compress
 right hashing::sha1::maj
 right hashing::sha1::pad
 right hashing::sha1::parity
@@ -894,7 +894,7 @@ right math::average::median
 refused math::average::mode
 refused math::average::sum
 right math::baby_step_giant_step::baby_step_giant_step
-right math::bell_numbers::MemTable::capacity
+refused math::bell_numbers::MemTable::capacity
 refused math::bell_numbers::MemTable::get
 refused math::bell_numbers::MemTable::resize
 right math::bell_numbers::MemTable::set
@@ -916,7 +916,7 @@ slow math::elliptic_curve::EllipticCurve::add
 right math::elliptic_curve::EllipticCurve::cardinality
 refused math::elliptic_curve::EllipticCurve::cardinality_counted_legendre
 refused math::elliptic_curve::EllipticCurve::cardinality_counted_table
-right math::elliptic_curve::EllipticCurve::contains
+slow math::elliptic_curve::EllipticCurve::contains
 right math::elliptic_curve::EllipticCurve::eq
 right math::elliptic_curve::EllipticCurve::hash
 right math::elliptic_curve::EllipticCurve::infinity

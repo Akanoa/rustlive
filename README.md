@@ -151,7 +151,7 @@ everything interpreted at once. What failed first is fixed, and of their 667 tes
 Two take too long: they go through millions of names or bytes. One asks if a text is still at the
 same address, and it is not (issue #32).
 
-These are 23 projects now, at commit 6cc36c9:
+These are 23 projects now, at commit 6a5edb5:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -165,20 +165,20 @@ These are 23 projects now, at commit 6cc36c9:
 | semver | 62 | 47 | 15 | 0 |
 | pastel | 167 | 143 | 24 | 0 |
 | rust-csv | 297 | 276 | 21 | 0 |
-| roxmltree | 189 | 180 | 6 | 3 |
+| roxmltree | 189 | 182 | 6 | 1 |
 | handlebars | 247 | 216 | 31 | 0 |
 | tera | 469 | 394 | 75 | 0 |
 | fancy-regex | 486 | 458 | 28 | 0 |
-| ron | 526 | 450 | 65 | 11 |
+| ron | 526 | 461 | 57 | 8 |
 | fend | 560 | 480 | 80 | 0 |
 | similar | 449 | 375 | 64 | 10 |
 | minijinja | 986 | 809 | 174 | 3 |
-| algorithms | 1,260 | 1,090 | 160 | 10 |
-| exercism | 409 | 389 | 14 | 6 |
+| algorithms | 1,260 | 1,087 | 160 | 13 |
+| exercism | 409 | 390 | 14 | 5 |
 | zero2prod | 70 | 53 | 17 | 0 |
 | serde_json | 500 | 427 | 73 | 0 |
-| num-bigint | 1 | 1 | 0 | 0 |
-| **all** | **7,437** | **6,514** | **880** | **43** |
+| num-bigint | 1,300 | 1,080 | 214 | 6 |
+| **all** | **8,737** | **7,605** | **1,086** | **46** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -187,15 +187,15 @@ each function. What each function did is in `projects/results`, and every pull r
 compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 8,677 tests, 8,652 are right,
-25 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 8,847 tests, 8,819 are right,
+28 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project. Of 315 edits, all give the same as with cargo, and 228 need no build.
+times in each project. Of 330 edits, all give the same as with cargo, and 230 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.

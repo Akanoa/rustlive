@@ -39,3 +39,11 @@ pub fn d3(l: &mut [(i32, Dot); 2]) { let (n, d) = &mut l[0]; *n += 1; d.x += 1; 
   #[test] fn d2() { let mut l = vec![[1, 2]]; super::d2(&mut l); assert_eq!(l, [[9, 2], [1, 3], [1, 2]]); }
   #[test] fn d3() { let mut l = [(1, Dot { x: 1, y: 2 }), (5, Dot { x: 3, y: 4 })]; super::d3(&mut l); assert_eq!(l, [(2, Dot { x: 4, y: 8 }), (5, Dot { x: 40, y: 41 })]); }
 }
+/// `+=` for a text, wherever it is.
+pub mod texts {
+  pub struct Log { pub out: String, pub l: Vec<String>, pub b: Box<String>, pub o: Option<String>, pub t: (String, u8) }
+  pub fn logs(g: &mut Log, x: &String) { g.out += "a"; g.out += x; g.out += &x[1..]; g.l[0] += "b"; *g.b += "c"; *g.l.last_mut().unwrap() += &format!("{}", 5); if let Some(s) = &mut g.o { *s += "d"; } g.t.0 += "e"; for s in &mut g.l { *s += "!"; } let r = &mut g.out; *r += "z"; let mut own = Log { out: String::new(), l: vec![], b: Box::new(String::new()), o: None, t: (String::new(), 0) }; own.out += "q"; *own.b += "r"; own.t.0 += "s"; g.out += &own.out; g.out += &own.b; g.out += &own.t.0; }
+  pub fn cell(c: &std::cell::RefCell<String>, m: &std::sync::Mutex<String>) { *c.borrow_mut() += "1"; *m.lock().unwrap() += "2"; let mut g = m.lock().unwrap(); *g += "3"; }
+  #[cfg(test)] mod tests { use super::*; #[test] fn all() { let mut g = Log { out: "o".into(), l: vec!["l".into(), "m".into()], b: Box::new("b".into()), o: Some("o".into()), t: ("t".into(), 1) }; logs(&mut g, &"xy".to_string()); assert_eq!((&*g.out, &g.l[..], &**g.b, g.o.as_deref(), &*g.t.0), ("oaxyyzqrs", &["lb!".to_string(), "m5!".to_string()][..], "bc", Some("od"), "te"));
+   let c = std::cell::RefCell::new("c".to_string()); let m = std::sync::Mutex::new("m".to_string()); cell(&c, &m); assert_eq!((&**c.borrow(), &**m.lock().unwrap()), ("c1", "m23")); } }
+}

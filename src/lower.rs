@@ -780,6 +780,8 @@ impl<'p> Lw<'p> {
             let r = bx(self.e(&b.right, None));
             // Its number has no address here.
             if self.theirs(&b.left).is_some() { let l = bx(self.e(&b.left, None)); return N::Assign(self.place(&b.left), bx(N::Bin(op, l, r))); }
+            // `*text += "more"`: nobody has to make the whole text again.
+            if !matches!(&*b.left, Expr::Path(_)) && self.known.get(&(crate::sure::start(b), crate::sure::finish(b))).map_or(false, |s| s.path == "<std::string::String as std::ops::AddAssign<&str>>::add_assign") { return N::Method(bx(self.raw(&b.left)), crate::eval::M::push_str, Rc::from("push_str"), vec![*r], None, Who::is(To::Std)); }
             return N::OpAssign(op, self.place(&b.left), r);
         }
         let cmp = matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
