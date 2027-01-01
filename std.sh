@@ -12,6 +12,8 @@
 # takes some minutes. The folder is `target/std`.
 cd "$(dirname "$0")"; ROOT=$PWD; only=$1; bad=0
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-stable}
+# Nothing is edited here, and that would be gigabytes.
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
 one() { # NAME AT_LEAST MAKE..: writes the crate, compiles it, compares
   local D=$ROOT/target/std/$1 T=$(mktemp -d) least=$2 B skip code r; shift 2; mkdir -p $D/src
   ( cd demo/matrix; cp Cargo.toml Cargo.lock *.py *.txt $D/; cp src/kinds.rs src/main.rs $D/src/ )

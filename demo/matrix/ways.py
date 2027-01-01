@@ -170,7 +170,7 @@ for i, (k, (ty, a, b, ops)) in enumerate(KINDS.items()):
         show = 'let mut l: Vec<_> = c.iter().collect(); l.sort_by_key(|x| *x.0); format!("{l:?}")' if of.startswith('HashMap') else 'format!("{c:?}")'
         for o, do in ops.items():
             n += 2
-            fns += f'pub fn {w}_{o}(c: &mut {of}) {{ let r = {get}; {do} }}\npub fn {w}_{o}_own() -> {of} {{ let mut o: {of} = {make}; let c = &mut o; let r = {get}; {do} o }}\n'
+            fns += f'pub fn {w}_{o}(c: &mut {of}) {{ let r = {get}; {do} }}\npub fn {w}_{o}_own() -> {of} {{ let mut all: {of} = {make}; let c = &mut all; let r = {get}; {do} all }}\n'
             run += f'    t.one("c{i}::{w}_{o}", || {{ let mut c: {of} = {make}; {w}_{o}(&mut c); {show} }});\n    t.one("c{i}::{w}_{o}_own", || {{ let c = {w}_{o}_own(); {show} }});\n'
     open(f'{D}/src/c{i}.rs', 'w').write(TYPES + fns + 'pub fn run(t: &mut Told) {\n' + run + '}\n'); mods.append(f'c{i}')
 open(D + '/src/lib.rs', 'w').write('pub mod kinds;\n' + ''.join(f'pub mod {m};\n' for m in mods) + 'pub fn all(t: &mut kinds::Told) { ' + ' '.join(f'{m}::run(t);' for m in mods) + ' }\n')
