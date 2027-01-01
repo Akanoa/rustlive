@@ -20,7 +20,7 @@ thread_local! {
     static LEFT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// The way home from here.
     static HOME: Cell<Option<Home>> = const { Cell::new(None) };
-    static FREE: RefCell<Vec<(DefaultStack, Told)>> = const { RefCell::new(vec![]) };
+    static FREE: RefCell<Vec<DefaultStack>> = const { RefCell::new(vec![]) };
     static TAKEN: Cell<usize> = const { Cell::new(0) };
 }
 pub fn first() { FREE.with(|_| {}); }
@@ -34,35 +34,22 @@ struct Was((usize, usize), (usize, usize), Option<Home>);
 impl Was { fn now(on: (usize, usize), left: (usize, usize), home: Option<Home>) -> Was { Was(ON.with(|x| x.replace(on)), LEFT.with(|x| x.replace(left)), HOME.with(|x| x.replace(home))) } }
 impl Drop for Was { fn drop(&mut self) { ON.with(|x| x.set(self.0)); LEFT.with(|x| x.set(self.1)); HOME.with(|x| x.set(self.2)); } }
 
-/// For as long as this is there, valgrind knows of a stack. Without that it looks for the end of it on its own, reads over
-/// it now and then, and crashes. These are the instructions that it asks for. For the processor they do nothing.
-pub struct Told(usize);
-impl Told { pub fn new((low, high): (usize, usize)) -> Told { Told(tell_valgrind(0x1501, low, high)) } }
-impl Drop for Told { fn drop(&mut self) { tell_valgrind(0x1502, self.0, 0); } }
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn tell_valgrind(what: usize, a: usize, b: usize) -> usize {
-    let (l, mut r) = ([what, a, b, 0, 0, 0], 0usize);
-    unsafe { std::arch::asm!("rol rdi, 3", "rol rdi, 13", "rol rdi, 61", "rol rdi, 51", "xchg rbx, rbx", in("rax") &l, inout("rdx") r) }; r
-}
-#[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-fn tell_valgrind(_: usize, _: usize, _: usize) -> usize { 0 }
-
 /// A stack of ours for as long as it is used.
-struct Taken(Option<(DefaultStack, Told)>);
+struct Taken(Option<DefaultStack>);
 impl Taken {
     fn new() -> Option<Taken> {
         if TAKEN.with(|t| t.get()) >= 24 { return None; }
-        let s = FREE.try_with(|f| f.borrow_mut().pop()).ok().flatten().or_else(|| { let s = DefaultStack::new(STACK).ok()?; let t = Told::new(ends(&s)); Some((s, t)) })?;
+        let s = FREE.try_with(|f| f.borrow_mut().pop()).ok().flatten().or_else(|| DefaultStack::new(STACK).ok())?;
         TAKEN.with(|t| t.set(t.get() + 1)); Some(Taken(Some(s)))
     }
-    fn at(&self) -> (usize, usize) { ends(&self.0.as_ref().unwrap().0) }
+    fn at(&self) -> (usize, usize) { let s = self.0.as_ref().unwrap(); (s.limit().get(), s.base().get()) }
 }
 impl Drop for Taken { fn drop(&mut self) { TAKEN.with(|t| t.set(t.get() - 1)); let s = self.0.take().unwrap(); let _ = FREE.try_with(|f| { let mut f = f.borrow_mut(); if f.len() < 2 { f.push(s); } }); } }
 
 /// Goes on with a stack that has room. `None` if it seems to never end.
 #[cfg(windows)]
 #[inline(never)]
-pub fn roomy<R>(f: impl FnOnce() -> R) -> Option<R> { let mut s = Taken::new()?; let _was = Was::now(s.at(), (0, 0), None); Some(corosensei::on_stack(&mut s.0.as_mut().unwrap().0, f)) }
+pub fn roomy<R>(f: impl FnOnce() -> R) -> Option<R> { let mut s = Taken::new()?; let _was = Was::now(s.at(), (0, 0), None); Some(corosensei::on_stack(s.0.as_mut().unwrap(), f)) }
 /// Runs compiled code.
 #[cfg(windows)]
 #[inline(always)]
