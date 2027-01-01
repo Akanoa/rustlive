@@ -15,3 +15,9 @@ pub fn any<B: Bits>(b: &B) -> u64 { b.bits() }
 pub mod ups { use watched::{Big, Up};
   pub fn a(b: &Big) -> u64 { b.up(3) } pub fn b(b: &Big) -> u64 { Up::up(b.clone(), 3u32) } pub fn c(b: &Big) -> u64 { b.clone().up(3u32) } pub fn d(b: &Big) -> u64 { <&Big as Up<u64>>::up(b, 3) } pub fn e(b: &Big) -> u64 { Big::up(b, 3) }
   #[cfg(test)] mod tests { use super::*; #[test] fn all() { let g = Big(vec![5]); assert_eq!([a(&g), b(&g), c(&g), d(&g), e(&g)], [8, 15, 15, 15000, 8]); } } }
+/// The same for a type of ours: its own method, and that of a trait of others.
+pub mod output { use std::fmt::{self, Write};
+pub struct Output<'a> { pub to: &'a mut (dyn fmt::Write + 'a), pub n: usize }
+impl<'a> Output<'a> { fn target(&mut self) -> &mut dyn fmt::Write { self.n += 100; self.to } pub fn write_str(&mut self, s: &str) -> fmt::Result { fmt::Write::write_str(self, s) } pub fn twice(&mut self, s: &str) -> fmt::Result { self.write_str(s)?; self.to.write_str(s) } }
+impl fmt::Write for Output<'_> { fn write_str(&mut self, s: &str) -> fmt::Result { self.n += s.len(); fmt::Write::write_str(self.target(), s) } } }
+#[cfg(test)] mod more { use super::output::*; #[test] fn of_ours() { let mut t = String::new(); let mut o = Output { to: &mut t, n: 0 }; o.twice("ab").unwrap(); assert_eq!((o.n, &*t), (102, "abab")); } }

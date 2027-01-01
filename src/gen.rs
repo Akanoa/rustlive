@@ -1391,7 +1391,7 @@ impl Gen {
     }
     /// `<ext::Big as Bits>::bits`, and `Big` has another `bits` without any trait, which somebody here calls. By name nobody could tell.
     fn behind_another(&self, path: &str) -> bool {
-        let Some((t, _, m)) = as_trait(path) else { return false }; let of = behind(t).trim_start_matches("mut "); if !of.contains("::") || ["std::", "core::", "alloc::", "dyn ", "(dyn ", "impl "].iter().any(|s| of.starts_with(s)) { return false; }
+        let Some((t, _, m)) = as_trait(path) else { return false }; let of = behind(t).trim_start_matches("mut "); if !of.contains("::") || self.is_app(of) || ["std::", "core::", "alloc::", "dyn ", "(dyn ", "impl "].iter().any(|s| of.starts_with(s)) { return false; }
         self.traitless.get_or_init(|| self.calls.iter().filter(|c| !c.path.starts_with('<')).filter_map(|c| c.path.rsplit_once("::")).map(|(t, n)| (crate::sure::last(t).to_string(), n.to_string())).collect()).contains(&(crate::sure::last(t).to_string(), last_seg(m).to_string()))
     }
     fn own_abroad(&self, path: &str) -> Option<String> {
