@@ -7,15 +7,14 @@ cd "$(dirname "$0")/demo/tricky"; T=$(mktemp -d)
 export T B=$(sed -n 's/.*Executable .*(\(.*\))$/\1/p' $T/build | tail -1)
 [ -x "$B" ] || { cat $T/build; echo "no program with the tests"; exit 1; }
 export LIVE=all LIVE_QUIET=1 LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take
-run() { local to=$1; shift; valgrind --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$to" 2>&1; ! grep -aq "INTERNAL ERROR" "$to"; }
 some() {
-    # Valgrind 3.26 itself crashes with several threads now and then, while it writes down where something was allocated. It
-    # does so for the same tests together each time, but not for each of them alone. So then each gets a program of its own.
-    run "$T/log.$$" "$@" && return
-    echo "valgrind crashed, so each of these alone: $*"; rm "$T/log.$$"; local n=0
-    for t in "$@"; do n=$((n + 1)); run "$T/log.$$.$n" "$t" || { echo "valgrind crashed: $t"; grep -a -A40 "INTERNAL ERROR" "$T/log.$$.$n" | cut -c1-200; }; done
+    # Valgrind 3.26 crashes now and then with several threads, while it writes down from where something was allocated. Then
+    # the same once more without that: what was freed is still noticed, only not who had it.
+    for keep in alloc-and-free none; do
+        valgrind --keep-stacktraces=$keep --error-limit=no --num-callers=30 $B --test-threads=1 --exact "$@" > "$T/log.$$" 2>&1
+        grep -aq "INTERNAL ERROR" "$T/log.$$" || break; echo "valgrind crashed ($keep): $*" | cut -c1-200; grep -a -A30 "INTERNAL ERROR" "$T/log.$$" | cut -c1-200
+    done
 }
-export -f run
 export -f some
 # `PART=1/2` takes every second one, for two machines.
 at=${PART:-1/1}
