@@ -14,6 +14,8 @@ changed. Everything else, including every crate you depend on, stays compiled.
     cargo build --release
     ./target/release/rustlive hybrid path/to/your/crate run
 
+`./target/release/rustlive watch hybrid path/to/your/crate` is the same command.
+
 Then edit any source file. In a workspace, name the crate with the program:
 every crate of the workspace that it uses can be edited as well. If an edit needs something that was never
 compiled before, rustlive compiles only that and loads it into the running app,
@@ -357,6 +359,8 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
   built again.
 - Loading code into the running app works on x86-64 Linux only, and with
   `hybrid ... run`. Without that, the app is built again.
+- Bare `run`, `test`, and `watch` cannot call functions from other crates. Use
+  `hybrid` mode for programs that do.
 - A program needs its `main.rs` or `lib.rs` in a folder of its own. Without a library,
   a `main` that a macro makes (`#[launch]`) keeps single functions from being compiled.
 - New source files are only seen by the next build.

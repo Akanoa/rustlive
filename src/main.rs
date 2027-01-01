@@ -22,6 +22,8 @@ fn ms(d: Duration) -> f64 { d.as_secs_f64() * 1e3 }
 
 enum Goal { Main, Test, Call(String) }
 
+fn unsupported(s: String, testing: bool) -> String { let hint = if s.contains("(not in this crate)") { format!("; bare mode cannot call other crates, use `rustlive hybrid <crate dir> {}` instead", if testing { "test" } else { "run" }) } else { String::new() }; format!("NOT SUPPORTED BY RUSTLIVE: {s}{hint}") }
+
 /// Runs the goal; returns true when everything passed.
 fn go(i: &mut In, goal: &Goal) -> bool {
     let tests: Vec<u32> = match goal {
@@ -36,7 +38,7 @@ fn go(i: &mut In, goal: &Goal) -> bool {
         let r = i.call(t, vec![]);
         let out = std::mem::take(&mut i.out);
         if !testing { print!("{out}"); }
-        let msg = match r { Ok(value::V::D(d)) if d.tid == value::RESULT && d.var.get() == 1 => Some(format!("Error: {:?}", eval::Dbg(&d.f.borrow()[0], &i.p))), Ok(_) => None, Err(e) => match *e { Ctl::Exit(0) => None, Ctl::Exit(c) => Some(format!("exit code {c}")), Ctl::Panic(s) => Some(format!("panicked: {s}")), Ctl::Unsupported(s) => Some(format!("NOT SUPPORTED BY RUSTLIVE: {s}")), _ => Some("stray control flow".into()) } };
+        let msg = match r { Ok(value::V::D(d)) if d.tid == value::RESULT && d.var.get() == 1 => Some(format!("Error: {:?}", eval::Dbg(&d.f.borrow()[0], &i.p))), Ok(_) => None, Err(e) => match *e { Ctl::Exit(0) => None, Ctl::Exit(c) => Some(format!("exit code {c}")), Ctl::Panic(s) => Some(format!("panicked: {s}")), Ctl::Unsupported(s) => Some(unsupported(s, testing)), _ => Some("stray control flow".into()) } };
         if let Some(m) = msg { fails += 1; if testing { println!("test {} ... FAILED\n  {}", i.p.fns[t as usize].key, m.replace('\n', "\n  ")); } else { let _ = std::io::stdout().flush(); eprintln!("{m}"); } }
     }
     if testing { println!("test result: {}. {} passed; {fails} failed", if fails == 0 { "ok" } else { "FAILED" }, tests.len() - fails); }
@@ -218,10 +220,21 @@ fn hybrid(a: &[String]) -> i32 {
     cargo(&ws, &a[1..], &keep).status().map_or(1, |s| s.code().unwrap_or(1))
 }
 
+fn watch_hybrid(a: &[String]) -> Option<Vec<String>> {
+    if a.first()?.as_str() != "watch" || a.get(1)?.as_str() != "hybrid" { return None; }
+    let mut h = vec![a.get(2)?.clone(), "run".into()];
+    h.extend(a.iter().skip(3).cloned());
+    Some(h)
+}
+
 fn real() -> i32 {
     let _ = t0();
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().map(|s| s.as_str()) == Some("hybrid") { return hybrid(&a[1..]); }
+    if a.first().map(|s| s.as_str()) == Some("watch") && a.get(1).map(|s| s.as_str()) == Some("hybrid") {
+        let Some(h) = watch_hybrid(&a) else { eprintln!("usage: rustlive watch hybrid <crate dir> [args...]"); return 2; };
+        return hybrid(&h);
+    }
     let mut goal = Goal::Main;
     if let Some(k) = a.iter().position(|x| x == "--call") { goal = Goal::Call(a[k + 1].clone()); a.drain(k..k + 2); }
     if a.len() < 2 || !matches!(a[0].as_str(), "run" | "test" | "watch" | "watch-test") { eprintln!("usage: rustlive run|test|watch|watch-test <file or src dir>... [--call EXPR]"); return 2; }
@@ -266,3 +279,24 @@ fn real() -> i32 {
     }
 }
 fn main() { if let Some(r) = rustlive::wrap::called() { std::process::exit(r); } std::process::exit(std::thread::Builder::new().stack_size(4 << 30).spawn(real).unwrap().join().unwrap_or(101)); }
+
+#[cfg(test)]
+mod tests {
+    use super::{unsupported, watch_hybrid};
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn external_call_points_to_hybrid() {
+        assert_eq!(unsupported("`env_logger::Env::default` (not in this crate)".into(), false), "NOT SUPPORTED BY RUSTLIVE: `env_logger::Env::default` (not in this crate); bare mode cannot call other crates, use `rustlive hybrid <crate dir> run` instead");
+        assert!(unsupported("`env_logger::Env::default` (not in this crate)".into(), true).ends_with("`rustlive hybrid <crate dir> test` instead"));
+        assert_eq!(unsupported("raw pointer".into(), false), "NOT SUPPORTED BY RUSTLIVE: raw pointer");
+    }
+
+    #[test]
+    fn watch_hybrid_adds_run() {
+        assert_eq!(watch_hybrid(&args(&["watch", "hybrid", "."])), Some(args(&[".", "run"])));
+        assert_eq!(watch_hybrid(&args(&["watch", "hybrid", ".", "--", "once"])), Some(args(&[".", "run", "--", "once"])));
+        assert_eq!(watch_hybrid(&args(&["watch", "hybrid"])), None);
+        assert_eq!(watch_hybrid(&args(&["watch", "."])), None);
+    }
+}

@@ -11,6 +11,7 @@ for f in misc cpu; do
 done
 (cd calc && cargo run -q 2>/dev/null) > $T/calc.n; $R run calc/src/main.rs > $T/calc.r; diff $T/calc.n $T/calc.r && echo "calc: same" || wrong calc
 $R test calc/src/main.rs > $T/calc.t 2>&1; result "calc, its tests" $T/calc.t
+(cd .. && cargo test --bin rustlive) > $T/unit.t 2>&1 && echo "rustlive unit tests: ok" || { wrong "rustlive unit tests"; tail -40 $T/unit.t; }
 # Everything that went wrong once: compiled by rustlive, then interpreted.
 rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*/rejected.txt
 all() { LIVE=all "$@"; }
