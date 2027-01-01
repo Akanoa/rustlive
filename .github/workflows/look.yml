@@ -1,0 +1,13 @@
+name: look
+on: { push: { branches: [look-valgrind] } }
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: sudo apt-get update -q && sudo apt-get install -qy valgrind valgrind-dbg gdb || sudo apt-get install -qy valgrind
+      - run: cargo build --release
+      - run: bash look.sh
