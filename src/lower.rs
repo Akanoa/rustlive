@@ -1170,7 +1170,7 @@ impl<'p> Lw<'p> {
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
         // `l[1..][0].push(4)`
-        let r = if Self::is_place(on) && matches!(r, N::Index(..) | N::Field(..)) && self.known.get(&(place, (0, 0))).map_or(true, |s| s.params.first().map_or(true, |p| p.starts_with("&mut ") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ")))) { self.parts_in(r) } else { r };
+        let r = if Self::is_place(on) && matches!(r, N::Index(..) | N::Field(..)) && self.known.get(&(place, (0, 0))).map_or(crate::eval::changes(&name), |s| s.params.first().map_or(false, |p| p.starts_with("&mut ") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ")))) { self.parts_in(r) } else { r };
         // rustc says whether it only looks. Where it says nothing, a new one is never wrong.
         let looks = match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with('&') && !crate::sure::lends(p)), None => false };
         let r = if looks { self.seen(r) } else { r };
