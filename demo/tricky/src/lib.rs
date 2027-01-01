@@ -17,6 +17,7 @@ mod asked;
 mod behind;
 pub mod consts;
 pub mod copies;
+#[allow(unused)] pub mod clones;
 pub mod over;
 pub mod spelled;
 pub mod bound;
