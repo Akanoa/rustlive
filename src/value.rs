@@ -47,6 +47,8 @@ impl T {
 }
 
 /// What `!0` is depends on its type: all the bits that there are.
+/// The name of a type of whole numbers, also of one with 128 bits.
+pub fn int(name: &str) -> bool { T::parse(name).is_some() || crate::wide::is(name) }
 impl V { #[inline] pub fn typed(&mut self, t: T) { if let V::Int(n, k @ T::Lit) = self { *k = t; if *n < 0 { *n = t.wrap(*n as i128); } } } }
 #[derive(Clone)]
 pub enum V {
@@ -54,6 +56,8 @@ pub enum V {
     Bool(bool),
     Char(char),
     Int(i64, T),
+    /// The two types that have 128 bits.
+    W(Rc<crate::wide::Wide>),
     F(f64),
     /// Every step with one of these is rounded, so it is not an `f64` that is printed shorter.
     F32(f32),
@@ -1093,7 +1097,7 @@ impl Drop for Given { fn drop(&mut self) { GIVEN.with(|g| g.set(g.get() - 1)); }
 pub fn same(new: &V, old: &V) -> bool {
     match (new, old) {
         (V::Unit, V::Unit) => true,
-        (V::Int(a, _), V::Int(b, _)) => a == b, (V::Bool(a), V::Bool(b)) => a == b, (V::Char(a), V::Char(b)) => a == b, (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F32(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F(b)) | (V::F(b), V::F32(a)) => a.to_bits() == (*b as f32).to_bits(),
+        (V::Int(a, _), V::Int(b, _)) => a == b, (V::W(a), V::W(b)) => a == b, (V::Bool(a), V::Bool(b)) => a == b, (V::Char(a), V::Char(b)) => a == b, (V::F(a), V::F(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F32(b)) => a.to_bits() == b.to_bits(), (V::F32(a), V::F(b)) | (V::F(b), V::F32(a)) => a.to_bits() == (*b as f32).to_bits(),
         (V::Str(_) | V::S(_), V::Str(_) | V::S(_)) => str_of(new) == str_of(old),
         (V::Range(a), V::Range(b)) => a.2 == b.2 && same(&a.0, &b.0) && same(&a.1, &b.1),
         _ => false,
@@ -1118,6 +1122,8 @@ pub enum Cut { Lines, White, At(V) }
 pub enum It {
     Range(i64, i64, T),
     RevRange(i64, i64, T),
+    /// The same with 128 bits, and if it is that from the back.
+    Wide(crate::wide::Wide, crate::wide::Wide, bool),
     Arr(Rc<Arr>, usize, bool),
     Own(VecDeque<V>),
     Chars(Str, usize),
@@ -1227,7 +1233,7 @@ pub fn plainly<X>(f: impl FnOnce() -> X) -> Option<X> { let was = ODD.with(|o| o
 pub fn ranked(k: &V) { let k = if let V::Ext(x) = k { x.open() } else { Some(k.clone()) }; if let Some(V::D(d)) = k { if way(d.tid, crate::prog::ORD | crate::prog::NO_ORD) && !way(d.tid, crate::prog::FULL_ORD) { ODD.with(|o| o.set((true, o.get().1, true))); } } }
 /// Is this a key that a map of ours would not find, or not have in its place?
 pub fn own_key(k: &V, sorted: bool) -> bool {
-    if matches!(k, V::Int(..) | V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_)) { return false; }
+    if matches!(k, V::Int(..) | V::W(_) | V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_)) { return false; }
     plainly(|| { if sorted { ranked(k); } let k = K(k.clone()); let _ = k.cmp(&k); }).is_none()
 }
 /// The order of two values, if all of it is derived.
@@ -1250,6 +1256,7 @@ impl Drop for Calm { fn drop(&mut self) { SORTS.with(|s| s.set(self.sorts)); SAM
 pub fn cmp_v(a: &V, b: &V) -> Ordering {
     match (a, b) {
         (V::Int(x, t), V::Int(y, u)) => if t.big() || u.big() { (*x as u64).cmp(&(*y as u64)) } else { x.cmp(y) },
+        (V::W(x), y) if x.with(y).is_some() => x.with(y).map_or(Ordering::Less, |y| x.order(y)), (V::Int(..), V::W(_)) => cmp_v(b, a).reverse(),
         (V::F32(x), V::F(y)) => cmp_v(&V::F32(*x), &V::F32(*y as f32)), (V::F(x), V::F32(y)) => cmp_v(&V::F32(*x as f32), &V::F32(*y)),
         (V::F32(x), V::F32(y)) => cmp_v(&V::F(*x as f64), &V::F(*y as f64)),
         (V::F(x), V::F(y)) => x.partial_cmp(y).unwrap_or_else(|| { if asks_same() { return Ordering::Less; } ODD.with(|o| o.set((true, o.get().1, true))); Ordering::Less }),
@@ -1361,7 +1368,7 @@ impl It {
         let b = |i: &Box<It>| Box::new(i.dup());
         match self {
             It::Range(a, e, t) => It::Range(*a, *e, *t),
-            It::RevRange(a, e, t) => It::RevRange(*a, *e, *t),
+            It::RevRange(a, e, t) => It::RevRange(*a, *e, *t), It::Wide(a, e, r) => It::Wide(*a, *e, *r),
             It::Arr(a, i, m) => It::Arr(a.clone(), *i, *m),
             It::Own(q) => It::Own(q.clone()),
             It::Chars(s, i) => It::Chars(s.clone(), *i), It::Indices(s, i) => It::Indices(s.clone(), *i), It::Parts(s, i, c) => It::Parts(s.clone(), *i, c.clone()),

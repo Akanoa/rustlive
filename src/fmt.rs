@@ -10,7 +10,7 @@ impl fmt::Debug for Dbg<'_> {
         match self.0 {
             V::Unit => f.write_str("()"),
             V::Bool(b) => fmt::Debug::fmt(b, f), V::Char(c) => fmt::Debug::fmt(c, f), V::F(x) => fmt::Debug::fmt(x, f), V::F32(x) => fmt::Debug::fmt(x, f),
-            V::Int(x, t) => if t.big() { fmt::Debug::fmt(&(*x as u64), f) } else { fmt::Debug::fmt(x, f) },
+            V::Int(x, t) => if t.big() { fmt::Debug::fmt(&(*x as u64), f) } else { fmt::Debug::fmt(x, f) }, V::W(x) => match **x { crate::wide::Wide::I(x) => fmt::Debug::fmt(&x, f), crate::wide::Wide::U(x) => fmt::Debug::fmt(&x, f) },
             V::Str(s) => fmt::Debug::fmt(&**s, f), V::S(s) => fmt::Debug::fmt(s.borrow().as_str(), f),
             // Not while the list is held: compiled code prints what is in there, and everything that waits is written back before.
             V::A(a) => { let l = a.v.borrow().clone(); f.debug_list().entries(l.iter().map(|v| Dbg(v, p))).finish() }
@@ -44,7 +44,7 @@ fn asked(x: &dyn fmt::Display, s: &Spec, w: Option<usize>, p: Option<usize>, out
 struct As<'a>(&'a V, bool, char, &'a Prog);
 impl As<'_> {
     fn can(v: &V, debug: bool, kind: char) -> bool {
-        match kind { _ if debug => kind == ' ', ' ' => matches!(v, V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_) | V::Int(..) | V::F(_) | V::F32(_)), 'e' | 'E' => matches!(v, V::Int(..) | V::F(_) | V::F32(_)), 'x' | 'X' | 'b' | 'o' => matches!(v, V::Int(..)), _ => false }
+        match kind { _ if debug => kind == ' ', ' ' => matches!(v, V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_) | V::Int(..) | V::W(_) | V::F(_) | V::F32(_)), 'e' | 'E' => matches!(v, V::Int(..) | V::W(_) | V::F(_) | V::F32(_)), 'x' | 'X' | 'b' | 'o' => matches!(v, V::Int(..) | V::W(_)), _ => false }
     }
 }
 impl fmt::Display for As<'_> {
@@ -56,6 +56,7 @@ impl fmt::Display for As<'_> {
             V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => real!(x), V::F32(x) => real!(x),
             // A negative number shows the bits that its type has.
             V::Int(x, t) => match (t.big(), t.bits()) { (true, _) => way!(&(*x as u64)), (_, 8) if *x < 0 => way!(&(*x as i8)), (_, 16) if *x < 0 => way!(&(*x as i16)), (_, 32) if *x < 0 => way!(&(*x as i32)), _ => way!(x) },
+            V::W(x) => match **x { crate::wide::Wide::I(x) => way!(&x), crate::wide::Wide::U(x) => way!(&x) },
             _ => Err(fmt::Error),
         }
     }
@@ -123,7 +124,7 @@ impl In {
         let known = ours || number.is_some() || matches!(t, Type::Slice(_) | Type::Array(_) | Type::Tuple(_)) || matches!(n.as_str(), "f64" | "f32" | "bool" | "char" | "str" | "String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Option" | "Result" | "Ordering");
         if !known { return None; }
         match &v {
-            V::Int(_, crate::value::T::Lit) => if number.is_some() { None } else { Some(false) }, V::Int(_, k) => Some(number == Some(*k)),
+            V::Int(_, crate::value::T::Lit) => if number.is_some() { None } else { Some(false) }, V::Int(_, k) => Some(number == Some(*k)), V::W(x) => Some(x.name() == n),
             V::F(_) => if n == "f32" { None } else { Some(n == "f64") }, V::F32(_) => Some(n == "f32"), V::Bool(_) => Some(n == "bool"), V::Char(_) => Some(n == "char"), V::Str(_) | V::S(_) => Some(n == "str" || n == "String"),
             V::A(a) => match &t { Type::Slice(s) => self.looks(m, &s.elem, any, a.v.borrow().first()?), Type::Array(s) => self.looks(m, &s.elem, any, a.v.borrow().first()?), _ if n == "Vec" || n == "VecDeque" => part(0, a.v.borrow().first()), _ => Some(false) },
             V::M(l) if l.set == n.ends_with("Set") && (n.ends_with("Set") || n.ends_with("Map")) => { let l = l.m.borrow(); let (k, v) = l.iter().next()?; match part(0, Some(&k.0)) { Some(true) if n.ends_with("Map") => part(1, Some(v)), r => r } }
@@ -154,7 +155,7 @@ impl In {
         if debug { let v = self.dressed(&v, f.alternate())?.unwrap_or(v); return Ok(fmt::Debug::fmt(&Dbg(&v, &self.p), f)); }
         Ok(match &v {
             V::Str(s) => fmt::Display::fmt(&**s, f), V::S(s) => fmt::Display::fmt(s.borrow().as_str(), f), V::Char(c) => fmt::Display::fmt(c, f), V::Bool(b) => fmt::Display::fmt(b, f), V::F(x) => fmt::Display::fmt(x, f), V::F32(x) => fmt::Display::fmt(x, f),
-            V::Int(x, t) => if t.big() { fmt::Display::fmt(&(*x as u64), f) } else { fmt::Display::fmt(x, f) },
+            V::Int(x, t) => if t.big() { fmt::Display::fmt(&(*x as u64), f) } else { fmt::Display::fmt(x, f) }, V::W(x) => fmt::Display::fmt(&**x, f),
             v => { let mut s = String::new(); self.show(v, &mut s)?; f.write_str(&s) }
         })
     }
@@ -168,7 +169,7 @@ impl In {
     pub fn show(&mut self, v: &V, out: &mut String) -> R<()> {
         match v {
             V::Str(s) => out.push_str(s), V::S(s) => out.push_str(&s.borrow()), V::Char(c) => out.push(*c),
-            V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::F(x) => { let _ = write!(out, "{x}"); } V::F32(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
+            V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::W(x) => { let _ = write!(out, "{x}"); } V::F(x) => { let _ = write!(out, "{x}"); } V::F32(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
             V::Ext(x) => { if !x.show(false, out) { return un(format!("Display for {}", x.vt.rust())); } }
             V::D(d) if d.tid == ERROR => { let x = d.f.borrow()[0].clone(); return self.show(&x, out); }
             V::It(i) => { let mut c = i.borrow().dup(); while let Some(x) = self.next(&mut c)? { self.show(&x, out)?; } }

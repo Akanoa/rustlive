@@ -90,7 +90,7 @@ pub fn calls(path: &str, args: &str, a: &[V]) -> bool {
     !quiet || changes(args) && a.iter().any(outside)
 }
 fn changes(args: &str) -> bool { args.contains("mut ") || args.contains("RefCell") || args.contains("sync :: ") && !args.contains("Arc") }
-fn std_path(p: &str) -> bool { ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s)) || p.split("::").next().map_or(false, |f| T::parse(f).is_some() || matches!(f, "f32" | "f64" | "bool" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "Box" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "BinaryHeap" | "Rc" | "Arc" | "RefCell" | "Cow")) }
+fn std_path(p: &str) -> bool { ["std::", "core::", "alloc::"].iter().any(|s| p.starts_with(s)) || p.split("::").next().map_or(false, |f| crate::value::int(f) || matches!(f, "f32" | "f64" | "bool" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "Box" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque" | "BinaryHeap" | "Rc" | "Arc" | "RefCell" | "Cow")) }
 /// Something of `std` that others can notice.
 fn noisy(p: &str) -> bool {
     let last = p.rsplit("::").next().unwrap_or(p); let last = last.split('<').next().unwrap();

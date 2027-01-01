@@ -183,7 +183,7 @@ impl In {
             M::clone => return Ok(r0),
             M::to_owned => return Ok(string(&*str_of(&r0).unwrap())),
             M::to_string => { let mut s = String::new(); self.show(&r0, &mut s)?; return Ok(string(s)); }
-            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(own_text(r0)); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if T::parse(&t).is_some() || t == "f64" { return self.cast(r0, &t); } return Ok(if t == "Cow" { r0 } else { own_text(r0) }); }
+            M::into => { let t = h.map(|h| self.wanted(h)).unwrap_or_default(); if self.p.froms.contains_key(&t) || t == "String" || t == "Error" { return self.conv(&t, r0); } if t.is_empty() || t == "?" { return Ok(own_text(r0)); } if let V::D(d) = &r0 { if d.tid > ERROR && t != "Box" && self.type_name(&r0).rsplit("::").next() != t.rsplit("::").next() { return un(format!("turning {} into {t}", self.type_name(&r0))); } } if crate::value::int(&t) || t == "f64" { return self.cast(r0, &t); } return Ok(if t == "Cow" { r0 } else { own_text(r0) }); }
             M::borrow | M::as_ref | M::as_mut | M::borrow_mut | M::as_deref | M::as_deref_mut | M::as_slice | M::by_ref => return Ok(r),
             M::eq | M::ne | M::cmp if matches!(r0, V::It(_)) => { let own = self.to_it(r0, false)?; return self.finish_iter(own, m, &mut a, h, name); }
             M::eq | M::ne => { let b = self.d(a.remove(0)); let e = self.eq(&r0, &b)?; return Ok(V::Bool(e == (m == M::eq))); }
@@ -200,6 +200,7 @@ impl In {
         let put = matches!(me, V::Ext(_)) && a.iter().any(crate::value::lends);
         let res = match &r0 {
             V::Int(x, t) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.int(*x, *t, m, &a)? }
+            V::W(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); match x.method(m, &a)? { Ok(v) => v, Err(op) => return overflow(op) } }
             V::F32(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.small(*x, m, &a)? }
             V::F(x) => { a.iter_mut().for_each(|v| if v.is_ptr() { *v = self.d(v.clone()) }); self.float(*x, m, &a)? }
             V::Bool(b) => match m { M::then => Some(if *b { some(self.call_v(&a[0], vec![])?) } else { none() }), M::then_some => Some(if *b { some(a.remove(0)) } else { none() }), _ => None },
@@ -408,6 +409,8 @@ impl In {
                     if s.is_empty() { return Ok(Some(e("cannot parse integer from empty string".into()))); }
                     match s.parse::<i128>() { Ok(x) if t.fits(x) => ok(V::Int(x as i64, t)), Ok(x) if x > 0 => e("number too large to fit in target type".into()), Ok(_) if t.signed() => e("number too small to fit in target type".into()), _ => e("invalid digit found in string".into()) }
                 } else { match t.as_str() {
+                    "u128" => match s.parse::<u128>() { Ok(x) => ok(crate::wide::w(crate::wide::Wide::U(x))), Err(x) => e(x.to_string()) },
+                    "i128" => match s.parse::<i128>() { Ok(x) => ok(crate::wide::w(crate::wide::Wide::I(x))), Err(x) => e(x.to_string()) },
                     "f32" => match s.parse::<f32>() { Ok(x) => ok(V::F32(x)), Err(x) => e(x.to_string()) },
                     "f64" => match s.parse::<f64>() { Ok(x) => ok(V::F(x)), Err(x) => e(x.to_string()) },
                     "bool" => match s.parse::<bool>() { Ok(x) => ok(V::Bool(x)), Err(x) => e(x.to_string()) }, "char" => match s.parse::<char>() { Ok(x) => ok(V::Char(x)), Err(x) => e(x.to_string()) }, "String" => ok(string(&*s)),

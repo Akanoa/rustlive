@@ -9,6 +9,7 @@ impl In {
                 match (&a, &b) {
                     (V::Int(a, t), V::Int(b, u)) => It::Range(*a, *b + r.2 as i64, if *t == T::Lit { *u } else { *t }),
                     (V::Int(a, t), V::Unit) => It::Range(*a, i64::MAX, *t),
+                    (V::W(x), y) | (y, V::W(x)) => { let (Some(a), Some(b)) = (x.with(&a), if let V::Unit = y { x.with(&crate::wide::limit(x.name(), "MAX").unwrap_or(V::Unit)) } else { x.with(&b) }) else { return un("iterating this range") }; let Some(b) = (if r.2 { b.next() } else { Some(b) }) else { return un("a range up to the last number there is") }; It::Wide(a, b, false) }
                     (V::Char(a), V::Char(b)) => It::Own((*a..=*b).filter(|c| r.2 || c != b).map(V::Char).collect()),
                     _ => return un("iterating this range"),
                 }
@@ -34,7 +35,7 @@ impl In {
         })
     }
     fn rev(&mut self, i: It) -> R<It> {
-        Ok(match i { It::Range(a, b, t) => It::RevRange(a, b, t), It::RevRange(a, b, t) => It::Range(a, b, t), mut i => { let mut v = self.drain(&mut i)?; v.reverse(); It::Own(v.into()) } })
+        Ok(match i { It::Range(a, b, t) => It::RevRange(a, b, t), It::RevRange(a, b, t) => It::Range(a, b, t), It::Wide(a, b, r) => It::Wide(a, b, !r), mut i => { let mut v = self.drain(&mut i)?; v.reverse(); It::Own(v.into()) } })
     }
     pub fn drain(&mut self, i: &mut It) -> R<Vec<V>> { let mut v = vec![]; while let Some(x) = self.next(i)? { v.push(x); } Ok(v) }
     fn test(&mut self, f: &V, x: V) -> R<bool> { match self.call_v(f, vec![x])? { V::Bool(b) => Ok(b), v => match self.d(v) { V::Bool(b) => Ok(b), _ => un("predicate") } } }
@@ -42,7 +43,7 @@ impl In {
     pub fn next(&mut self, i: &mut It) -> R<Option<V>> {
         Ok(match i {
             It::Range(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
-            It::RevRange(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
+            It::RevRange(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None }, It::Wide(a, b, back) => a.step(b, *back),
             It::Arr(a, k, m) => { if let Some(x) = a.v.get(*k) { *k += 1; Some(if *m && !x.is_obj() && !x.is_ptr() { V::PIdx(a.clone(), *k as u32 - 1) } else { x }) } else { None } }
             It::Own(q) => q.pop_front(),
             It::Chars(s, k) => match s[*k..].chars().next() { Some(c) => { *k += c.len_utf8(); Some(V::Char(c)) } None => None },
@@ -91,7 +92,7 @@ impl In {
     /// How many are left, of one that knows.
     pub fn left(i: &It) -> Option<usize> {
         Some(match i {
-            It::Range(a, b, _) | It::RevRange(a, b, _) => (b - a).max(0) as usize, It::Own(q) => q.len(), It::Arr(a, k, _) => a.v.len().saturating_sub(*k),
+            It::Range(a, b, _) | It::RevRange(a, b, _) => (b - a).max(0) as usize, It::Wide(a, b, _) => a.left(*b), It::Own(q) => q.len(), It::Arr(a, k, _) => a.v.len().saturating_sub(*k),
             It::Map(i, _) | It::Inspect(i, _) | It::Enumerate(i, _) | It::Cloned(i) => Self::left(i)?, It::Zip(a, b) => Self::left(a)?.min(Self::left(b)?),
             It::Take(i, n) => Self::left(i)?.min(*n), It::Skip(i, n) => Self::left(i)?.saturating_sub(*n), It::Peek(i, p) => Self::left(i)? + matches!(p, Some(Some(_))) as usize,
             It::StepBy(i, n, first) => { let l = Self::left(i)?; if *first { l.div_ceil(*n) } else { l / n } } It::Dyn(V::It(i)) => Self::left(&i.borrow())?, _ => return None,
@@ -114,13 +115,13 @@ impl In {
     /// The last one that is left. A closure is only asked about what comes out of it.
     pub fn from_end(&mut self, i: &mut It) -> R<Option<V>> {
         fn whose(i: &It) -> &'static str { match i { It::Dyn(V::Ext(x)) => x.vt.rust(), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) => whose(i), It::Dyn(V::It(_)) => "a borrowed one", _ => "this iterator" } }
-        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Parts(_, _, c) => matches!(c, Cut::At(V::Clo(_) | V::FnP(_))), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b),
+        fn asks(i: &It) -> bool { match i { It::Range(..) | It::RevRange(..) | It::Wide(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => false, It::Parts(_, _, c) => matches!(c, Cut::At(V::Clo(_) | V::FnP(_))), It::Enumerate(i, _) | It::Take(i, _) | It::Skip(i, _) | It::StepBy(i, ..) | It::Peek(i, _) | It::Cloned(i) => asks(i), It::Zip(a, b) | It::Chain(a, b, _) => asks(a) || asks(b),
             It::Dyn(V::It(i)) => i.try_borrow().map_or(true, |i| asks(&i)),
             // One of `std` that goes over something that is there.
             It::Dyn(V::Ext(x)) => !["core::slice::iter::", "alloc::vec::into_iter::", "alloc::collections::", "core::str::iter::"].iter().any(|s| x.vt.rust().starts_with(s)), _ => true } }
         Ok(match i {
             It::Range(a, b, t) => if a < b { *b -= 1; Some(V::Int(*b, *t)) } else { None },
-            It::RevRange(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None },
+            It::RevRange(a, b, t) => if a < b { *a += 1; Some(V::Int(*a - 1, *t)) } else { None }, It::Wide(a, b, back) => a.step(b, !*back),
             It::Own(q) => q.pop_back(),
             It::Map(i, f) => match self.from_end(i)? { Some(x) => Some(self.call_v(f, vec![x])?), None => None },
             It::Filter(i, f) => loop { match self.from_end(i)? { Some(x) => if self.test(f, x.clone())? { break Some(x); }, None => break None } },
@@ -161,7 +162,7 @@ impl In {
                 let t = h.map(|h| self.wanted(h)).unwrap_or_default();
                 let op = if m == M::sum { Op::Add } else { Op::Mul };
                 let one = (m == M::product) as i64;
-                let mut acc = if t.starts_with('f') { if t == "f32" { V::F32(one as f32) } else { V::F(one as f64) } } else { V::Int(one, T::parse(&t).unwrap_or(T::Lit)) };
+                let mut acc = if t.starts_with('f') { if t == "f32" { V::F32(one as f32) } else { V::F(one as f64) } } else { let mut v = V::Int(one, T::parse(&t).unwrap_or(T::Lit)); crate::wide::typed(&mut v, &t); v };
                 // Into an `Option` or a `Result`: up to the first one that has nothing to add.
                 let (mut wrap, mut first) = (match t.as_str() { "Option" => Some(some as fn(V) -> V), "Result" => Some(ok as fn(V) -> V), _ => None }, true);
                 while let Some(x) = self.next(&mut i)? { let mut x = self.d(x);

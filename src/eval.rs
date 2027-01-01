@@ -78,7 +78,7 @@ pub struct In { /** No other one of this thread has it, also after this one is g
 
 /// `"a".into()` is still a `&str` if nobody knew what it is for. Where a `String` was, there
 /// can only be another one.
-fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(_, T::Lit)) => { let mut new = new; new.typed(*t); new } (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
+fn as_was(old: &V, new: V) -> V { match (old, &new) { (V::S(_), V::Str(s)) => string(&**s), (V::Int(_, t), V::Int(_, T::Lit)) => { let mut new = new; new.typed(*t); new } (V::W(x), V::Int(_, T::Lit)) => { let mut new = new; crate::wide::typed(&mut new, x.name()); new } (V::F32(_), V::F(x)) => V::F32(*x as f32), _ => new } }
 pub fn pn<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Panic(s.into()))) }
 pub fn un<X>(s: impl Into<String>) -> R<X> { Err(Box::new(Ctl::Unsupported(s.into()))) }
 /// Where a number, say, of the interpreter is.
@@ -129,8 +129,19 @@ impl In {
         c
     }
     pub fn call(&mut self, id: u32, args: Vec<V>) -> R { let nb = self.stack.len(); self.stack.extend(args); self.enter(id, nb) }
+    /// `bump(&mut l[0])` after `l.push(1)`: the function says which kind of number that is.
+    fn typed(&mut self, id: u32, nb: usize) -> R<()> {
+        let p = self.p.clone(); let sig = &p.fns[id as usize].sig;
+        for (i, a) in sig.inputs.iter().enumerate() {
+            let Some(v) = self.stack.get(nb + i).filter(|v| points(v)).cloned() else { continue };
+            let syn::FnArg::Typed(a) = a else { continue }; let syn::Type::Reference(r) = &*a.ty else { continue };
+            if let V::Int(n, T::Lit) = self.strip(v.clone()) { let (mut x, t) = (V::Int(n, T::Lit), ty_name(&r.elem)); if let Some(t) = T::parse(&t) { x.typed(t); } else { crate::wide::typed(&mut x, &t); } if !matches!(x, V::Int(_, T::Lit)) { self.write(&v, x)?; } }
+        }
+        Ok(())
+    }
     /// Arguments are already on the stack from `nb` up.
     fn enter(&mut self, id: u32, nb: usize) -> R {
+        if self.live && !self.direct && self.stack[nb..].iter().any(points) { self.typed(id, nb)?; }
         let f = &self.p.fns[id as usize];
         // What `T` is, only its compiled version knows. If the function was edited, that one
         // comes back to us, with the wrappers for this `T`.
@@ -229,7 +240,7 @@ impl In {
                 It::Enumerate(a, _) | It::Take(a, _) | It::Skip(a, _) | It::StepBy(a, ..) | It::Peek(a, _) | It::Cloned(a) => iter(i, a, at, f, deep),
                 It::Zip(a, b) | It::Chain(a, b, _) | It::Cycle(a, b) => { iter(i, a, at, f, deep); iter(i, b, at, f, deep) }
                 It::Dyn(v) | It::RepeatWith(v) | It::FromFn(v) | It::After(_, v) | It::Repeat(v) => clo(i, v, at, f, deep),
-                It::Range(..) | It::RevRange(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => {}
+                It::Range(..) | It::RevRange(..) | It::Wide(..) | It::Arr(..) | It::Own(_) | It::Chars(..) | It::Indices(..) => {}
                 It::Parts(_, _, c) => if let Cut::At(v) = c { clo(i, v, at, f, deep) },
             }
         }
@@ -784,13 +795,18 @@ impl In {
             }
             N::AndAnd(a, b) => V::Bool(self.truth(a)? && self.truth(b)?),
             N::OrOr(a, b) => V::Bool(self.truth(a)? || self.truth(b)?),
-            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
-            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
+            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), V::W(x) => crate::wide::w(x.not()), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
+            N::Neg(a) => match self.evd(a)? { V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::W(x) => match x.neg() { Some(x) => crate::wide::w(x), None => return pn("attempt to negate with overflow") }, V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
             N::ForRange(id, s, a, b, inc, body) => {
                 let (V::Int(a, ta), V::Int(b, tb)) = (match (self.evd(a)?, self.evd(b)?) {
                     (V::Char(a), V::Char(b)) => {
                         let slot = self.base + *s as usize;
                         for c in (a..=b).filter(|c| *inc || *c != b) { self.stack[slot] = V::Char(c); let n = self.temps.len(); let r = self.ev(body); self.release(n); if let Err(e) = r { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } } }
+                        return Ok(V::Unit);
+                    }
+                    (a, b) if matches!(a, V::W(_)) || matches!(b, V::W(_)) => {
+                        let slot = self.base + *s as usize; let mut it = self.to_it(crate::rt::range(a, b, *inc), false)?;
+                        while let Some(x) = self.next(&mut it)? { self.stack[slot] = x; let n = self.temps.len(); let r = self.ev(body); self.release(n); if let Err(e) = r { match *e { Ctl::Break(l, _) if l == *id => break, Ctl::Continue(l) if l == *id => {} e => return Err(Box::new(e)) } } }
                         return Ok(V::Unit);
                     }
                     x => x,
@@ -850,7 +866,7 @@ impl In {
                 if let Some(r) = rest { let r = self.evd(r)?; if let V::D(d) = &r { f.clone_from(&d.f.borrow()); } }
                 for (i, e) in fs {
                     let mut x = self.ev(e)?;
-                    if let V::Int(_, T::Lit) = &x { if let syn::Type::Path(p) = &self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize] { if let Some(t) = p.path.get_ident().and_then(|i| T::parse(&i.to_string())) { x.typed(t); } } }
+                    if let V::Int(_, T::Lit) = &x { if let syn::Type::Path(p) = &self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize] { if let Some(t) = p.path.get_ident().and_then(|i| T::parse(&i.to_string())) { x.typed(t); } else { crate::wide::typed(&mut x, &ty_name(&self.p.types[*t as usize].variants[*v as usize].ftypes[*i as usize])); } } }
                     f[*i as usize] = x;
                 }
                 data(*t, *v, f)
@@ -882,7 +898,7 @@ impl In {
                 let r = self.ev(&code.0);
                 self.base = old; self.stack.truncate(nb);
                 let mut v = r?;
-                if let Some(t) = T::parse(&ty_name(&self.p.globals[i].ty)) { v.typed(t); }
+                if let Some(t) = T::parse(&ty_name(&self.p.globals[i].ty)) { v.typed(t); } else { crate::wide::typed(&mut v, &ty_name(&self.p.globals[i].ty)); }
                 if !fresh { *self.p.globals[i].val.borrow_mut() = Some(v.clone()); } v
             }
             N::Default(t) => return self.default(t),
@@ -953,11 +969,17 @@ impl In {
                     And | Or | Xor => { let r = match op { And => x & y, Or => x | y, _ => x ^ y }; return Ok(V::Int(if t == T::Lit { r } else { t.wrap(r as i128) }, t)); }
                     // `1 << 40` that meets its type later, as in `x |= 1 << n`: all bits are there.
                     Shl if t == T::Lit && (0..64).contains(&y) => return Ok(V::Int(x << y, t)),
+                    // `1 << 100` of something that an edit brought: rustc has not said yet what it is.
+                    Shl if t == T::Lit && (64..128).contains(&y) => return un("a number that may have 128 bits"),
                     Shl => if y as u32 >= t.bits() { return pn("attempt to shift left with overflow") } else { return Ok(V::Int(t.wrap((x as i128) << y), t)) }, Shr => Some(x >> y),
                     Eq => return Ok(V::Bool(x == y)), Ne => return Ok(V::Bool(x != y)), Lt => return Ok(V::Bool(x < y)), Le => return Ok(V::Bool(x <= y)), Gt => return Ok(V::Bool(x > y)), Ge => return Ok(V::Bool(x >= y)),
                 };
                 match r { Some(r) if matches!(t, T::I64 | T::Isize) || t.fits(r as i128) => V::Int(r, t), _ => return overflow(op) }
             }
+            (V::W(x), V::Int(..) | V::W(_)) if matches!(op, Shl | Shr) => { let n = match &b { V::Int(n, _) => u32::try_from(*n).unwrap_or(u32::MAX), V::W(n) => n.count(), _ => 0 }; return match x.shift(op == Shl, n) { Some(v) => Ok(v), None => pn(format!("attempt to shift {} with overflow", if op == Shl { "left" } else { "right" })) }; }
+            (V::Int(..), V::W(n)) if matches!(op, Shl | Shr) => return self.bin(op, a, V::Int(n.count() as i64, T::U32)),
+            (V::W(x), V::Int(..) | V::W(_)) => { let Some(y) = x.with(&b) else { return un("this number") }; return match x.calculate(op, y) { Some(v) => Ok(v), None => overflow(op) }; }
+            (V::Int(..), V::W(y)) => { let Some(x) = y.with(&a) else { return un("this number") }; return match x.calculate(op, **y) { Some(v) => Ok(v), None => overflow(op) }; }
             // A plain `0.5` is whatever it meets.
             (V::F32(x), V::F(y)) => return self.bin(op, V::F32(*x), V::F32(*y as f32)), (V::F(x), V::F32(y)) => return self.bin(op, V::F32(*x as f32), V::F32(*y)),
             (V::F32(x), V::F32(y)) => match op {
@@ -1136,25 +1158,25 @@ impl In {
     }
     fn cast(&mut self, v: V, t: &str) -> R {
         // `n as _`: some number, and nothing says which.
-        if t == "_" && matches!(v, V::Int(..) | V::F(_) | V::F32(_)) { return un("`as _` into something that is not written there"); }
-        /// `d.as_millis()`: 128 bits, which only compiled code calculates with.
-        fn big(x: &Ext) -> Option<i128> { if let Some(n) = x.find::<u128>() { return Some(unsafe { *n } as i128); } x.find::<i128>().map(|n| unsafe { *n }) }
+        if t == "_" && matches!(v, V::Int(..) | V::W(_) | V::F(_) | V::F32(_)) { return un("`as _` into something that is not written there"); }
         // C types, on the platforms we run on.
         let t = match t { "c_int" => "i32", "c_uint" => "u32", "c_long" => "i64", "c_ulong" => "u64", "c_short" => "i16", "c_ushort" => "u16", "c_schar" => "i8", "c_uchar" => "u8", t => t };
         if let Some(t) = T::parse(t) {
             if let V::F32(x) = v { return self.cast(V::F(x as f64), t.name()); }
-            if let V::Ext(x) = &v { if let Some(n) = big(x) { return Ok(V::Int(t.wrap(n), t)); } }
+            if let V::W(x) = &v { return Ok(V::Int(t.wrap(x.bits()), t)); }
             // `self.end as usize`: where a pointer points to.
             if let V::Ext(x) = &v { if x.vt.size == std::mem::size_of::<usize>() && (x.vt.ty)().starts_with('*') { if let Some(p) = x.find_as(x.vt.id) { return Ok(V::Int(t.wrap(unsafe { *(p as *const usize) } as i128), t)); } } }
             return Ok(match &v { V::Int(x, s) => V::Int(t.wrap(s.wide(*x)), t), V::F(f) => { let x = if f.is_nan() { 0 } else { (*f).clamp(t.min() as f64, t.max() as f64) as i128 }; V::Int(x.clamp(t.min(), t.max()) as i64, t) } V::Char(c) => V::Int(t.wrap(*c as i128), t), V::Bool(b) => V::Int(*b as i64, t), V::D(d) if d.tid == ORDERING => V::Int(t.wrap(d.var.get() as i128 - 1), t), V::D(d) => match &self.p.types[d.tid as usize].discs { Some(l) => V::Int(t.wrap(l[d.var.get() as usize] as i128), t), None => return un("`as` on an enum with computed values") }, _ => return un("cast") });
         }
-        if let (V::Ext(x), "f64" | "f32") = (&v, t) { let n = if let Some(n) = x.find::<u128>() { Some(unsafe { *n } as f64) } else { big(x).map(|n| n as f64) }; if let Some(n) = n { return Ok(if t == "f64" { V::F(n) } else { V::F32(n as f32) }); } }
+        if crate::wide::is(t) { if let Some(x) = crate::wide::cast(&v, t) { return Ok(x); } let n = self.cast(v, "i64")?; return match crate::wide::cast(&n, t) { Some(x) => Ok(x), None => un("cast") }; }
+        if let V::W(x) = &v { match t { "f64" => return Ok(V::F(x.float())), "f32" => return Ok(V::F32(x.float32())), _ => {} } }
         Ok(match (t, &v) { ("f64", V::Int(x, s)) => V::F(s.wide(*x) as f64), ("f32", V::Int(x, s)) => V::F32(s.wide(*x) as f32), ("f32", V::F(x)) => V::F32(*x as f32), ("f64", V::F32(x)) => V::F(*x as f64), ("char", V::Int(x, _)) => V::Char(*x as u8 as char), _ => v })
     }
     fn default(&mut self, t: &syn::Type) -> R {
         if let syn::Type::Tuple(t) = t { let mut f = vec![]; for e in &t.elems { f.push(self.default(e)?); } return Ok(if f.is_empty() { V::Unit } else { tuple(f) }); }
         let n = ty_name(t);
         if let Some(t) = T::parse(&n) { return Ok(V::Int(0, t)); }
+        if let Some(x) = crate::wide::cast(&V::Int(0, T::Lit), &n).filter(|_| crate::wide::is(&n)) { return Ok(x); }
         Ok(match n.as_str() {
             "f64" => V::F(0.0), "f32" => V::F32(0.0), "bool" => V::Bool(false), "char" => V::Char('\0'), "String" => string(""), "str" => sstr(""), "Vec" | "VecDeque" => arr(vec![]),
             "HashMap" | "BTreeMap" => map(BTreeMap::new(), false), "HashSet" | "BTreeSet" => map(BTreeMap::new(), true), "Option" => none(),

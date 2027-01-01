@@ -60,11 +60,11 @@ impl Global {
 }
 
 /// Numbers and text, and lists of them.
-fn never_changes(t: &Type) -> bool { match t { Type::Reference(r) => r.mutability.is_none() && never_changes(&r.elem), Type::Array(a) => never_changes(&a.elem), Type::Slice(a) => never_changes(&a.elem), Type::Tuple(t) => t.elems.iter().all(never_changes), Type::Paren(p) => never_changes(&p.elem), Type::Path(p) => p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "str" | "bool" | "char" | "f32" | "f64")), _ => false } }
+fn never_changes(t: &Type) -> bool { match t { Type::Reference(r) => r.mutability.is_none() && never_changes(&r.elem), Type::Array(a) => never_changes(&a.elem), Type::Slice(a) => never_changes(&a.elem), Type::Tuple(t) => t.elems.iter().all(never_changes), Type::Paren(p) => never_changes(&p.elem), Type::Path(p) => p.path.get_ident().map_or(false, |i| crate::value::int(&i.to_string()) || matches!(i.to_string().as_str(), "str" | "bool" | "char" | "f32" | "f64")), _ => false } }
 /// A `static` that holds something the program changes: a counter, a list behind a lock. A second
 /// one, in a function that was compiled alone, would start from the beginning again. What is only
 /// made once, like a `Regex`, may be made twice.
-pub fn has_state(ty: &Type) -> bool { idents(quote::quote!(#ty)).iter().any(|i| !matches!(i.as_str(), "static" | "std" | "core" | "alloc" | "sync" | "cell" | "collections" | "string" | "vec" | "path" | "once_cell" | "regex" | "OnceLock" | "LazyLock" | "OnceCell" | "Lazy" | "Regex" | "RegexSet" | "String" | "str" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet" | "Option" | "Box" | "PathBuf" | "Path" | "bool" | "char" | "f32" | "f64") && crate::value::T::parse(i).is_none()) }
+pub fn has_state(ty: &Type) -> bool { idents(quote::quote!(#ty)).iter().any(|i| !matches!(i.as_str(), "static" | "std" | "core" | "alloc" | "sync" | "cell" | "collections" | "string" | "vec" | "path" | "once_cell" | "regex" | "OnceLock" | "LazyLock" | "OnceCell" | "Lazy" | "Regex" | "RegexSet" | "String" | "str" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet" | "Option" | "Box" | "PathBuf" | "Path" | "bool" | "char" | "f32" | "f64") && !crate::value::int(i)) }
 /// Has it a `static` like that, somewhere inside?
 pub fn keeps_state(b: &Block) -> bool {
     struct S(bool);
@@ -570,7 +570,7 @@ impl Prog {
                 let me = ty_name(&im.self_ty);
                 let blanket = im.generics.type_params().any(|t| t.ident == me.as_str());
                 // `impl From<X> for String`: a std type is not ours to qualify.
-                let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::T::parse(&me).is_some();
+                let std = matches!(me.as_str(), "String" | "str" | "Vec" | "bool" | "char" | "f64" | "f32" | "HashMap" | "BTreeMap" | "HashSet" | "dyn" | "?" | "()") || crate::value::int(&me);
                 // `impl From<X> for ansi_term::Color` is not about our own `Color`.
                 let far = self.far(&im.self_ty);
                 let id = if let Some(f) = far { self.type_id(module, &f) } else if let Some(i) = self.own_at(module, &im.self_ty) { i } else { self.resolve_own(module, &me).unwrap_or_else(|| self.type_id(if std { "" } else { module }, &me)) };

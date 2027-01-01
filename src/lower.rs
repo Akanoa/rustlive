@@ -127,8 +127,14 @@ pub struct CloCode { pub params: Vec<P>, pub body: N, pub nslots: usize, pub sha
 
 #[derive(Clone)]
 struct Loc { name: String, slot: u32, byref: Rc<Cell<bool>>, owned: bool }
-struct Lw<'p> { /** See `Known`. */ moves: std::collections::HashSet<((usize, usize), (usize, usize))>, /** It makes a `Cow`, and to us that is what is in it. */ cow: bool, /** See `Known`. */ refs: std::collections::HashSet<(usize, usize)>, /** See `Known`. */ own: std::collections::HashSet<(usize, usize)>, /** Variables that look like a constant: rustc said so, or it is how a type parameter is called. */ caps: Vec<String>, /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
+struct Lw<'p> { /** See `Known`. */ shapes: std::collections::HashMap<(usize, usize), Type>, /** See `Known`. */ wides: std::collections::HashMap<((usize, usize), (usize, usize)), Type>, /** See `Known`. */ moves: std::collections::HashSet<((usize, usize), (usize, usize))>, /** It makes a `Cow`, and to us that is what is in it. */ cow: bool, /** See `Known`. */ refs: std::collections::HashSet<(usize, usize)>, /** See `Known`. */ own: std::collections::HashSet<(usize, usize)>, /** Variables that look like a constant: rustc said so, or it is how a type parameter is called. */ caps: Vec<String>, /** See `Step`. */ steps: std::collections::HashMap<((usize, usize), (usize, usize)), Vec<Rc<crate::sure::Step>>>, /** What `Self::Output` is, in an `impl`. */ /** Its const parameters. */ numbers: Vec<String>, assoc: Option<Rc<(Type, Option<Path>, Generics, Vec<(String, Type)>)>>, /** Each `*x` that is no `Deref` of a type. */ plain: std::collections::HashSet<((usize, usize), (usize, usize))>, /** Variables that are a `&mut` to a number or the like, by where they are made. */ muts: std::collections::HashSet<(usize, usize)>, /** Variables with an iterator that we made. */ iters: std::collections::HashSet<u32>, /** Is there a part of a list that something changes, in what we are at? */ part: bool, /** How many of those so far. */ parts: usize, /** Variables that are numbers. */ nums: std::collections::HashMap<(usize, usize), Type>, /** What rustc said about places in it. */ known: std::collections::HashMap<((usize, usize), (usize, usize)), Rc<crate::sure::Site>>, at: Vec<(String, (usize, usize))>, key: &'p str, p: &'p Prog, scopes: Vec<Vec<Loc>>, n: u32, me: Option<String>, module: &'p str, /** Its type parameters. */ open: Vec<String>, /** The next call of `std` needs no wrapper. */ mine: bool, /** The last call only gave on what it got. */ same: bool, ret: Option<Type>, loops: Vec<(Option<String>, u32)>, nl: u32, in_or: u32 }
 
+/// A list or so whose parts are written there.
+fn spelled(e: &Expr) -> bool {
+    match e { Expr::Array(_) | Expr::Repeat(_) | Expr::Tuple(_) => true, Expr::Paren(p) => spelled(&p.expr), Expr::Reference(r) => spelled(&r.expr), Expr::Macro(m) => m.mac.path.is_ident("vec"), Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.get_ident().map_or(false, |i| matches!(i.to_string().as_str(), "Some" | "Ok" | "Err"))), _ => false }
+}
+/// `[1u8, 2]`: the others are of the same kind.
+fn suffix<'a>(l: impl IntoIterator<Item = &'a Expr>) -> Option<Type> { l.into_iter().find_map(|e| match e { Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) if !i.suffix().is_empty() => syn::parse_str(i.suffix()).ok(), _ => None }) }
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
 fn fixed(n: &N) -> bool { match n { N::Const(_) | N::Once(..) => true, N::Data(_, _, l) | N::Array(l, _) => l.iter().all(fixed), N::Struct(_, _, l, None) => l.iter().all(|n| fixed(&n.1)), N::Repeat(a, b, _) => fixed(a) && fixed(b), _ => false } }
@@ -143,10 +149,6 @@ fn loose(n: &N) -> bool { match n { N::Not(a) => plain(a) || loose(a), N::Neg(a)
 fn fref(s: &str) -> FieldRef { FieldRef { name: Rc::from(s), cache: Cell::new((u32::MAX, 0)) } }
 fn is_ref(t: &Type) -> bool { matches!(t, Type::Reference(_)) }
 
-/// Our integers have 64 bits. Everything that names a wider type is left to rustc.
-fn wide(t: proc_macro2::TokenStream) -> bool {
-    t.into_iter().any(|t| match t { proc_macro2::TokenTree::Group(g) => wide(g.stream()), proc_macro2::TokenTree::Ident(i) => i == "u128" || i == "i128", proc_macro2::TokenTree::Literal(l) => { let l = l.to_string(); l.ends_with("u128") || l.ends_with("i128") } _ => false })
-}
 /// Everything in it, from the outside in.
 pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
     f(n);
@@ -177,7 +179,7 @@ fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some((**t).clone()) } else { None };
     let k = crate::sure::known(p, f); let open: Vec<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
-    let mut l = Lw { cow: false, moves: k.moves, refs: k.refs, own: k.own, caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { cow: false, shapes: k.shapes, wides: k.wides, moves: k.moves, refs: k.refs, own: k.own, caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
     l.n = f.sig.inputs.len() as u32; let mut mine = vec![];
@@ -202,10 +204,8 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
             }
         }
     }
-    let (sig, b) = (&f.sig, &f.body);
-    let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) }
-        // `Heap(xs)` of an `xs: Vec<u64>` has the room that it came with.
-        else if f.sig.inputs.iter().any(|a| matches!(a, FnArg::Typed(t) if matches!(ty_name(&t.ty).as_str(), "Vec" | "String") && !matches!(&*t.ty, Type::Reference(_)))) && p.book.as_ref().map_or(false, |b| b.asks_room(&f.scope)) { N::Unsupported("a list that it was given, and somebody here asks for the capacity".into()) }
+    // `Heap(xs)` of an `xs: Vec<u64>` has the room that it came with.
+    let body = if f.sig.inputs.iter().any(|a| matches!(a, FnArg::Typed(t) if matches!(ty_name(&t.ty).as_str(), "Vec" | "String") && !matches!(&*t.ty, Type::Reference(_)))) && p.book.as_ref().map_or(false, |b| b.asks_room(&f.scope)) { N::Unsupported("a list that it was given, and somebody here asks for the capacity".into()) }
         else { l.block(&f.body, ret.as_ref()) };
     let small = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if ty_name(&t.ty) == "f32")).map(|a| a.0 as u32).collect();
     let texts = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if matches!(&*t.ty, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))))).map(|a| a.0 as u32).collect();
@@ -229,7 +229,7 @@ fn written(t: proc_macro2::TokenStream) -> Option<String> {
     let mut out = String::new(); go(t, &mut None, &mut out)?; Some(out)
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
-    let mut l = Lw { cow: false, moves: Default::default(), refs: Default::default(), own: Default::default(), caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
+    let mut l = Lw { cow: false, shapes: Default::default(), wides: Default::default(), moves: Default::default(), refs: Default::default(), own: Default::default(), caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
     let n = l.e(&g.expr, Some(&g.ty));
     (n, l.n as usize)
 }
@@ -289,8 +289,8 @@ pub const OF_CLAP: [(&str, &str); 3] = [("crate_version", "CARGO_PKG_VERSION"), 
 /// Functions of `std` that the interpreter has itself. The others are compiled code like any other.
 pub fn has_static(t: &str, f: &str) -> bool {
     matches!((t, f), ("String", "from") | ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("Box" | "Some" | "Cow", "new" | "pin" | "from") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min") | ("process", "exit") | ("char", "from_digit" | "from_u32" | "from") | (_, "default") | ("hint", "black_box") | ("iter", "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors" | "once" | "empty") | ("Cow", "Owned" | "Borrowed") | ("Display", "fmt") | ("Rc" | "Arc", "clone") | ("Option", "Some") | ("Result", "Ok" | "Err"))
-        || T::parse(t).is_some() && f == "from" || (t == "f64" || t == "f32") && f == "from"
-        || (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "slice")) && crate::eval::M::of(f) != crate::eval::M::Other
+        || crate::value::int(t) && f == "from" || (t == "f64" || t == "f32") && f == "from"
+        || (crate::value::int(t) || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "slice")) && crate::eval::M::of(f) != crate::eval::M::Other
 }
 impl<'p> Lw<'p> {
     /// It is a value, and no reference to one. rustc knows. To it, a `mut x` starts with the `mut`.
@@ -330,10 +330,9 @@ impl<'p> Lw<'p> {
             return N::Block(vec![], None);
         };
         // `let mut n = 0;`: rustc knows what `n` is.
-        let known = if ty.is_none() { self.of_nums(pat) } else { None }; let wide = known.as_ref().map_or(false, |t| wide(quote::quote!(#t))); let ty = ty.or(known.as_ref().filter(|_| !wide));
-        let parts = self.parts; let v = self.e(&init.expr, ty);
-        // `let mut carry = 0;`, and then `&mut carry` for an `&mut Double`, which is another name for it.
-        if wide && matches!(v, N::Const(V::Int(..)) | N::Neg(_)) { return N::Unsupported("128-bit integers".into()); }
+        let known = if ty.is_none() { self.of_nums(pat) } else { None }; let ty = ty.or(known.as_ref());
+        let shape = if let (None, Pat::Ident(i), true) = (ty, pat, spelled(&init.expr)) { let s = i.ident.span().start(); self.shapes.get(&(s.line, s.column + 1)).or_else(|| self.shapes.get(&crate::sure::start(i))).cloned() } else { None };
+        let parts = self.parts; let v = self.e(&init.expr, ty.or(shape.as_ref()));
         // `let i = x[1..].iter_mut();` would still be there when we have put it back.
         if self.parts > parts { let mut e = &*init.expr; while let Expr::Paren(p) = e { e = &p.expr; } if let Expr::MethodCall(m) = e { let s = m.method.span().start(); if self.known.get(&((s.line, s.column + 1), (0, 0))).map_or(crate::eval::changes(&m.method.to_string()) && m.method.to_string().ends_with("_mut"), |s| s.ret.contains("&mut ") || s.ret.contains("Mut<")) { return N::Unsupported("a `&mut` to a part of a list that is kept".into()); } } }
         if let (Pat::Ident(i), None) = (pat, &init.diverge) {
@@ -442,8 +441,10 @@ impl<'p> Lw<'p> {
         N::Const(match l {
             Lit::Int(i) => {
                 if i.suffix() == "f64" { return N::Const(V::F(i.base10_parse().unwrap())); } if i.suffix() == "f32" { return N::Const(V::F32(i.base10_parse().unwrap())); }
+                let wide = if i.suffix().is_empty() { h.map(ty_name).filter(|n| crate::wide::is(n)) } else { Some(i.suffix().to_string()).filter(|n| crate::wide::is(n)) };
+                if let Some(n) = wide { return crate::wide::read(i.base10_digits(), &n).map_or_else(|| N::Unsupported("a number with more than 128 bits".into()), N::Const); }
                 let t = T::parse(i.suffix()).or(h.and_then(int_ty)).unwrap_or(T::Lit);
-                match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, if t == T::Lit && x > i64::MAX as i128 { T::U64 } else { t }), _ => return N::Unsupported("128-bit integers".into()) }
+                match i.base10_digits().parse::<i128>() { Ok(x) if x <= u64::MAX as i128 && x >= i64::MIN as i128 => V::Int(x as i64, if t == T::Lit && x > i64::MAX as i128 { T::U64 } else { t }), _ => return N::Unsupported("a number with 128 bits, and nothing says of which type".into()) }
             }
             Lit::Float(f) if f.suffix() == "f32" || f.suffix().is_empty() && h.map_or(false, |h| crate::prog::norm(h) == "f32") => V::F32(f.base10_parse().unwrap()),
             Lit::Float(f) => V::F(f.base10_parse().unwrap()),
@@ -513,7 +514,7 @@ impl<'p> Lw<'p> {
             Pat::Tuple(t) => self.seq(&t.elems, true),
             Pat::Slice(t) => self.seq(&t.elems, false),
             Pat::Range(r) => {
-                let mut f = |e: &Option<Box<Expr>>| e.as_ref().and_then(|e| match self.e(e, None) { N::Const(v) => Some(v), N::Neg(n) => if let N::Const(V::Int(x, t)) = *n { Some(V::Int(-x, t)) } else { None }, N::Global(_) => None, _ => None });
+                let mut f = |e: &Option<Box<Expr>>| e.as_ref().and_then(|e| match self.e(e, None) { N::Const(v) => Some(v), N::Neg(n) => match *n { N::Const(V::Int(x, t)) => Some(V::Int(-x, t)), N::Const(V::W(x)) => x.neg().map(crate::wide::w), _ => None }, N::Global(_) => None, _ => None });
                 let (a, b) = (f(&r.start), f(&r.end));
                 let closed = matches!(r.limits, RangeLimits::Closed(_));
                 if a.is_some() != r.start.is_some() || b.is_some() != r.end.is_some() {
@@ -545,7 +546,7 @@ impl<'p> Lw<'p> {
     fn changes_plain(&self, p: &str) -> bool {
         let Some(t) = p.strip_prefix('&') else { return false }; let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
         let Some(t) = t.strip_prefix("mut ") else { return false };
-        T::parse(t).is_some() || matches!(t, "bool" | "char" | "f64" | "f32") || t.starts_with('&') && !t.contains("mut ") && (t.ends_with(" str") || t == "&str" || t.ends_with(']')) || self.open.iter().any(|o| o == t)
+        crate::value::int(t) || matches!(t, "bool" | "char" | "f64" | "f32") || t.starts_with('&') && !t.contains("mut ") && (t.ends_with(" str") || t == "&str" || t.ends_with(']')) || self.open.iter().any(|o| o == t)
     }
     fn is_place(e: &Expr) -> bool {
         match e { Expr::Field(_) | Expr::Index(_) | Expr::Unary(ExprUnary { op: UnOp::Deref(_), .. }) => true, Expr::Path(p) => p.path.get_ident().is_some(), Expr::Paren(p) => Self::is_place(&p.expr), _ => false }
@@ -667,14 +668,14 @@ impl<'p> Lw<'p> {
                 self.path(&p.path)
             }
             Expr::Field(_) | Expr::Index(_) => { let n = self.raw(x); if self.moved(x) { n } else { N::Copy(bx(n)) } }
-            Expr::Unary(u) => match u.op {
+            Expr::Unary(u) => { let wide = self.wides.get(&(crate::sure::start(u), crate::sure::finish(u))).cloned(); let h = wide.as_ref().or(h); match u.op {
                 UnOp::Deref(_) => { let n = self.raw(x); if self.moved(x) { n } else { N::Copy(bx(n)) } }
                 UnOp::Not(_) | UnOp::Neg(_) if self.known.get(&(crate::sure::start(u), crate::sure::finish(u))).map_or(false, |s| s.kind == 'g') => self.only(if let UnOp::Not(_) = u.op { "!" } else { "-" }, (crate::sure::start(u), crate::sure::finish(u))).unwrap(),
                 UnOp::Not(_) | UnOp::Neg(_) if self.operator_of((crate::sure::start(u), crate::sure::finish(u))).is_some() => { let (n, who) = self.operator_of((crate::sure::start(u), crate::sure::finish(u))).unwrap(); N::Method(bx(self.e(&u.expr, None)), crate::eval::M::Other, n, vec![], None, who) }
                 UnOp::Not(_) => N::Not(bx(self.e(&u.expr, h))),
-                UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
+                UnOp::Neg(_) => match self.e(&u.expr, h) { N::Const(V::Int(i, t)) => N::Const(V::Int(i.wrapping_neg(), t)), N::Const(V::W(x)) if matches!(*x, crate::wide::Wide::I(_)) => N::Const(crate::wide::w(crate::wide::Wide::I(x.bits().wrapping_neg()))), N::Const(V::F(f)) => N::Const(V::F(-f)), N::Const(V::F32(f)) => N::Const(V::F32(-f)), n => N::Neg(bx(n)) },
                 _ => N::Unsupported("operator".into()),
-            },
+            } },
             // `add_to(&mut self.data, b)`: rustc goes through its `deref_mut` for a `&mut [u64]`.
             Expr::Reference(r) => match self.derefs(crate::sure::start(r), crate::sure::finish(r)) { Some(f) => { let x = if r.mutability.is_some() { self.lent(r, None) } else { self.raw(&r.expr) }; N::Call(f, vec![x], None) } None => self.lent(r, h) },
             Expr::Binary(b) => if let Some(u) = self.only(quote::ToTokens::to_token_stream(&b.op), (crate::sure::start(b), crate::sure::finish(b))) { u } else { self.binary(b, h) },
@@ -733,16 +734,16 @@ impl<'p> Lw<'p> {
                 let hs: Vec<Option<Type>> = if let Some(Type::Tuple(h)) = h { h.elems.iter().cloned().map(Some).collect() } else { vec![] };
                 N::Data(TUPLE, 0, self.args(&t.elems, &hs))
             }
-            Expr::Array(a) => { let h = h.and_then(|h| generic(h, 0)).cloned(); N::Array(a.elems.iter().map(|e| self.e(e, h.as_ref())).collect(), true) }
+            Expr::Array(a) => { let h = h.and_then(|h| generic(h, 0)).cloned().or_else(|| suffix(&a.elems)); N::Array(a.elems.iter().map(|e| self.e(e, h.as_ref())).collect(), true) }
             Expr::Repeat(r) => { let h = h.and_then(|h| generic(h, 0)).cloned(); let a = bx(self.e(&r.expr, h.as_ref())); N::Repeat(a, bx(self.e(&r.len, None)), true) }
             Expr::Closure(c) => self.closure(c),
             Expr::Range(r) => { let h = h.map(|h| if ty_name(h).starts_with("Range") { crate::prog::generic(h, 0).unwrap_or(h) } else { h }); let a = r.start.as_ref().map(|e| bx(self.e(e, h))); let b = r.end.as_ref().map(|e| bx(self.e(e, h))); N::Range(a, b, matches!(r.limits, RangeLimits::Closed(_))) }
             // `x as Self::Float`
             Expr::Cast(c) if self.means(&c.ty).is_some() => { let mut c = c.clone(); *c.ty = self.means(&c.ty).unwrap(); self.e(&Expr::Cast(c), h) }
             Expr::Cast(c) if matches!(&*c.ty, Type::Ptr(_)) => N::Unsupported("a raw pointer".into()),
-            Expr::Cast(c) if matches!(&*c.ty, Type::Infer(_)) => { let n = h.map(|h| ty_name(h)).filter(|n| T::parse(n).is_some() || matches!(n.as_str(), "f32" | "f64")).unwrap_or("_".into()); N::Cast(bx(self.e(&c.expr, None)), Rc::from(n)) }
+            Expr::Cast(c) if matches!(&*c.ty, Type::Infer(_)) => { let n = h.map(|h| ty_name(h)).filter(|n| crate::value::int(n) || matches!(n.as_str(), "f32" | "f64")).unwrap_or("_".into()); N::Cast(bx(self.e(&c.expr, None)), Rc::from(n)) }
             // `x as Word`, where only the other crate knows what a `Word` is.
-            Expr::Cast(c) if matches!(&*c.ty, Type::Path(_)) && { let n = self.ty_of(&ty_name(&c.ty)); T::parse(&n).is_none() && !matches!(n.as_str(), "f64" | "f32" | "char" | "bool" | "Box" | "Rc" | "Arc" | "c_int" | "c_uint" | "c_long" | "c_ulong" | "c_short" | "c_ushort" | "c_schar" | "c_uchar") } => N::Unsupported(format!("`as {}`", quote::ToTokens::to_token_stream(&c.ty))),
+            Expr::Cast(c) if matches!(&*c.ty, Type::Path(_)) && { let n = self.ty_of(&ty_name(&c.ty)); !crate::value::int(&n) && !matches!(n.as_str(), "f64" | "f32" | "char" | "bool" | "Box" | "Rc" | "Arc" | "c_int" | "c_uint" | "c_long" | "c_ulong" | "c_short" | "c_ushort" | "c_schar" | "c_uchar") } => N::Unsupported(format!("`as {}`", quote::ToTokens::to_token_stream(&c.ty))),
             Expr::Cast(c) => { let n = ty_name(&c.ty); N::Cast(bx(self.e(&c.expr, None)), Rc::from(self.ty_of(&n).as_str())) }
             Expr::Try(t) => { let e = bx(self.e(&t.expr, h)); let s = t.question_token.spans[0].start(); let at = ((s.line, s.column + 1), (s.line, s.column + 2));
                 // Rustc said what the error has to become.
@@ -760,7 +761,7 @@ impl<'p> Lw<'p> {
         match l { None => self.loops.last().map_or(0, |l| l.1), Some(l) => { let n = l.ident.to_string(); self.loops.iter().rev().find(|x| x.0.as_ref() == Some(&n)).map_or(0, |l| l.1) } }
     }
     fn binary(&mut self, b: &ExprBinary, h: Option<&Type>) -> N {
-        use BinOp::*;
+        use BinOp::*; let wide = self.wides.get(&(crate::sure::start(b), crate::sure::finish(b))).cloned(); let h = wide.as_ref().or(h);
         let asg = |o| Some(o);
         let (op, assign) = match b.op {
             Add(_) => (Op::Add, None), Sub(_) => (Op::Sub, None), Mul(_) => (Op::Mul, None), Div(_) => (Op::Div, None), Rem(_) => (Op::Rem, None),
@@ -785,9 +786,10 @@ impl<'p> Lw<'p> {
             return N::OpAssign(op, self.place(&b.left), r);
         }
         let cmp = matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge);
-        let h = if cmp { None } else { h };
-        let l = if cmp { self.look(&b.left) } else { self.e(&b.left, h) };
-        let r = if cmp { self.look(&b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
+        // `n > 1 << 100`
+        let side = |l: &mut Self, x: &Expr| if let (Some(_), Expr::Lit(_) | Expr::Binary(_) | Expr::Unary(_) | Expr::Paren(_)) = (&wide, x) { l.e(x, wide.as_ref()) } else { l.look(x) };
+        let l = if cmp { side(self, &b.left) } else { self.e(&b.left, h) };
+        let r = if cmp { side(self, &b.right) } else { self.e(&b.right, if matches!(op, Op::Shl | Op::Shr) { None } else { h }) };
         // `x < !0 % 10`: only rustc knows how many bits that has.
         if match op { Op::Shr => loose(&l), Op::Div | Op::Rem => loose(&l) && (loose(&r) || plain(&r)) || plain(&l) && loose(&r), _ => false } { return N::Unsupported("`!0` of a type that is not written".into()); }
         N::Bin(op, bx(l), bx(r))
@@ -887,6 +889,7 @@ impl<'p> Lw<'p> {
         } else {
             let t = self.ty_at(&s[..s.len() - 1]);
             if let Some(g) = self.p.gnames.get(&format!("{t}::{last}")) { return self.global(*g); }
+            if let Some(x) = crate::wide::limit(&t, &last) { return N::Const(x); }
             if let Some(i) = T::parse(&t) { match last.as_str() { "MAX" => return N::Const(V::Int(i.max() as i64, i)), "MIN" => return N::Const(V::Int(i.min() as i64, i)), "BITS" => return N::Const(V::Int(i.bits() as i64, T::U32)), _ => {} } }
             match (t.as_str(), last.as_str()) {
                 ("f64", "MAX") => return N::Const(V::F(f64::MAX)), ("f64", "MIN") => return N::Const(V::F(f64::MIN)), ("f64", "INFINITY") => return N::Const(V::F(f64::INFINITY)),
@@ -1018,7 +1021,7 @@ impl<'p> Lw<'p> {
         let kind = site.as_ref().map_or('?', |s| s.kind);
         // `i64::try_from(small)`, which cannot fail. In newer versions of Rust, `Infallible` is `!`.
         if let (Some(k), true, 1) = (&site, s.last().is_some_and(|n| n == "try_from"), c.args.len()) { if let Some(to) = k.ret.strip_prefix("std::result::Result<").and_then(|r| r.strip_suffix(", std::convert::Infallible>").or_else(|| r.strip_suffix(", !>"))).filter(|_| crate::sure::of_std(&k.path)) {
-            let mut a = self.args(&c.args, &[]); if k.params[0] == to { return N::Data(RESULT, 0, a); } if T::parse(to).is_some() { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
+            let mut a = self.args(&c.args, &[]); if k.params[0] == to { return N::Data(RESULT, 0, a); } if crate::value::int(to) { return N::Data(RESULT, 0, vec![N::Cast(bx(a.remove(0)), Rc::from(to))]); }
         } }
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none() || k.which.is_some()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
         // `zip(a, b)` and `Iterator::cmp(a, b)`: two iterators, whoever makes them.
@@ -1103,9 +1106,9 @@ impl<'p> Lw<'p> {
             ("Rc" | "Arc", "clone") => N::Method(bx(a.remove(0)), crate::eval::M::clone, Rc::from("clone"), vec![], None, Who::any()),
             ("Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", _) => N::Unsupported(format!("{t}::{f}")),
             (_, "default") if self.p.tnames.contains_key(t) || matches!(t, "String" | "Vec" | "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet") => N::Default(Rc::new(parse_str(t).unwrap())),
-            (t, "from") if T::parse(t).is_some() || t == "f64" || t == "f32" => N::Cast(bx(a.remove(0)), Rc::from(t)),
+            (t, "from") if crate::value::int(t) || t == "f64" || t == "f32" => N::Cast(bx(a.remove(0)), Rc::from(t)),
             (t, "from") if self.p.froms.contains_key(t) => N::From(t.into(), bx(a.remove(0))),
-            _ if !a.is_empty() && (T::parse(t).is_some() || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, h.cloned().map(Rc::new), Who::any()) }
+            _ if !a.is_empty() && (crate::value::int(t) || matches!(t, "f64" | "f32" | "char" | "str" | "String" | "Vec" | "Option" | "Result" | "ToString" | "ToOwned" | "Clone" | "Iterator" | "u8")) => { let r = a.remove(0); N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, h.cloned().map(Rc::new), Who::any()) }
             _ => N::Host(Rc::from(format!("{t}::{f}")), a, h.cloned().map(Rc::new)),
         }
     }
@@ -1233,7 +1236,7 @@ impl<'p> Lw<'p> {
             "vec" => {
                 let eh = h.and_then(|h| generic(h, 0)).cloned();
                 if let Ok(r) = m.parse_body::<RepeatArgs>() { let a = bx(self.e(&r.0, eh.as_ref())); return N::Repeat(a, bx(self.e(&r.1, None)), false); }
-                match list() { Ok(l) => N::Array(l.iter().map(|e| self.e(e, eh.as_ref())).collect(), false), _ => bad("vec") }
+                match list() { Ok(l) => { let eh = eh.or_else(|| suffix(&l)); N::Array(l.iter().map(|e| self.e(e, eh.as_ref())).collect(), false) } _ => bad("vec") }
             }
             "cfg" => match m.parse_body::<Meta>().ok().and_then(|m| self.p.cfgs.is(&m)) { Some(b) => N::Const(V::Bool(b)), None => bad("cfg") },
             "matches" => match m.parse_body::<MatchesArgs>() {

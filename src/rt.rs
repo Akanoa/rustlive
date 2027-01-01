@@ -62,6 +62,14 @@ macro_rules! conv_int { ($($t:ident $k:ident)*) => { $(impl Conv for $t {
     by_address!($t);
 })* } }
 conv_int! { i8 I8 i16 I16 i32 I32 i64 I64 isize Isize u8 U8 u16 U16 u32 U32 u64 U64 usize Usize }
+macro_rules! conv_wide { ($($t:ident $k:ident)*) => { $(impl Conv for $t {
+    fn to_v(self) -> V { crate::wide::w(crate::wide::Wide::$k(self)) }
+    fn ref_v(&self) -> V { (*self).to_v() }
+    fn from_v(v: V) -> Option<$t> { match v { V::W(x) => if let crate::wide::Wide::$k(x) = *x { Some(x) } else { None }, V::Int(x, T::Lit) => Some(x as $t), _ => None } }
+    fn ok(v: &V) -> bool { matches!(v, V::Int(_, T::Lit)) || matches!(v, V::W(x) if matches!(**x, crate::wide::Wide::$k(_))) }
+    by_address!($t);
+})* } }
+conv_wide! { i128 I u128 U }
 macro_rules! conv { ($t:ty, $a:ident => $to:expr, $r:ident => $rf:expr, $p:pat => $from:expr) => { impl Conv for $t {
     fn to_v(self) -> V { let $a = self; $to }
     fn ref_v(&self) -> V { let $r = self; $rf }
@@ -333,6 +341,7 @@ pub(crate) fn cell(v: &V) -> Option<V> {
         V::Str(_) => Ext::own(leak(v)?, <&'static str as Known>::VT),
         V::Bool(b) => at!(bool, *b), V::Char(c) => at!(char, *c), V::F(f) => at!(f64, *f), V::F32(f) => at!(f32, *f),
         V::Int(n, t) => match t { T::I8 => at!(i8, *n), T::I16 => at!(i16, *n), T::I32 => at!(i32, *n), T::I64 => at!(i64, *n), T::Isize => at!(isize, *n), T::U8 => at!(u8, *n), T::U16 => at!(u16, *n), T::U32 => at!(u32, *n), T::U64 => at!(u64, *n), T::Usize => at!(usize, *n), T::Lit => return None },
+        V::W(x) => match **x { crate::wide::Wide::I(x) => at!(i128, x), crate::wide::Wide::U(x) => at!(u128, x) },
         #[cfg(feature = "live")]
         V::Range(r) if !r.2 => {
             let (V::Int(a, t), V::Int(b, u)) = (&r.0, &r.1) else { return None };
@@ -1424,7 +1433,7 @@ fn check(p: &Prog, id: usize, g: &Reg) -> Result<(), String> {
     check_in(p, id, g, &mut vec![]) }
 fn lends_plain(s: &syn::Signature) -> bool {
     struct L(bool, bool);
-    impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (T::parse(&n).is_some() || matches!(n.as_str(), "bool" | "char" | "f64" | "f32") || n == "String" && !self.1); syn::visit::visit_type_reference(self, r); } }
+    impl<'a> syn::visit::Visit<'a> for L { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { let n = ty_name(&r.elem); self.0 |= r.mutability.is_some() && matches!(&*r.elem, syn::Type::Path(_)) && (crate::value::int(&n) || matches!(n.as_str(), "bool" | "char" | "f64" | "f32") || n == "String" && !self.1); syn::visit::visit_type_reference(self, r); } }
     // A text inside of something is a copy here. One that came as a `&mut` itself is where it was.
     let mut given = s.inputs.iter().map(|a| match a { syn::FnArg::Receiver(_) => false, syn::FnArg::Typed(t) => matches!(&*t.ty, syn::Type::Reference(r) if r.mutability.is_some() && ty_name(&r.elem) == "String") || !matches!(&*t.ty, syn::Type::Reference(r) if r.mutability.is_some()) });
     let mut l = L(false, given.all(|g| g) && !s.inputs.is_empty()); syn::visit::Visit::visit_return_type(&mut l, &s.output); l.0
@@ -1466,7 +1475,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             // `Option<&mut T>`, with a number for `T`.
             if n.is_empty() { struct M<'a>(&'a [String], bool); impl<'a> syn::visit::Visit<'a> for M<'_> { fn visit_type_reference(&mut self, r: &'a syn::TypeReference) { if r.mutability.is_some() { if let syn::Type::Path(p) = &*r.elem { self.1 |= p.path.get_ident().map_or(false, |i| self.0.iter().any(|g| i == g.as_str())); } } syn::visit::visit_type_reference(self, r); } } let mut m = M(&of, false); syn::visit::Visit::visit_type(&mut m, &t); if m.1 { return Err("gives a `&mut` to something that may be a plain value".into()); }
                 // `&mut Self::Output`, which is one for certain.
-                if let syn::Type::Reference(r) = &t { let e = crate::prog::ty_name(&r.elem); if r.mutability.is_some() && (T::parse(&e).is_some() || matches!(&*e, "bool" | "char" | "f32" | "f64")) { return Err(format!("gives a `&mut` to a {e}, which the interpreter has a copy of")); } } }
+                if let syn::Type::Reference(r) = &t { let e = crate::prog::ty_name(&r.elem); if r.mutability.is_some() && (crate::value::int(&e) || matches!(&*e, "bool" | "char" | "f32" | "f64")) { return Err(format!("gives a `&mut` to a {e}, which the interpreter has a copy of")); } } }
             odd_keys(p, &t)?;
             let mut t = &t; while let syn::Type::Reference(r) = t { t = &r.elem; }
             if let Some(t) = p.said(t).map(|i| &p.types[i as usize]).filter(|t| g.closed.contains(&*t.key)) { struct U<'a>(&'a crate::prog::Ty, bool); impl<'a> syn::visit::Visit<'a> for U<'_> { fn visit_expr_field(&mut self, f: &'a syn::ExprField) { match &f.member { syn::Member::Named(m) => self.1 |= self.0.variants.iter().any(|v| v.fields.iter().any(|x| **x == *m.to_string())), syn::Member::Unnamed(i) => self.1 |= self.0.variants.iter().any(|v| v.tuple && (i.index as usize) < v.ftypes.len()) } syn::visit::visit_expr_field(self, f); } } let mut u = U(t, false); syn::visit::Visit::visit_block(&mut u, &f.body); if u.1 { return Err(format!("uses a field of a `{}`, which cannot be looked into", t.key)); } }

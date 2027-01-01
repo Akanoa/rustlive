@@ -21,6 +21,7 @@ pub mod copies;
 #[allow(unused)] pub mod moves;
 #[allow(unused)] pub mod handed;
 #[allow(unused)] pub mod selves;
+#[allow(unused)] pub mod wide;
 pub mod over;
 pub mod spelled;
 pub mod bound;

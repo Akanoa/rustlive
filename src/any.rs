@@ -135,9 +135,6 @@ macro_rules! texts { ($($t:ty)*) => { $(other!([] $t, see: Some({ unsafe fn f(p:
 fn text_fits(v: &V, _: bool, vt: Table) -> bool { str_ok(v) || is_a(v, vt) }
 texts!(Box<str> std::rc::Rc<str> std::sync::Arc<str>);
 other!([] (), see: Some({ unsafe fn f(_: *const (), _: bool, _: Table) -> V { V::Unit } f }), to: Some({ unsafe fn f(_: *mut (), _: Table) -> V { V::Unit } f }), make: Some({ unsafe fn f(_: *mut (), _: V, _: Table) -> bool { true } f }), fits: Some({ fn f(v: &V, _: bool, vt: Table) -> bool { matches!(v, V::Unit) || is_a(v, vt) } f }));
-macro_rules! wide { ($($t:ty)*) => { $(other!([] $t, make: Some({ unsafe fn f(p: *mut (), v: V, vt: Table) -> bool { or_whole::<$t>(p, v, vt, |v| if let V::Int(n, crate::value::T::Lit) = v { <$t>::try_from(n).ok() } else { None }) } f }),
-    fits: Some({ fn f(v: &V, by_ref: bool, vt: Table) -> bool { matches!(v, V::Int(_, crate::value::T::Lit)) || fits_as(v, vt, by_ref) } f }));)* } }
-wide!(u128 i128);
 /// `err.as_ref() as _`: the same error, as something that says less about it.
 fn as_error(v: &V) -> Option<&'static (dyn std::error::Error + 'static)> {
     let V::Ext(x) = v else { return None };

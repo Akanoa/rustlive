@@ -109,6 +109,13 @@ fn moved(t: &str, locals: &HashMap<&str, &str>) -> Option<Moved> {
     let s = s.split_once(" at ")?.1; let (file, line, col) = span(s).filter(|s| s.0.starts_with("src/"))?;
     Some((file, (line, col), span_end(s), ty.to_string()))
 }
+/// `_5 = Shl(const 1_u128, const 100_i32); // scope 0 at ..`: nothing in `1 << 100` says that it has 128 bits.
+fn has_128(t: &str) -> Option<Moved> {
+    let (r, s) = t.split_once(" = ")?.1.split_once("; ")?; let (o, a) = r.split_once('(')?; if !o.starts_with(|c: char| c.is_uppercase()) || !o.chars().all(|c| c.is_alphanumeric()) { return None; }
+    let ty = ["u128", "i128"].into_iter().find(|t| a.contains(&format!("_{t}")))?;
+    let s = s.split_once(" at ")?.1; let (file, line, col) = span(s).filter(|s| s.0.starts_with("src/"))?;
+    Some((file, (line, col), span_end(s), ty.to_string()))
+}
 fn read_dump(dir: &Path) -> Res<Dump> {
     let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new(); let mut same = BTreeSet::new();
     let (mut calls, mut consts, mut futs, mut clos) = (vec![], vec![], vec![], HashMap::new());
@@ -176,8 +183,6 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 let mut r = t; while let Some(i) = r.find("(*_") { r = &r[i + 2..]; let n = r.find(|c: char| c != '_' && !c.is_ascii_digit()).unwrap_or(r.len()); if locals.get(&r[..n]).map_or(false, |l| l.starts_with("*const ") || l.starts_with("*mut ")) { at_it(locals[&r[..n]].into(), "*"); } }
                 // `(*((*_1).0: *mut i32))`
                 for m in [": *mut ", ": *const "] { for (i, _) in t.match_indices(m) { let mut d = 0; for (k, c) in t[..i].char_indices().rev() { match c { ')' => d += 1, '(' if d > 0 => d -= 1, '(' => { if t[..k].ends_with("(*") { at_it(t[i + 2..].split([')', ';']).next().unwrap().into(), "*"); } break; } _ => {} } } } }
-                // `_5 = Rem(copy _6, const 7_u128)`
-                if let Some((_, r)) = t.split_once(" = ") { if let Some((o, r)) = r.split_once('(') { if o.chars().all(|c| c.is_alphanumeric()) && o.starts_with(|c: char| c.is_uppercase()) { let r = r.split(';').next().unwrap(); if r.contains("_u128") || r.contains("_i128") || r.split(['(', ')', ',', ' ']).any(|w| locals.get(w).map_or(false, |t| matches!(*t, "u128" | "i128"))) { at_it("u128".into(), "128"); } } } }
             }
             // `((*_1).3: T) = ..` goes right into a field.
             if t.starts_with('_') || t.starts_with('(') && t.contains(" = ") {
@@ -191,7 +196,7 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                 // `_16 = <Box<dyn Fn(i32) -> bool> as std::ops::Fn<(i32,)>>::call(move _17, move _18)`
                 if let Some((x, r)) = t.split_once(" = <").and_then(|x| x.1.split_once(" as std::ops::Fn")) { if r.contains(">>::call") && x.contains("dyn ") { at_it(x.trim_start_matches("&mut ").trim_start_matches('&').to_string(), "()"); } }
                 if let Some(c) = made(t, &locals) { calls.push(c); }
-                if let Some(m) = moved(t, &locals) { same.insert(m); }
+                if let Some(m) = moved(t, &locals).or_else(|| has_128(t)) { same.insert(m); }
                 // `_7 = const <U as Unit>::MOST;`
                 if let Some((file, line, col)) = t.rsplit_once(" at ").and_then(|x| span(x.1)).filter(|s| t.contains("const <") && s.0.starts_with("src/")) {
                     for (i, _) in t.match_indices("const <") { let Some(e) = close(t, i + 6) else { continue }; let Some(r) = t[e..].strip_prefix("::") else { continue }; let n = r.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(r.len()); if n == 0 || r[n..].starts_with(['(', ':']) { continue; }
@@ -457,7 +462,7 @@ fn stands_for(a: &syn::ItemType, given: &[Type], from: impl Fn(&Type) -> Type) -
 }
 fn version(id: &str) -> String { format!("{:x}", crate::ws::hash(&id)) }
 /// Is there more in it than numbers, texts and what `std` puts around them?
-fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && crate::value::T::parse(i).is_none()) }
+fn moves(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| !matches!(i.as_str(), "std" | "core" | "alloc" | "string" | "vec" | "option" | "result" | "collections" | "hash_map" | "btree_map" | "String" | "str" | "Vec" | "VecDeque" | "Option" | "Result" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "bool" | "char" | "f32" | "f64" | "static") && !crate::value::int(i)) }
 fn box_key(t: &Type) -> String {
     let mut s = ty_name(t);
     if let Some(Type::TraitObject(o)) = args(t).first() { for b in &o.bounds { if let syn::TypeParamBound::Trait(t) = b { s.push(' '); s += &t.path.segments.last().unwrap().ident.to_string(); } } }
@@ -526,7 +531,7 @@ fn any_open() -> bool { OPEN.with(|o| !o.borrow().is_empty()) }
 /// What `T` is called there. A `V` of theirs is not our `V`.
 fn ours(i: &str) -> String { format!("{i}__") }
 /// Numbers, text and the like: the same type everywhere, nothing to find out.
-fn prim(t: &Type) -> bool { matches!(t, Type::Path(p) if p.qself.is_none() && p.path.segments.len() == 1) && (crate::value::T::parse(&ty_name(t)).is_some() || matches!(ty_name(t).as_str(), "String" | "bool" | "char" | "f64" | "f32")) }
+fn prim(t: &Type) -> bool { matches!(t, Type::Path(p) if p.qself.is_none() && p.path.segments.len() == 1) && (crate::value::int(&ty_name(t)) || matches!(ty_name(t).as_str(), "String" | "bool" | "char" | "f64" | "f32")) }
 /// Loops, because every closure and every iterator adaptor is a type of its own, with
 /// machine code of its own.
 fn list_v(e: &str, x: &str) -> String { format!("{{ let mut l__ = rt::vals(); for x in {e} {{ l__.push({x}); }} arr(l__) }}") }
@@ -771,7 +776,7 @@ fn plain(t: &str, types: &HashSet<String>) -> bool {
         let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t };
         for c in ["std::option::Option<", "std::result::Result<", "std::vec::Vec<", "std::boxed::Box<", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<"] { if t.starts_with(c) { let Some(i) = t.find('<') else { return false }; return split(&t[i + 1..t.len() - 1], ',').iter().all(|a| a.starts_with("std::hash") || plain(a, types)); } }
         if t.starts_with('(') && t.len() > 2 { return split(&t[1..t.len() - 1], ',').iter().all(|a| plain(a, types)); }
-        crate::value::T::parse(t).is_some() || ["std::string::String", "(", "[", "str", "bool", "char", "f64", "f32", "std::iter::", "std::slice::", "std::str::", "std::ops::Range", "std::vec::IntoIter", "std::array::IntoIter", "std::cmp::Ordering", "std::fmt::Formatter"].iter().any(|p| t.starts_with(p)) || types.contains(t.split('<').next().unwrap()) || t == "!"
+        crate::value::int(t) || ["std::string::String", "(", "[", "str", "bool", "char", "f64", "f32", "std::iter::", "std::slice::", "std::str::", "std::ops::Range", "std::vec::IntoIter", "std::array::IntoIter", "std::cmp::Ordering", "std::fmt::Formatter"].iter().any(|p| t.starts_with(p)) || types.contains(t.split('<').next().unwrap()) || t == "!"
     }
 /// The type behind a reference.
 fn behind(p: &str) -> &str { let t = p.trim_start_matches(['&', ' ']); let t = if t.starts_with('\'') { t.split_once(' ').map_or(t, |x| x.1) } else { t }; t.trim_start_matches("mut ") }
@@ -810,7 +815,7 @@ fn kind_of(p: &str) -> Option<&'static str> {
     if t.starts_with("std::option::Option<") || t.starts_with("std::result::Result<") { return Some("optm"); }
     if t.starts_with('[') || t.starts_with("std::vec::Vec<") || t.starts_with("std::collections::VecDeque<") { return Some("array"); }
     if ["std::collections::Hash", "std::collections::BTree"].iter().any(|s| t.starts_with(s)) { return Some("mapm"); }
-    match t { "str" | "std::string::String" => Some("string"), "char" => Some("chr"), "f64" | "f32" => Some("float"), t if crate::value::T::parse(t).is_some() => Some("int"), _ => None }
+    match t { "str" | "std::string::String" => Some("string"), "char" => Some("chr"), "f64" | "f32" => Some("float"), t if crate::value::int(t) => Some("int"), _ => None }
 }
 /// The interpreter does these itself.
 fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool {
@@ -823,7 +828,7 @@ fn builtin(c: &Call, name: &str, method: bool, types: &HashSet<String>) -> bool 
     // A part of a list that is kept: of one that we made there is none, before it is in the memory of the app.
     if name == "get_mut" && c.path.contains("::get_mut::<std::ops::Range") { return false; }
     // `iter().sum::<Duration>()`
-    if matches!(name, "sum" | "product") && c.path.contains("Iterator>::") { let t = c.ret.as_str(); let t = t.strip_prefix("std::option::Option<").or(t.strip_prefix("std::result::Result<")).map_or(t, |t| t.split([',', '>']).next().unwrap()); if crate::value::T::parse(t).is_none() && !matches!(t, "f32" | "f64") { return false; } }
+    if matches!(name, "sum" | "product") && c.path.contains("Iterator>::") { let t = c.ret.as_str(); let t = t.strip_prefix("std::option::Option<").or(t.strip_prefix("std::result::Result<")).map_or(t, |t| t.split([',', '>']).next().unwrap()); if !crate::value::int(t) && !matches!(t, "f32" | "f64") { return false; } }
     if matches!(name, "from" | "try_from") { let none = HashSet::new(); let (t, f) = last_two_segs(&c.path); return crate::lower::has_static(&t, &f) && self::plain(&c.ret, &none) && c.params.iter().all(|p| self::plain(p, &none)); }
     // An iterator that sits somewhere: the interpreter only has those that it made itself.
     if method && c.params.first().map_or(false, |p| p.starts_with('&') && (c.path.contains("Iterator>::") && !c.path.contains("IntoIterator>") || (M::of(name) != M::Other || name == "as_str") && name != "clone" && ["std::str::", "std::iter::", "std::vec::IntoIter", "std::array::IntoIter", "std::slice::Iter"].iter().any(|s| behind(p).starts_with(s)))) { return false; }
@@ -862,7 +867,7 @@ fn keeps(params: &[String], ret: &str) -> bool {
     params.iter().any(|p| p.match_indices('&').any(|(i, _)| {
         let r = p[i + 1..].trim_start(); let (name, r) = if r.starts_with('\'') { r.split_once(' ').unwrap_or((r, "")) } else { ("", r) };
         let Some(t) = r.trim_start().strip_prefix("mut ") else { return false }; let t = t.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':').next().unwrap_or("");
-        if !(crate::value::T::parse(t).is_some() || matches!(t, "f64" | "f32" | "bool" | "char")) { return false; }
+        if !(crate::value::int(t) || matches!(t, "f64" | "f32" | "bool" | "char")) { return false; }
         if name.is_empty() || name == "'_" { return ret.contains("'_") || ret.match_indices('&').any(|(i, _)| !ret[i + 1..].starts_with('\'')); }
         ret.match_indices(name).any(|(i, _)| !ret[i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'))
     }))
@@ -934,7 +939,7 @@ fn awaited(src: &[&str], line: usize, col: usize) -> bool {
 /// Where the first `::<T>` is, which `::<impl T>` is not.
 fn of_std_root(p: &syn::Path) -> bool { ["std", "core", "alloc"].iter().any(|s| p.segments[0].ident == s) }
 /// One that the language has by itself.
-fn plain_type(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::T::parse(&i.to_string()).is_some() || matches!(i.to_string().as_str(), "f32" | "f64" | "bool" | "char" | "str" | "i128" | "u128"))) }
+fn plain_type(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.get_ident().map_or(false, |i| crate::value::int(&i.to_string()) || matches!(i.to_string().as_str(), "f32" | "f64" | "bool" | "char" | "str"))) }
 /// `<S as Trait>::name` in its three parts.
 fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
     let e = close(p, 0).filter(|_| p.starts_with('<'))?; let i = &p[1..e - 1]; let mut d = 0; let mut prev = ' ';
@@ -1023,7 +1028,7 @@ impl Gen {
         fn names<'a>(l: &'a [Item], at: &str, out: &mut HashMap<String, HashSet<String>>) { for i in l { if let Some((n, _)) = item_name(i) { out.entry(n).or_default().insert(at.into()); } if let Item::Mod(syn::ItemMod { content: Some((_, l)), ident, .. }) = i { names(l, &format!("{at}::{ident}"), out); } } }
         let mut all_names = HashMap::new(); for (f, l) in &files { names(l, &module(root, f), &mut all_names); }
         let seen: HashSet<&str> = p.globs.values().flatten().filter_map(|g| g.rsplit("::").next()).collect();
-        let clashes = |at: &str, n: &str| at.rsplit("::").next().map_or(false, |m| seen.contains(m)) && (PRELUDE.contains(&n) || crate::value::T::parse(n).is_some() || all_names.get(n).map_or(false, |l| l.len() > 1));
+        let clashes = |at: &str, n: &str| at.rsplit("::").next().map_or(false, |m| seen.contains(m)) && (PRELUDE.contains(&n) || crate::value::int(n) || all_names.get(n).map_or(false, |l| l.len() > 1));
         for (file, items) in &files { let at = module(root, file); let mut ways = vec![]; for (all, uses) in [(lib, lib), (lib, false), (false, false)] { let mut l = vec![]; widen(items, &at, **file == root.join(&u.top), all, uses, &clashes, &mut l); ways.push(l); } ways.push(vec![]); wide.insert((*file).clone(), ways); }
         Ok(Gen { traitless: Default::default(), moves, unmade: Default::default(), known: Default::default(), keys: Default::default(), made: Default::default(), hidden_std: Default::default(), inner: Default::default(), shared: Default::default(), name: u.name.clone(), errs, vars, coerced, ways: Default::default(), notes: Default::default(), locals: Default::default(), p, kin: Prog::default(), places: Default::default(), scopes, wide, cache: None, verbose: false, report: Default::default(), root: root.into(), root_src, src, calls, consts, futs, clos, types, top, alias: HashMap::new() })
     }
@@ -1146,7 +1151,7 @@ impl Gen {
             if matches!(fname, "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "deref" | "deref_mut") && c.path.starts_with("<std::boxed::Box<") && c.params.first().map_or(false, |p| { let p = behind(p).trim_start_matches("mut "); p.starts_with("std::boxed::Box<") && !["dyn ", "[", "str>", "(dyn "].iter().any(|s| p[16..].starts_with(s)) }) { note('i', ""); continue; }
             // A raw pointer into what we keep would point to a copy of it. And formats like `{:x}` of
             // a type that is not a number, or `{:p}`, need the type itself.
-            let shapes = c.path.starts_with("core::fmt::rt::Argument::") && match fname { "new_pointer" => true, "new_lower_hex" | "new_upper_hex" | "new_binary" | "new_octal" | "new_lower_exp" | "new_upper_exp" => c.params.first().map_or(true, |p| { let mut p = p.as_str(); while let Some(r) = p.strip_prefix('&') { p = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; } p = p.trim_start_matches("mut "); !matches!(p, "f32" | "f64") && crate::value::T::parse(p).is_none() }), _ => false };
+            let shapes = c.path.starts_with("core::fmt::rt::Argument::") && match fname { "new_pointer" => true, "new_lower_hex" | "new_upper_hex" | "new_binary" | "new_octal" | "new_lower_exp" | "new_upper_exp" => c.params.first().map_or(true, |p| { let mut p = p.as_str(); while let Some(r) = p.strip_prefix('&') { p = if r.starts_with('\'') { r.split_once(' ').map_or(r, |x| x.1) } else { r }; } p = p.trim_start_matches("mut "); !matches!(p, "f32" | "f64") && !crate::value::int(p) }), _ => false };
             // And these change a list behind its back.
             let unseen = c.path.starts_with("std::vec::Vec::<") && matches!(fname, "set_len" | "spare_capacity_mut" | "from_raw_parts") || matches!(fname, "as_mut_vec" | "as_bytes_mut" | "from_raw_parts_mut" | "get_unchecked_mut");
             if unseen || shapes || c.ret.starts_with("*const ") || c.ret.starts_with("*mut ") { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
@@ -2523,7 +2528,6 @@ impl Gen {
     /// Whatever is turned into a `dyn Trait` here cannot be once the interpreter has made it.
     fn no_way(&self, f: &FnE, from: &str, to: &str, bad: &HashSet<String>) -> Option<String> {
         if to == "*" { return Some(format!("use of a `{from}`")); }
-        if to == "128" { return Some("calculations with 128 bits".into()); }
         // `&dyn Fn(&str) + Send` is how rustc writes a `&(dyn Fn(&str) + Send)`.
         let vague = || syn::parse_str::<Type>(&no_lifetimes(from)).or_else(|e| { let s = no_lifetimes(from); let Some(i) = s.find("dyn ").filter(|i| !s[..*i].contains(['<', '('])) else { return Err(e) }; syn::parse_str::<Type>(&format!("{}({})", &s[..i], &s[i..])) }).map_or(true, |t| mentions(&t, &crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect()));
         // It has its own way for that.
@@ -2656,6 +2660,7 @@ impl Gen {
         for v in &self.vars { put(&v.file, (v.line, v.col), format!("v\t{}\t{}\t{}\t{}", v.line, v.col, v.name, one(&v.ty))); }
         let open: HashSet<String> = self.p.fns.iter().flat_map(|f| crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1))).collect();
         for (f, a, b, t) in &self.moves {
+            if crate::wide::is(t) { put(f, *a, format!("n\t{}\t{}\t{}\t{}\t{t}", a.0, a.1, b.0, b.1)); continue; }
             if t.contains("mut ") || (!t.starts_with("std::") || t.starts_with("std::option::") || t.starts_with("std::result::")) && t.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| open.contains(w)) { put(f, *a, format!("b\t{}\t{}\t{}\t{}", a.0, a.1, b.0, b.1)); }
         }
         let mut s = String::new();
