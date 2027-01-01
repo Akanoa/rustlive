@@ -1019,8 +1019,8 @@ impl<'p> Lw<'p> {
         if let (Some(k), 'f' | 'F') = (&site, kind) { if let Some(&f) = self.p.fnames.get(&k.path).filter(|f| self.p.fns[**f as usize].of_trait.is_none() || k.which.is_some()) { let tys: Vec<Option<Type>> = self.p.fns[f as usize].sig.inputs.iter().map(|a| if let FnArg::Typed(t) = a { Some((*t.ty).clone()) } else { None }).collect(); let a = self.args(&c.args, &tys); return N::Call(f, a, k.which.clone()); } }
         // `zip(a, b)` and `Iterator::cmp(a, b)`: two iterators, whoever makes them.
         if let (Some(k), 2) = (&site, c.args.len()) {
-            if k.path.starts_with("std::iter::zip::<") { let mut a = self.args(&c.args, &[]); let b = a.pop().unwrap(); return N::Method(bx(all_of(a.remove(0), k.params.first())), crate::eval::M::zip, Rc::from("zip"), vec![all_of(b, k.params.get(1))], None, Who::any()); }
-            if let Some(b) = Some(&k.path).filter(|p| p.contains(" as std::iter::Iterator>::")).and_then(|_| iter_order(s.last().unwrap())) { let a = self.args(&c.args, &[]); return N::Builtin(b, a, None); }
+            if k.path.starts_with("std::iter::zip::<") { if let Ok([a, b]) = <[N; 2]>::try_from(self.args(&c.args, &[])) { return N::Method(bx(all_of(a, k.params.first())), crate::eval::M::zip, Rc::from("zip"), vec![all_of(b, k.params.get(1))], None, Who::any()); } }
+            if let Some(b) = Some(&k.path).filter(|p| p.contains(" as std::iter::Iterator>::")).and_then(|_| iter_order(s.last()?)) { let a = self.args(&c.args, &[]); return N::Builtin(b, a, None); }
         }
         // `iter::repeat(x)` is ours, whatever `x` is.
         let at = if site.as_ref().map_or(false, |s| s.exact().is_some()) { self.p.outside(self.module, &s) } else { String::new() };
@@ -1201,7 +1201,7 @@ impl<'p> Lw<'p> {
         let (k, name) = match self.known.get(&(place, (0, 0))) {
             Some(s) if name == "remove" && s.path.starts_with("std::collections::VecDeque::<") => (crate::eval::M::deque_remove, "deque_remove".to_string()),
             // `l.into_iter()` of a `&mut Vec<T>`.
-            Some(s) if name == "into_iter" && s.ret.split('<').next().unwrap().ends_with("::IterMut") && s.params.first().map_or(false, |p| crate::sure::lends(p)) => (crate::eval::M::iter_mut, "iter_mut".to_string()),
+            Some(s) if name == "into_iter" && s.ret.split('<').next().map_or(false, |t| t.ends_with("::IterMut")) && s.params.first().map_or(false, |p| crate::sure::lends(p)) => (crate::eval::M::iter_mut, "iter_mut".to_string()),
             // `.flat_map(|v| v)`, with a `v: &mut Vec<T>`.
             Some(s) if name == "flat_map" && s.path.contains("::flat_map::<&mut ") => { let all = N::Method(bx(r), crate::eval::M::map, Rc::from("map"), a, None, Who::any()); return N::Method(bx(all), crate::eval::M::flatten_mut, Rc::from("flatten_mut"), vec![], hint, Who::any()); }
             Some(s) if name == "flatten" && s.params.first().map_or(false, |p| p.contains("IterMut<") || p.contains("ValuesMut<")) => (crate::eval::M::flatten_mut, "flatten_mut".to_string()),
