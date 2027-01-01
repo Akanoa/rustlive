@@ -5,6 +5,17 @@ edition = "2021"
 description = "Edit a Rust function and see the result in milliseconds (experiment)"
 repository = "https://github.com/Akanoa/rustlive"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["live-coding", "hot-reload", "interpreter"]
+include = [
+    "src/**",
+    "adapters/sqlx_postgres.rs",
+    "Cargo.lock",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+]
 
 [dependencies]
 # Without their default features: those link `proc_macro`, and then `'a' == x.unwrap()` in an app has one more type to choose from.
