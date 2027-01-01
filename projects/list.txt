@@ -1,6 +1,7 @@
 # name             source                                          commit                                    folder     parts
 getopts            https://github.com/rust-lang/getopts            a8dba8ae855a6ca6fc3fd7fc767a1e0e83412ba6  .          1
 rust-ini           https://github.com/zonyitoo/rust-ini            a0aa25c2c4626611113c56d31e20874f6f854644  .          1
+indexmap           https://github.com/indexmap-rs/indexmap        ddc939061a3edc33f5e4d55645b0385631e81dcd  .          1
 mailparse          https://github.com/staktrace/mailparse          6cc827c5d35f9c1a4540784ba342fcf5aa8bfc69  .          1
 yaml-rust2         https://github.com/Ethiraric/yaml-rust2         7085bdd1b2d1ccf40278e0a334a26e129754ecd6  .          1
 cron               https://github.com/zslayton/cron                cf2dc1d519246de9ad230d33de2b7cd65e30305e  .          1

@@ -952,6 +952,8 @@ impl<'p> Lw<'p> {
     fn call_in(&mut self, c: &ExprCall, h: Option<&Type>) -> N {
         let place = if let Expr::Path(p) = &*c.func { crate::sure::start(p) } else { (0, 0) };
         if let Some(u) = self.only(quote::ToTokens::to_token_stream(&c.func), (place, (0, 0))) { return u; }
+        // Also where it has a wrapper of its own: the list is ours afterwards.
+        if self.known.get(&(place, (0, 0))).map_or(false, |s| crate::sure::last(&s.path) == "with_capacity" && crate::sure::of_std(&s.path)) && self.p.book.as_ref().map_or(false, |b| b.asks_room(self.module)) { return N::Unsupported("`with_capacity`, and somebody here asks for the capacity".into()); }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
         let n = self.call_of(c, h);
         // `Box::new(f(x))` is `f(x)`, and what rustc said about the one is not true for the other.
