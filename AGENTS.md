@@ -107,6 +107,8 @@ Requires Rust 1.97 or 1.101. Uses `RUSTC_BOOTSTRAP` for unstable features (`spec
 
 GitHub Actions runs on every PR:
 - `check.yml`: `cargo fmt --check` (advisory), `cargo clippy --release -- -D warnings` (**blocking**), unwrap/expect report (informational), Build + `./check.sh` on Ubuntu and Windows, memory checks (valgrind), std tests
+- `package.yml`: crate contents, `cargo package`, crates.io dry run, packaged CLI smoke tests, and `git-cliff` validation
+- `release.yml`: manual release previews; publishing requires `main`, `publish=true`, and the protected `crates.io` environment
 - `macos.yml`: macOS-specific checks
 - `projects.yml`: Real-world project compatibility tests (22 crates)
 

@@ -1,0 +1,53 @@
+name: package
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV
+      - name: Package contents
+        run: cargo package --list
+      - name: Package
+        run: cargo package
+      - name: Publish dry run
+        run: cargo publish --dry-run --locked
+      - name: Install packaged CLI
+        run: |
+          set -euo pipefail
+          package_dir=$(find target/package -maxdepth 1 -type d -name 'rustlive-*' | head -n 1)
+          test -n "$package_dir"
+          cargo install --path "$package_dir" --root "$RUNNER_TEMP/rustlive" --locked
+      - name: Smoke test packaged CLI
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/rustlive/bin/rustlive" run demo/misc.rs
+          "$RUNNER_TEMP/rustlive/bin/rustlive" hybrid demo/calc test
+      - name: Validate changelog
+        uses: orhun/git-cliff-action@v4
+        with:
+          version: v2.14.2
+          config: cliff.toml
+          args: --unreleased --strip header
+        env:
+          OUTPUT: ${{ runner.temp }}/CHANGELOG.md
+          GITHUB_REPO: ${{ github.repository }}
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustlive-package
+          path: target/package/*.crate
+          retention-days: 7
