@@ -18,6 +18,7 @@ mod behind;
 pub mod consts;
 pub mod copies;
 #[allow(unused)] pub mod clones;
+#[allow(unused)] pub mod moves;
 pub mod over;
 pub mod spelled;
 pub mod bound;

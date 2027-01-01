@@ -1128,6 +1128,8 @@ impl<'p> Lw<'p> {
             'f' | 'F' => self.p.fnames.get(&s.path).filter(|f| { let f = &self.p.fns[**f as usize]; f.of_trait.is_none() || f.imp.is_some() || s.which.is_some() }).map_or(To::Any, |f| To::Ours(*f)),
             // `self.pow(n)` of a trait that is not ours, for a type that also has a `pow` without any trait. That is another one.
             'w' if s.path.strip_prefix('<').and_then(|p| p.split_once(" as ")).and_then(|(t, _)| self.p.said(&crate::sure::parse(t)?)).map_or(false, |t| self.p.fnames.get(&format!("{}::{}", self.p.types[t as usize].key, crate::sure::last(&s.path))).map_or(false, |f| self.p.fns[*f as usize].imp.as_ref().map_or(false, |i| i.1.is_none()))) => To::Std,
+            // `self.bits()` in our `impl Bits for BigInt` is the one that `BigInt` has without us.
+            'w' if !s.path.starts_with('<') && s.path.rsplit_once("::").map_or(false, |(t, n)| self.p.tsimple.get(crate::sure::last(t)).map_or(false, |l| l.iter().any(|i| { let t = &self.p.types[*i as usize]; t.src.is_none() && self.p.method(&t.key, n).is_some() }))) => To::Std,
             // Two `Cow`s or `Box`es are compared by what is in them, and that may be ours.
             'i' | '?' | 'w' if matches!(crate::sure::last(&s.path), "cmp" | "partial_cmp" | "eq" | "ne" | "lt" | "le" | "gt" | "ge") && ["<std::borrow::Cow<", "<std::boxed::Box<", "<std::rc::Rc<", "<std::sync::Arc<"].iter().any(|t| s.path.starts_with(t)) => To::Any,
             'i' | '?' | 'w' if crate::sure::of_std(&s.path) => To::Std,

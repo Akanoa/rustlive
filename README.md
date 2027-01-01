@@ -141,16 +141,17 @@ full of them:
 | Failed | 6 | 17 |
 | Too slow for the time limit | 0 | 6 |
 
-What failed in serde_json is fixed. num-bigint is not done: with everything interpreted at once,
-67 of its 170 tests fail, and some of that are wrong results without a word (issue #30). So be
-careful with code that calculates in the memory of a type of its own.
+What failed there is fixed too. In num-bigint, 67 of 170 tests failed with everything interpreted at
+once, and some of that was a wrong result without a word. Nothing of it was about big numbers: Rust makes
+a copy where the interpreter went on with the same value, or the other way round. `let mut n = ZERO;`
+changed the constant for everybody, and a change through the `&mut` in `pair.1` was lost.
 
 With five more, bitflags, uuid, chrono, http and httparse, only the unit tests of the library ran, with
 everything interpreted at once. What failed first is fixed, and of their 667 tests 664 pass now.
 Two take too long: they go through millions of names or bytes. One asks if a text is still at the
 same address, and it is not (issue #32).
 
-These are 22 projects now, at commit 6cc36c9:
+These are 23 projects now, at commit 6cc36c9:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -176,6 +177,7 @@ These are 22 projects now, at commit 6cc36c9:
 | exercism | 409 | 389 | 14 | 6 |
 | zero2prod | 70 | 53 | 17 | 0 |
 | serde_json | 500 | 427 | 73 | 0 |
+| num-bigint | 1 | 1 | 0 | 0 |
 | **all** | **7,437** | **6,514** | **880** | **43** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
@@ -201,7 +203,9 @@ has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects w
 The same for `std`: `demo/matrix` writes small functions, one for each method in daily use, with
 values of many types, in every way that a value can get into a function, and calls of functions with
 type parameters. Of 17,293, 16,990 are right, 292 are refused and would be compiled, 11
-start over, and none is wrong. `./std.sh` runs them, and so does every pull request.
+start over, and none is wrong. Another 7,728 change something behind a `&mut`, for 84 ways to get
+one: 7,252 are right, 476 are refused, and none is wrong. `./std.sh` runs them all, and so does
+every pull request.
 
 ### actix-web + sqlx + Postgres
 
@@ -329,8 +333,8 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - Some types notice that they are changed, like the `Mut<Health>` of a game engine: they have a
   `DerefMut` of their own. rustc knows where that is called. For a new line that may do so, it is
   asked first, so that edit is compiled.
-- The interpreter does not support closures handed to other threads, creating an
-  `Rc` or `RefCell`, `format_args!`, `select!`, `join!`, calculations with
+- The interpreter does not support closures handed to other threads,
+  `format_args!`, `select!`, `join!`, calculations with
   128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a
   `&mut` to a part of a list that is kept in a variable, `query!` columns with a type
   override. Functions that use them are compiled alone, or with the app if that fails.
@@ -338,7 +342,9 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - What the check misses shows when the code runs. Mostly the function starts over as
   compiled code. If it had already changed something, that one call panics, and the next
   one gets the compiled version. A wrong result without a word, or a crash, is possible too:
-  none in the 22 projects above, but in num-bigint there are some.
+  none in the 23 projects above.
+- A list of the interpreter has no room to spare that one could ask for. Where a module calls
+  `.capacity()`, the functions in it that make or fill such a list are compiled.
 - A function that returns a `&mut` to a text or a number is compiled: the interpreter has a copy
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
