@@ -1,4 +1,4 @@
-# 276 right, 21 refused
+# 280 right, 17 refused
 # all at once: 142 right
 right csv::Trim::should_trim_fields
 right csv::Trim::should_trim_headers
@@ -98,9 +98,9 @@ right csv::deserializer::DeserializeError::custom
 refused csv::deserializer::deserialize_byte_record
 refused csv::deserializer::deserialize_string_record
 right csv::deserializer::try_float
-refused csv::deserializer::try_negative_integer128
+right csv::deserializer::try_negative_integer128
 right csv::deserializer::try_negative_integer64
-refused csv::deserializer::try_positive_integer128
+right csv::deserializer::try_positive_integer128
 right csv::deserializer::try_positive_integer64
 right csv::error::Error::custom
 right csv::error::Error::from@io.Error
@@ -179,7 +179,7 @@ right csv::serializer::SeRecord::serialize_f32
 right csv::serializer::SeRecord::serialize_f64
 right csv::serializer::SeRecord::serialize_field
 right csv::serializer::SeRecord::serialize_field#3
-refused csv::serializer::SeRecord::serialize_i128
+right csv::serializer::SeRecord::serialize_i128
 right csv::serializer::SeRecord::serialize_i32
 right csv::serializer::SeRecord::serialize_newtype_struct
 right csv::serializer::SeRecord::serialize_newtype_variant
@@ -192,7 +192,7 @@ right csv::serializer::SeRecord::serialize_struct_variant
 right csv::serializer::SeRecord::serialize_tuple
 right csv::serializer::SeRecord::serialize_tuple_struct
 right csv::serializer::SeRecord::serialize_tuple_variant
-refused csv::serializer::SeRecord::serialize_u128
+right csv::serializer::SeRecord::serialize_u128
 right csv::serializer::SeRecord::serialize_unit
 right csv::serializer::SeRecord::serialize_unit_struct
 right csv::serializer::SeRecord::serialize_unit_variant

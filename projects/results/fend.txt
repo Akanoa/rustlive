@@ -1,4 +1,4 @@
-# 480 right, 80 refused
+# 485 right, 75 refused
 # all at once: 1169 right, 2 slow
 right String::deserialize
 right Vec::serialize
@@ -165,7 +165,7 @@ right num::bigrat::BigRat::format_nonrecurring
 refused num::bigrat::BigRat::format_trailing_digits
 right num::bigrat::BigRat::from@num::biguint::BigUint
 right num::bigrat::BigRat::from@u64
-refused num::bigrat::BigRat::from_f64
+right num::bigrat::BigRat::from_f64
 right num::bigrat::BigRat::into_f64
 right num::bigrat::BigRat::is_definitely_one
 right num::bigrat::BigRat::is_definitely_zero
@@ -202,13 +202,13 @@ right num::biguint::BigUint::bitwise_xor
 right num::biguint::BigUint::cmp
 right num::biguint::BigUint::deserialize
 right num::biguint::BigUint::div
-refused num::biguint::BigUint::div_rem_knuth
+right num::biguint::BigUint::div_rem_knuth
 right num::biguint::BigUint::divmod
 right num::biguint::BigUint::eq
 right num::biguint::BigUint::factorial
 right num::biguint::BigUint::fibonacci
 right num::biguint::BigUint::fmt@Debug
-refused num::biguint::BigUint::format
+right num::biguint::BigUint::format
 right num::biguint::BigUint::from@u64
 right num::biguint::BigUint::gcd
 right num::biguint::BigUint::get
@@ -231,8 +231,8 @@ right num::biguint::BigUint::rshift
 right num::biguint::BigUint::rshift_n
 right num::biguint::BigUint::rshift_u64
 right num::biguint::BigUint::serialize
-refused num::biguint::BigUint::sub
-refused num::biguint::BigUint::sub_assign
+right num::biguint::BigUint::sub
+right num::biguint::BigUint::sub_assign
 right num::biguint::BigUint::to_words
 right num::biguint::BigUint::trailing_zeros
 right num::biguint::BigUint::try_as_usize

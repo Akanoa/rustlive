@@ -1,4 +1,4 @@
-# 809 right, 174 refused, 3 slow
+# 824 right, 159 refused, 3 slow
 # all at once: 237 right, 1 slow
 right ()::check
 right ()::from_values
@@ -39,7 +39,7 @@ refused Vec::from_state_and_value
 refused Vec::from_state_and_value_mut
 right Vec::from_state_and_values
 right Vec::from_state_and_values_mut
-slow Vec::get_value
+right Vec::get_value
 right Vec::repr
 slow all at once: minijinja@src/lib.rs value::ops::tests::test_repeated_seq_add_does_not_overflow_stack
 right bool::from_value
@@ -322,7 +322,7 @@ right filters::builtins::indent
 right filters::builtins::indent_fueled
 right filters::builtins::indent_impl
 right filters::builtins::indent_impl::strip_trailing_newline
-refused filters::builtins::int
+right filters::builtins::int
 refused filters::builtins::items
 right filters::builtins::items_checked
 right filters::builtins::join
@@ -349,7 +349,7 @@ right filters::builtins::replace_impl
 right filters::builtins::replace_with_kwargs
 right filters::builtins::reverse_fueled
 right filters::builtins::reverse_impl
-refused filters::builtins::round
+right filters::builtins::round
 right filters::builtins::round_too_large
 right filters::builtins::round_with_negative_precision
 right filters::builtins::select
@@ -381,14 +381,14 @@ right formatting::Cursor::source
 right formatting::FormatSpec::apply_padding
 right formatting::FormatSpec::apply_padding_with_width
 right formatting::FormatSpec::apply_zero_padding
-refused formatting::FormatSpec::cast_to_abs_integer
+right formatting::FormatSpec::cast_to_abs_integer
 right formatting::FormatSpec::fix_decimal_point
 right formatting::FormatSpec::format
 right formatting::FormatSpec::format_bool
 right formatting::FormatSpec::format_char
 right formatting::FormatSpec::format_fixed
 right formatting::FormatSpec::format_float
-refused formatting::FormatSpec::format_integer
+right formatting::FormatSpec::format_integer
 right formatting::FormatSpec::format_integer_digits
 right formatting::FormatSpec::format_number
 right formatting::FormatSpec::format_str
@@ -444,6 +444,7 @@ refused functions::builtins::namespace_impl
 right functions::builtins::namespace_with_kwargs
 refused functions::builtins::range
 refused functions::builtins::range::to_result
+refused i128::try_from
 right i32::from_value
 refused i32::try_from
 right i64::from_value
@@ -564,7 +565,7 @@ refused utils::Unescaper::push_u16
 refused utils::Unescaper::unescape
 right utils::is_ascii_integer_str
 right utils::memchr
-right utils::memchr_any
+slow utils::memchr_any
 right utils::memstr
 right utils::needs_html_escaping
 right utils::safe_sort
@@ -744,15 +745,14 @@ right value::argtypes::ValueOrKwargs::from_value
 right value::argtypes::ValueOrKwargs::into_value
 refused value::argtypes::convert_vec
 right value::argtypes::from_args
-refused value::argtypes::i128::try_from
 right value::argtypes::unexpected_kwargs
 right value::argtypes::unsupported_conversion
 right value::argtypes::unsupported_value_conversion
 right value::argtypes::value_to_string_cow
 right value::checked
 right value::cmp_f64
-refused value::cmp_f64_i128
-refused value::cmp_i128_u128
+right value::cmp_f64_i128
+right value::cmp_i128_u128
 right value::cmp_uncoercible_numbers
 right value::f64_total_cmp
 refused value::mapped_enumerator
@@ -810,17 +810,17 @@ right value::object::std_collections_impls::VecDeque::get_value
 right value::object::std_collections_impls::VecDeque::repr
 slow value::ops::LenIterWrap::next
 right value::ops::LenIterWrap::size_hint
-refused value::ops::WideInt::checked_add
+right value::ops::WideInt::checked_add
 right value::ops::WideInt::checked_mul
 right value::ops::WideInt::checked_pow
 right value::ops::WideInt::checked_sub
 right value::ops::WideInt::div_floor
-refused value::ops::WideInt::div_rem_floor
+right value::ops::WideInt::div_rem_floor
 refused value::ops::WideInt::from_value
-refused value::ops::WideInt::into_value
-refused value::ops::WideInt::is_zero
+right value::ops::WideInt::into_value
+right value::ops::WideInt::is_zero
 right value::ops::WideInt::neg
-refused value::ops::WideInt::new
+right value::ops::WideInt::new
 right value::ops::WideInt::rem_floor
 right value::ops::add
 refused value::ops::as_f64
@@ -838,17 +838,17 @@ right value::ops::failed_op
 right value::ops::float_div_rem_floor
 right value::ops::get_offset_and_len
 right value::ops::impossible_op
-refused value::ops::int_as_value
+right value::ops::int_as_value
 right value::ops::int_div
-refused value::ops::int_div_rem_floor
+right value::ops::int_div_rem_floor
 right value::ops::materialize_seq_concat
 right value::ops::mul
 right value::ops::neg
 right value::ops::plain_str
-refused value::ops::pow
+right value::ops::pow
 right value::ops::range_step_backwards
 right value::ops::rem
-refused value::ops::repeat_count
+right value::ops::repeat_count
 refused value::ops::repeat_iterable
 right value::ops::seq_concat_len
 refused value::ops::slice

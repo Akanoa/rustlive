@@ -1,5 +1,5 @@
-# 390 right, 14 refused, 5 slow
-# all at once: 1654 right, 8 slow
+# 391 right, 13 refused, 5 slow
+# all at once: 1655 right, 7 slow
 right accumulate::map
 right acronym::abbreviate
 right acronym::split_camel
@@ -15,7 +15,6 @@ slow all at once: palindrome_products@palindrome-products/tests/palindrome_produ
 slow all at once: palindrome_products@palindrome-products/tests/palindrome_products.rs find_the_smallest_palindrome_from_four_digit_factors
 slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_abundant_number_is_classified_correctly
 slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_deficient_number_is_classified_correctly
-slow all at once: perfect_numbers@perfect-numbers/tests/perfect_numbers.rs large_perfect_number_is_classified_correctly
 right allergies::Allergies::allergens
 right allergies::Allergies::allergies
 right allergies::Allergies::is_allergic_to
@@ -110,7 +109,7 @@ right diamond::get_line
 right difference_of_squares::difference
 right difference_of_squares::square_of_sum
 right difference_of_squares::sum_of_squares
-refused diffie_hellman::modular_exponentiation
+right diffie_hellman::modular_exponentiation
 right diffie_hellman::private_key
 right diffie_hellman::public_key
 right diffie_hellman::secret

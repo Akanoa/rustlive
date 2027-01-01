@@ -1,8 +1,9 @@
-# 1091 right, 157 refused, 12 slow
-# all at once: 2585 right, 6 slow
+# 1126 right, 124 refused, 10 slow
+# all at once: 2584 right, 7 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
+slow all at once: the_algorithms_rust@src/lib.rs dynamic_programming::word_break::tests::performance_stress_test_large_valid
 slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
 slow all at once: the_algorithms_rust@src/lib.rs math::elliptic_curve::tests::group_law
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
@@ -171,7 +172,7 @@ right ciphers::rsa_cipher::encrypt_text
 right ciphers::rsa_cipher::gcd
 right ciphers::rsa_cipher::generate_keypair
 right ciphers::rsa_cipher::mod_inverse
-refused ciphers::rsa_cipher::mod_pow
+right ciphers::rsa_cipher::mod_pow
 right ciphers::salsa::salsa20
 refused ciphers::tea::TeaContext::decrypt_block
 refused ciphers::tea::TeaContext::encrypt_block
@@ -402,9 +403,9 @@ right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::cont
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::from_estimate
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::insert
 right data_structures::probabilistic::bloom_filter::MultiBinaryBloomFilter::with_dimensions
-refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::contains
-refused data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::insert
-refused data_structures::probabilistic::bloom_filter::mask_128
+right data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::contains
+right data_structures::probabilistic::bloom_filter::SingleBinaryBloomFilter::insert
+right data_structures::probabilistic::bloom_filter::mask_128
 right data_structures::probabilistic::count_min_sketch::HashCountMinSketch::default
 right data_structures::probabilistic::count_min_sketch::HashCountMinSketch::get_count
 right data_structures::probabilistic::count_min_sketch::HashCountMinSketch::increment
@@ -510,23 +511,23 @@ right data_structures::veb_tree::VebTreeIter::next
 right dynamic_programming::catalan_numbers::catalan_numbers
 right dynamic_programming::coin_change::coin_change
 right dynamic_programming::egg_dropping::egg_drop
-refused dynamic_programming::fibonacci::_logarithmic_fibonacci
-refused dynamic_programming::fibonacci::_memoized_fibonacci
-refused dynamic_programming::fibonacci::_recursive_fibonacci
-refused dynamic_programming::fibonacci::binary_lifting_fibonacci
-refused dynamic_programming::fibonacci::classical_fibonacci
-refused dynamic_programming::fibonacci::fibonacci
-refused dynamic_programming::fibonacci::get_pisano_sequence_and_period
+right dynamic_programming::fibonacci::_logarithmic_fibonacci
+right dynamic_programming::fibonacci::_memoized_fibonacci
+right dynamic_programming::fibonacci::_recursive_fibonacci
+right dynamic_programming::fibonacci::binary_lifting_fibonacci
+right dynamic_programming::fibonacci::classical_fibonacci
+right dynamic_programming::fibonacci::fibonacci
+right dynamic_programming::fibonacci::get_pisano_sequence_and_period
 right dynamic_programming::fibonacci::last_digit_of_the_sum_of_nth_fibonacci_number
-refused dynamic_programming::fibonacci::logarithmic_fibonacci
-refused dynamic_programming::fibonacci::matrix_fibonacci
-refused dynamic_programming::fibonacci::matrix_multiply
-refused dynamic_programming::fibonacci::matrix_power
-refused dynamic_programming::fibonacci::memoized_fibonacci
-refused dynamic_programming::fibonacci::nth_fibonacci_number_modulo_m
-refused dynamic_programming::fibonacci::recursive_fibonacci
+right dynamic_programming::fibonacci::logarithmic_fibonacci
+right dynamic_programming::fibonacci::matrix_fibonacci
+right dynamic_programming::fibonacci::matrix_multiply
+right dynamic_programming::fibonacci::matrix_power
+right dynamic_programming::fibonacci::memoized_fibonacci
+right dynamic_programming::fibonacci::nth_fibonacci_number_modulo_m
+right dynamic_programming::fibonacci::recursive_fibonacci
 refused dynamic_programming::fractional_knapsack::fractional_knapsack
-refused dynamic_programming::integer_partition::partition
+right dynamic_programming::integer_partition::partition
 right dynamic_programming::is_subsequence::is_subsequence
 right dynamic_programming::knapsack::generate_knapsack_matrix
 right dynamic_programming::knapsack::knapsack
@@ -772,16 +773,16 @@ right greedy::stable_matching::process_proposal
 right greedy::stable_matching::stable_matching
 right greedy::stable_matching::woman_prefers_new_man
 right hashing::blake2b::add
-refused hashing::blake2b::blake2
+right hashing::blake2b::blake2
 refused hashing::blake2b::blake2b
 refused hashing::blake2b::bytes_to_word
-refused hashing::blake2b::f
+right hashing::blake2b::f
 right hashing::blake2b::g
 right hashing::fletcher::fletcher
 right hashing::md5::md5
 right hashing::md5::md5_hex
 right hashing::sha1::ch
-slow hashing::sha1::compress
+right hashing::sha1::compress
 right hashing::sha1::maj
 right hashing::sha1::pad
 right hashing::sha1::parity
@@ -800,7 +801,7 @@ right hashing::sha2::sha512_224
 right hashing::sha2::sha512_256
 right hashing::sha2::sha512_compress
 right hashing::sha2::sha512_hash
-refused hashing::sha2::sha512_pad
+right hashing::sha2::sha512_pad
 right hashing::sha3::b2h
 right hashing::sha3::chi
 right hashing::sha3::h2b
@@ -979,7 +980,7 @@ right math::interpolation::linear_interpolation
 right math::interquartile_range::find_median
 right math::interquartile_range::interquartile_range
 refused math::karatsuba_multiplication::_multiply
-refused math::karatsuba_multiplication::multiply
+right math::karatsuba_multiplication::multiply
 right math::karatsuba_multiplication::normalize
 right math::lcm_of_n_numbers::gcd_of_two_numbers
 right math::lcm_of_n_numbers::lcm
@@ -1004,9 +1005,9 @@ refused math::matrix_ops::Matrix::transpose
 right math::matrix_ops::Matrix::zero
 right math::mersenne_primes::is_mersenne_prime
 refused math::miller_rabin::big_miller_rabin
-refused math::miller_rabin::check_prime_base
+right math::miller_rabin::check_prime_base
 right math::miller_rabin::miller_rabin
-refused math::miller_rabin::modulo_power
+right math::miller_rabin::modulo_power
 right math::modular_exponential::gcd_extended
 right math::modular_exponential::mod_inverse
 right math::modular_exponential::modular_exponential
@@ -1024,10 +1025,10 @@ right math::perfect_square::perfect_square_binary_search
 right math::pollard_rho::LinearCongruenceGenerator::get_64bits
 right math::pollard_rho::LinearCongruenceGenerator::new
 right math::pollard_rho::LinearCongruenceGenerator::next
-refused math::pollard_rho::advance
+right math::pollard_rho::advance
 right math::pollard_rho::gcd
 right math::pollard_rho::get_small_factors
-refused math::pollard_rho::pollard_rho_customizable
+right math::pollard_rho::pollard_rho_customizable
 right math::pollard_rho::pollard_rho_factorize
 right math::pollard_rho::pollard_rho_get_one_factor
 right math::postfix_evaluation::evaluate_postfix
@@ -1042,11 +1043,11 @@ right math::quadratic_residue::CustomFiniteField::new
 right math::quadratic_residue::cipolla
 right math::quadratic_residue::is_residue
 right math::quadratic_residue::legendre_symbol
-refused math::quadratic_residue::tonelli_shanks
+right math::quadratic_residue::tonelli_shanks
 right math::random::IterMut::next
 right math::random::PCG32::advance
 right math::random::PCG32::get_u32
-slow math::random::PCG32::get_u64
+right math::random::PCG32::get_u64
 right math::random::PCG32::iter_mut
 right math::random::PCG32::new_default
 right math::random::PCG32::next
@@ -1066,12 +1067,12 @@ right math::sum_of_digits::sum_digits_iterative
 right math::sum_of_digits::sum_digits_recursive
 right math::sum_of_geometric_progression::sum_of_geometric_progression
 right math::sum_of_harmonic_series::sum_of_harmonic_progression
-refused math::sylvester_sequence::sylvester
+right math::sylvester_sequence::sylvester
 right math::tanh::tanh
 right math::trapezoidal_integration::trapezoidal_integral
-refused math::trial_division::double_to_int
+right math::trial_division::double_to_int
 right math::trial_division::floor
-refused math::trial_division::trial_division
+right math::trial_division::trial_division
 right math::trig_functions::cosine
 right math::trig_functions::cosine_no_radian_arg
 right math::trig_functions::cotan
@@ -1080,8 +1081,8 @@ right math::trig_functions::sine
 right math::trig_functions::sine_no_radian_arg
 right math::trig_functions::tan
 right math::trig_functions::tan_no_radian_arg
-refused math::trig_functions::template
-refused math::trig_functions::template::factorial
+right math::trig_functions::template
+right math::trig_functions::template::factorial
 right math::trig_functions::template::round_up_to_decimal
 right math::vector_cross_product::cross_product
 right math::vector_cross_product::vector_magnitude

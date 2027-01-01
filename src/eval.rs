@@ -809,7 +809,7 @@ impl In {
             }
             N::AndAnd(a, b) => V::Bool(self.truth(a)? && self.truth(b)?),
             N::OrOr(a, b) => V::Bool(self.truth(a)? || self.truth(b)?),
-            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, T::Lit) if i32::try_from(x).is_err() => return un("`!` of a number, and nothing says how many bits it has"), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), V::W(x) => crate::wide::w(x.not()), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
+            N::Not(a) => match self.evd(a)? { V::Bool(b) => V::Bool(!b), V::Int(x, t) => V::Int(if t == T::Lit { !x } else { t.wrap(!(x as i128)) }, t), V::W(x) => crate::wide::w(x.not()), v => return self.compiled(&v, "not", vec![]).unwrap_or_else(|| self.user(&v.clone(), "not", vec![v])) },
             N::Neg(a) => match self.evd(a)? { V::Int(x, t) if t != T::Lit && x as i128 == t.min() => return pn("attempt to negate with overflow"), V::Int(x, t) => V::Int(x.wrapping_neg(), t), V::W(x) => match x.neg() { Some(x) => crate::wide::w(x), None => return pn("attempt to negate with overflow") }, V::F(x) => V::F(-x), V::F32(x) => V::F32(-x), v => return self.compiled(&v, "neg", vec![]).unwrap_or_else(|| self.user(&v.clone(), "neg", vec![v])) },
             N::ForRange(id, s, a, b, inc, body) => {
                 let (V::Int(a, ta), V::Int(b, tb)) = (match (self.evd(a)?, self.evd(b)?) {
@@ -964,13 +964,13 @@ impl In {
         use Op::*;
         Ok(match (&a, &b) {
             (V::Int(x, tx), V::Int(y, ty)) => {
-                let (x, y) = (*x, *y); let by = if (0..256).contains(&y) { y as u32 } else { u32::MAX };
+                let (x, y) = (*x, *y); let by = || if (0..256).contains(&y) { y as u32 } else { u32::MAX };
                 let t = if *tx == T::Lit && !matches!(op, Shl | Shr) { *ty } else { *tx };
                 if t.big() {
                     let (x, y) = (x as u64, y as u64);
                     let r = match op {
                         Add => x.checked_add(y), Sub => x.checked_sub(y), Mul => x.checked_mul(y), Div => x.checked_div(y), Rem => x.checked_rem(y),
-                        And => Some(x & y), Or => Some(x | y), Xor => Some(x ^ y), Shl => x.checked_shl(by), Shr => x.checked_shr(by),
+                        And => Some(x & y), Or => Some(x | y), Xor => Some(x ^ y), Shl => x.checked_shl(by()), Shr => x.checked_shr(by()),
                         Eq => return Ok(V::Bool(x == y)), Ne => return Ok(V::Bool(x != y)), Lt => return Ok(V::Bool(x < y)), Le => return Ok(V::Bool(x <= y)), Gt => return Ok(V::Bool(x > y)), Ge => return Ok(V::Bool(x >= y)),
                     };
                     return match r { Some(r) => Ok(V::Int(r as i64, t)), None => overflow(op, y == 0) };
@@ -985,7 +985,7 @@ impl In {
                     Shl if t == T::Lit && (0..64).contains(&y) => return Ok(V::Int(x << y, t)),
                     // `1 << 100` of something that an edit brought: rustc has not said yet what it is.
                     Shl if t == T::Lit && (64..128).contains(&y) => return un("a number that may have 128 bits"),
-                    Shl | Shr if by >= if t == T::Lit { 64 } else { t.bits() } => return overflow(op, false),
+                    Shl | Shr if by() >= if t == T::Lit { 64 } else { t.bits() } => return overflow(op, false),
                     Shl => { return Ok(V::Int(t.wrap((x as i128) << y), t)) }, Shr => Some(x >> y),
                     Eq => return Ok(V::Bool(x == y)), Ne => return Ok(V::Bool(x != y)), Lt => return Ok(V::Bool(x < y)), Le => return Ok(V::Bool(x <= y)), Gt => return Ok(V::Bool(x > y)), Ge => return Ok(V::Bool(x >= y)),
                 };

@@ -154,7 +154,7 @@ all do. In indexmap 131 of 140 passed and eight stopped halfway. Those work now.
 reasons were not about indexmap: in evalexpr, 52 functions had lost their wrappers in the same way.
 The ninth asks for an address.
 
-These are 24 projects now, at commit bab7bd2:
+These are 24 projects now, at commit ffc77c4:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
@@ -167,22 +167,22 @@ These are 24 projects now, at commit bab7bd2:
 | evalexpr | 230 | 226 | 4 | 0 |
 | semver | 62 | 47 | 15 | 0 |
 | pastel | 167 | 143 | 24 | 0 |
-| rust-csv | 297 | 276 | 21 | 0 |
+| rust-csv | 297 | 280 | 17 | 0 |
 | roxmltree | 189 | 182 | 6 | 1 |
 | handlebars | 247 | 216 | 31 | 0 |
-| tera | 469 | 394 | 75 | 0 |
+| tera | 469 | 425 | 44 | 0 |
 | fancy-regex | 486 | 458 | 28 | 0 |
 | ron | 526 | 461 | 57 | 8 |
-| fend | 560 | 480 | 80 | 0 |
-| similar | 449 | 375 | 64 | 10 |
-| minijinja | 986 | 809 | 174 | 3 |
-| algorithms | 1,260 | 1,091 | 157 | 12 |
-| exercism | 409 | 390 | 14 | 5 |
+| fend | 560 | 485 | 75 | 0 |
+| similar | 449 | 376 | 63 | 10 |
+| minijinja | 986 | 824 | 159 | 3 |
+| algorithms | 1,260 | 1,126 | 124 | 10 |
+| exercism | 409 | 391 | 13 | 5 |
 | zero2prod | 70 | 53 | 17 | 0 |
-| serde_json | 500 | 427 | 73 | 0 |
-| num-bigint | 1,300 | 1,084 | 210 | 6 |
+| serde_json | 500 | 434 | 66 | 0 |
+| num-bigint | 1,300 | 1,244 | 48 | 8 |
 | indexmap | 445 | 269 | 176 | 0 |
-| **all** | **9,182** | **7,882** | **1,255** | **45** |
+| **all** | **9,182** | **8,141** | **996** | **45** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -191,15 +191,15 @@ each function. What each function did is in `projects/results`, and every pull r
 compared with that.
 
 One function at a time is not how anybody works. So every test also runs with everything interpreted
-that can be, and three times with a random part of that. Of 9,034 tests, 9,007 are right,
-27 are too slow, and none fails. mdBook builds
+that can be, and three times with a random part of that. Of 9,034 tests, 9,008 are right,
+26 are too slow, and none fails. mdBook builds
 the same 78 files with everything interpreted and in 40 random mixes, ripgrep prints the same for
 13 command lines in 30.
 
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project. Of 345 edits, all give the same as with cargo, and 235 need no build.
+times in each project. Of 345 edits, all give the same as with cargo, and 242 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
@@ -338,8 +338,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
   `DerefMut` of their own. rustc knows where that is called. For a new line that may do so, it is
   asked first, so that edit is compiled.
 - The interpreter does not support closures handed to other threads,
-  `format_args!`, `select!`, `join!`, calculations with
-  128 bits, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a
+  `format_args!`, `select!`, `join!`, raw pointers, a closure as an `fn(..)`, a `dyn Trait` made of a `T`, a
   `&mut` to a part of a list that is kept in a variable, `query!` columns with a type
   override. Functions that use them are compiled alone, or with the app if that fails.
   It fails if they use something new from another module.

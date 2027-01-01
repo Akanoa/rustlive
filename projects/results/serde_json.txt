@@ -1,4 +1,4 @@
-# 427 right, 73 refused
+# 434 right, 66 refused
 # all at once: 114 right
 right String::eq
 right bool::eq
@@ -244,12 +244,12 @@ right ser::Formatter::write_byte_array
 right ser::Formatter::write_char_escape
 right ser::Formatter::write_f32
 right ser::Formatter::write_f64
-refused ser::Formatter::write_i128
+right ser::Formatter::write_i128
 right ser::Formatter::write_i32
 right ser::Formatter::write_i64
 right ser::Formatter::write_null
 right ser::Formatter::write_string_fragment
-refused ser::Formatter::write_u128
+right ser::Formatter::write_u128
 right ser::Formatter::write_u64
 right ser::Formatter::write_u8
 right ser::MapKeySerializer::serialize_bool
@@ -261,7 +261,7 @@ right ser::MapKeySerializer::serialize_newtype_struct
 right ser::MapKeySerializer::serialize_none
 right ser::MapKeySerializer::serialize_some
 right ser::MapKeySerializer::serialize_str
-refused ser::MapKeySerializer::serialize_u128
+right ser::MapKeySerializer::serialize_u128
 right ser::MapKeySerializer::serialize_unit_variant
 right ser::PrettyFormatter::begin_array
 right ser::PrettyFormatter::begin_array_value
@@ -281,7 +281,7 @@ right ser::Serializer::serialize_bytes
 right ser::Serializer::serialize_char
 right ser::Serializer::serialize_f32
 right ser::Serializer::serialize_f64
-refused ser::Serializer::serialize_i128
+right ser::Serializer::serialize_i128
 right ser::Serializer::serialize_i32
 right ser::Serializer::serialize_i64
 right ser::Serializer::serialize_map
@@ -295,7 +295,7 @@ right ser::Serializer::serialize_struct
 right ser::Serializer::serialize_struct_variant
 right ser::Serializer::serialize_tuple
 right ser::Serializer::serialize_tuple_variant
-refused ser::Serializer::serialize_u128
+right ser::Serializer::serialize_u128
 right ser::Serializer::serialize_u64
 right ser::Serializer::serialize_unit
 right ser::Serializer::serialize_unit_variant
@@ -474,7 +474,7 @@ right value::ser::Serializer::serialize_bool
 right value::ser::Serializer::serialize_char
 right value::ser::Serializer::serialize_f32
 right value::ser::Serializer::serialize_f64
-refused value::ser::Serializer::serialize_i128
+right value::ser::Serializer::serialize_i128
 right value::ser::Serializer::serialize_i16
 right value::ser::Serializer::serialize_i32
 right value::ser::Serializer::serialize_i64
@@ -490,7 +490,7 @@ right value::ser::Serializer::serialize_struct
 right value::ser::Serializer::serialize_struct_variant
 right value::ser::Serializer::serialize_tuple
 right value::ser::Serializer::serialize_tuple_variant
-refused value::ser::Serializer::serialize_u128
+right value::ser::Serializer::serialize_u128
 right value::ser::Serializer::serialize_u16
 right value::ser::Serializer::serialize_u32
 right value::ser::Serializer::serialize_u64

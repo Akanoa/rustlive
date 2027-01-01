@@ -11,11 +11,12 @@ pub fn others() -> (inner::Mark, u16, u16, inner::Pair) { let mut m = inner::Mar
 pub fn read(s: &str) -> (Option<Small>, Word, Word) { (s.parse::<Small>().ok(), s.chars().map(|c| c as Word).sum::<Word>(), Word::MAX - Word::from(Small::MAX)) }
 pub fn hashed(l: &[u8]) -> Word { let mut h: Word = 0xcbf29ce484222325; for b in l { h ^= *b as Word; h = h.wrapping_mul(0x100000001b3); } h }
 pub fn counted(l: &[Word]) -> HashMap<Small, Word> { let mut m: HashMap<Small, Word> = HashMap::new(); for x in l { *m.entry(*x as Small).or_default() += !0 - x; } m }
+pub fn cleared(l: &mut [Word; 2], bit: u8) -> Word { l[1] &= !(1 << bit); l[0] |= 1 << (bit + 20); !(1 << bit) & l[0] ^ !0 }
 pub fn default() -> (Word, Large, Half) { (Word::default(), Default::default(), Half::default()) }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test] fn flips() { assert_eq!(flipped(), ([0, 16175846103906665108], 16175846103906665108, 16175846103906665108, 248, 1 << 100)); assert_eq!(local(), (44, 1 << 63, 0.3, u64::MAX)); assert_eq!((given(100, 1), gives(true), gives(false)), (19, 1, 1 << 32)); }
     #[test] fn elsewhere() { assert_eq!(others(), (inner::Mark { code: 65534, row: [2, 65534], some: Some(4) }, 1024, 65534, inner::Pair(65526, 1 << 90))); assert_eq!(read("77"), (Some(77), 110, u64::MAX - 255)); assert_eq!(read("777").0, None); }
-    #[test] fn calculated() { assert_eq!(hashed(b"alias"), 5805738858870359735); let m = counted(&[1, 258]); assert_eq!((m.len(), m[&1], m[&2]), (2, u64::MAX - 1, u64::MAX - 258)); assert_eq!(default(), (0, 0, 0.0)); }
+    #[test] fn calculated() { assert_eq!(hashed(b"alias"), 5805738858870359735); let m = counted(&[1, 258]); assert_eq!((m.len(), m[&1], m[&2]), (2, u64::MAX - 1, u64::MAX - 258)); assert_eq!(default(), (0, 0, 0.0)); let mut l = [3, !0]; assert_eq!((cleared(&mut l, 40), l), (!(3 | 1 << 60), [3 | 1 << 60, !0 ^ 1 << 40])); }
 }

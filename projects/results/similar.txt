@@ -1,5 +1,5 @@
-# 375 right, 64 refused, 10 slow
-# all at once: 156 right, 6 slow
+# 376 right, 63 refused, 10 slow
+# all at once: 157 right, 5 slow
 right String::as_diffable_str
 right String::into_diff_input
 refused Vec::get
@@ -196,7 +196,7 @@ right algorithms::utils::UniqueItem::value
 refused algorithms::utils::assert_no_cheap_collisions
 right algorithms::utils::common_prefix_len
 right algorithms::utils::common_suffix_len
-refused algorithms::utils::folded_multiply
+right algorithms::utils::folded_multiply
 right algorithms::utils::is_empty_range
 right algorithms::utils::read_u64
 refused algorithms::utils::stable_hash
@@ -210,7 +210,6 @@ slow all at once: similar@src/lib.rs algorithms::histogram::test_left_nested_anc
 slow all at once: similar@src/lib.rs algorithms::histogram::test_scattered_changes_do_not_grow_the_stack
 slow all at once: similar@src/lib.rs algorithms::myers::test_myers_reduction_and_raw_myers_preserve_sparse_match
 slow all at once: similar@src/lib.rs edit_script::tests::test_random_invariants
-slow all at once: similar@src/lib.rs text::indent::tests::test_random_inputs_stay_valid
 right common::capture_diff
 right common::capture_diff_deadline
 right common::capture_diff_slices

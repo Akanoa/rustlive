@@ -42,8 +42,11 @@ fn asked(x: &dyn fmt::Display, s: &Spec, w: Option<usize>, p: Option<usize>, out
 }
 /// A value for `{}`, `{:?}`, `{:x}` and so on, in the way that the formatter was asked for.
 struct As<'a>(&'a V, bool, char, &'a Prog);
+/// `!(1 << 40)`, and nothing said yet how many bits that has.
+fn unclear(v: &V) -> bool { matches!(v, V::Int(x, crate::value::T::Lit) if *x < i32::MIN as i64) }
 impl As<'_> {
     fn can(v: &V, debug: bool, kind: char) -> bool {
+        if unclear(v) { return false; }
         match kind { _ if debug => kind == ' ', ' ' => matches!(v, V::Str(_) | V::S(_) | V::Char(_) | V::Bool(_) | V::Int(..) | V::W(_) | V::F(_) | V::F32(_)), 'e' | 'E' => matches!(v, V::Int(..) | V::W(_) | V::F(_) | V::F32(_)), 'x' | 'X' | 'b' | 'o' => matches!(v, V::Int(..) | V::W(_)), _ => false }
     }
 }
@@ -167,6 +170,7 @@ impl In {
         match o.3.into_inner() { Some(e) => Err(e), None if ended.get() => un("a `fmt` that returned an error"), None => Ok(()) }
     }
     pub fn show(&mut self, v: &V, out: &mut String) -> R<()> {
+        if unclear(v) { return un("printing a number, and nothing says how many bits it has"); }
         match v {
             V::Str(s) => out.push_str(s), V::S(s) => out.push_str(&s.borrow()), V::Char(c) => out.push(*c),
             V::Int(x, t) => { let _ = if t.big() { write!(out, "{}", *x as u64) } else { write!(out, "{x}") }; } V::W(x) => { let _ = write!(out, "{x}"); } V::F(x) => { let _ = write!(out, "{x}"); } V::F32(x) => { let _ = write!(out, "{x}"); } V::Bool(b) => { let _ = write!(out, "{b}"); }
