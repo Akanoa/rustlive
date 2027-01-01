@@ -387,7 +387,7 @@ fn write_in(body: &[TokenTree], had: &Had, of: Option<&str>, out: &mut Vec<Bit>)
 }
 
 /// Does it stay together wherever it is put?
-fn close(e: &Expr) -> bool { match e { Expr::Lit(_) | Expr::Path(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Paren(_) | Expr::Macro(_) | Expr::Index(_) | Expr::Tuple(_) | Expr::Array(_) => true, Expr::Field(_) => true, _ => false } }
+fn close(e: &Expr) -> bool { matches!(e, Expr::Lit(_) | Expr::Path(_) | Expr::Call(_) | Expr::MethodCall(_) | Expr::Paren(_) | Expr::Macro(_) | Expr::Index(_) | Expr::Tuple(_) | Expr::Array(_) | Expr::Field(_)) }
 fn expr(t: &[TokenTree]) -> Option<Expr> { syn::parse2(t.iter().cloned().collect()).ok() }
 
 /// The result as text, in the lines from which it came.
@@ -440,7 +440,7 @@ impl Written<'_> {
             let Some((i, e)) = t.cut(a, b) else { continue };
             let n = name_of(u.mac);
             let s = self.one(u, t, around.unwrap_or(a), deep);
-            match s { Some(s) => { if around.is_none() { self.had.push((n, a.0, b.0)); } out.push((i, e, s)); } None => {} }
+            if let Some(s) = s { if around.is_none() { self.had.push((n, a.0, b.0)); } out.push((i, e, s)); }
         }
         for e in more { let mut v = Finder { m: self.m, foreign: self.foreign, out: vec![], on: true, more: vec![] }; match e { More::Expr(e) => v.visit_expr(e), More::Pat(p) => v.visit_pat(p) } let (o, m) = (v.out, v.more); self.all(&o, &m, t, around, deep, out); }
     }
