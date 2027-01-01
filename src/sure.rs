@@ -71,7 +71,7 @@ fn short(t: &str) -> String {
 #[derive(Default)]
 pub struct Facts { /** What only compiled code can turn into a `dyn Trait`. */ pub lost: Vec<String>, /** The same for what the caller has given: called from here, that may be a closure of ours. */ pub theirs: Vec<String>, /** And what cannot be made with one of ours in it. */ pub closed: Vec<String>, calls: HashMap<At, Vec<Rc<Site>>>, /** Where rustc goes through the `DerefMut` of somebody else's type. */ steps: HashMap<(At, At), Vec<Rc<Step>>>, vars: Vec<(String, At, String)> }
 /// For a whole crate. Written when it is built, see `Gen::sites`.
-pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>> }
+pub struct Book { text: String, at: HashMap<String, (usize, usize)>, uses: OnceCell<HashMap<(String, String), Vec<Rc<Site>>>>, facts: std::cell::RefCell<HashMap<String, Rc<Facts>>>, room: OnceCell<Vec<String>> }
 
 /// The last name of a path as rustc prints it.
 /// `std::collections::btree_map::Keys<'_, String, u8>`, as rustc writes it, or as it is in the source.
@@ -97,11 +97,16 @@ fn site(l: &str) -> Option<(At, Site)> {
 }
 impl Book {
     pub fn read(f: &std::path::Path) -> Option<Book> { Some(Self::of(std::fs::read_to_string(f).ok()?)) }
+    /// Somebody in this module asks how much room there is in a `Vec` or a `String`. Ours have none that one could ask for.
+    pub fn asks_room(&self, module: &str) -> bool {
+        self.room.get_or_init(|| { let (mut l, mut at) = (vec![], ""); if self.text.contains("::capacity\t") { for x in self.text.lines() { if let Some(k) = x.strip_prefix('#') { at = k; } else if x.split('\t').any(|p| p.ends_with("::capacity") && of_std(p)) { l.push(at.to_string()); } } } l })
+            .iter().any(|k| k.strip_prefix(module).map_or(false, |k| k.starts_with("::")))
+    }
     pub fn of(text: String) -> Book {
         let mut at = HashMap::new(); let (mut i, mut open): (usize, Option<(String, usize)>) = (0, None);
         for l in text.split_inclusive('\n') { if let Some((a, b)) = l.strip_prefix("=\t").and_then(|l| l.trim_end().split_once('\t')) { ALSO.write().unwrap_or_else(|e| e.into_inner()).insert((a.into(), b.into())); } if let Some(k) = l.strip_prefix('#') { if let Some((k, s)) = open.take() { at.insert(k, (s, i)); } open = Some((k.trim_end().into(), i + l.len())); } i += l.len(); }
         if let Some((k, s)) = open { at.insert(k, (s, i)); }
-        Book { text, at, uses: OnceCell::new(), facts: Default::default() }
+        Book { text, at, uses: OnceCell::new(), facts: Default::default(), room: OnceCell::new() }
     }
     /// Did rustc see this one?
     pub fn has(&self, key: &str) -> bool { self.at.contains_key(key) }

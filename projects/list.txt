@@ -21,3 +21,4 @@ algorithms         https://github.com/TheAlgorithms/Rust           976f1cdcdab3f
 exercism           https://github.com/exercism/rust                6cdd0231a1370dbad4aa90720c28cd9ea68aee48  .          1
 zero2prod          https://github.com/LukeMathWalker/zero-to-production  970987c5f793af6fc8e557731c9bbb23b620451e  .       1
 serde_json         https://github.com/serde-rs/json                718f0a6065a20e3fc9a8a20de02e09c74cd27ac4  .          2
+num-bigint  https://github.com/rust-num/num-bigint  41f0b035d12971c5c7f7501917e31f0f6439c26c  .  3

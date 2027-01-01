@@ -203,7 +203,10 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
         }
     }
     let (sig, b) = (&f.sig, &f.body);
-    let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) } else { l.block(&f.body, ret.as_ref()) };
+    let body = if wide(quote::quote!(#sig #b)) { N::Unsupported("128-bit integers".into()) }
+        // `Heap(xs)` of an `xs: Vec<u64>` has the room that it came with.
+        else if f.sig.inputs.iter().any(|a| matches!(a, FnArg::Typed(t) if matches!(ty_name(&t.ty).as_str(), "Vec" | "String") && !matches!(&*t.ty, Type::Reference(_)))) && p.book.as_ref().map_or(false, |b| b.asks_room(&f.scope)) { N::Unsupported("a list that it was given, and somebody here asks for the capacity".into()) }
+        else { l.block(&f.body, ret.as_ref()) };
     let small = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if ty_name(&t.ty) == "f32")).map(|a| a.0 as u32).collect();
     let texts = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if matches!(&*t.ty, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))))).map(|a| a.0 as u32).collect();
     Code { small, texts, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
@@ -1050,6 +1053,7 @@ impl<'p> Lw<'p> {
         // `impl Keyed for Arc<T>` does not make `Arc` one of ours.
         let t = match self.p.ty_id(t) { Some(i) if i > ERROR && self.p.types[i as usize].src.is_none() => t.rsplit("::").next().unwrap(), _ => t };
         let path = format!("{t}::{f}");
+        if f == "with_capacity" && self.p.ty_id(t).is_none() && self.p.book.as_ref().map_or(false, |b| b.asks_room(self.module)) { return N::Unsupported("`with_capacity`, and somebody here asks for the capacity".into()); }
         let ours = matches!((t, f), ("String" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet", "new" | "with_capacity") | ("iter", "once" | "empty" | "repeat_with" | "repeat" | "repeat_n" | "from_fn" | "successors") | ("mem", "take" | "swap" | "replace") | ("cmp", "max" | "min"));
         // `Ord::cmp(a, b)` is `a.cmp(b)`.
         if let ("Ord", "cmp" | "max" | "min") | ("PartialOrd", "partial_cmp" | "lt" | "le" | "gt" | "ge") | ("PartialEq", "eq" | "ne") | ("Clone", "clone") | ("ToString", "to_string") | ("ToOwned", "to_owned") = (t, f) { if self.p.ty_id(t).is_none() && !a.is_empty() { let r = a.remove(0); return N::Method(bx(r), crate::eval::M::of(f), Rc::from(f), a, None, Who::any()); } }
@@ -1122,6 +1126,8 @@ impl<'p> Lw<'p> {
         let name = m.method.to_string();
         let place = { let s = m.method.span().start(); (s.line, s.column + 1) };
         if let Some(u) = self.only(&m.method, (place, (0, 0))) { if !(has_method("iter_method", &name) && !matches!(name.as_str(), "sum" | "product") && self.made_here(&m.receiver)) { return u; } }
+        // How much room there is in a list, we do not know. Nobody can tell, unless somebody asks.
+        if matches!(name.as_str(), "capacity" | "reserve" | "reserve_exact" | "shrink_to" | "shrink_to_fit") && self.known.get(&(place, (0, 0))).map_or(false, |s| crate::sure::of_std(&s.path)) && (name == "capacity" || self.p.book.as_ref().map_or(false, |b| b.asks_room(self.module))) { return N::Unsupported(format!("`.{name}()`, and somebody here asks for the capacity")); }
         // Two iterators, not two values.
         if let (Some(s), [o]) = (self.known.get(&(place, (0, 0))), &m.args.iter().collect::<Vec<_>>()[..]) { if s.path.contains(" as std::iter::Iterator>::") { if let Some(b) = iter_order(&name) { let a = vec![self.raw(&m.receiver), self.raw(o)]; return N::Builtin(b, a, None); } } }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
