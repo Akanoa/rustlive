@@ -190,7 +190,7 @@ pub fn walk(n: &N, f: &mut dyn FnMut(&N)) {
 fn place(p: &Pl, f: &mut dyn FnMut(&N)) { match p { Pl::Field(a, _) | Pl::Deref(a, _) | Pl::Temp(a) => walk(a, f), Pl::Index(a, b) => { walk(a, f); walk(b, f) } Pl::Tuple(l) => l.iter().for_each(|p| place(p, f)), Pl::Local(_) | Pl::Wild => {} } }
 pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let ret = if let ReturnType::Type(_, t) = &f.sig.output { Some(p.plain(&f.scope, t)) } else { None };
-    let k = crate::sure::known(p, f); let open: Vec<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
+    let k = (*crate::sure::known(p, f)).clone(); let open: Vec<String> = crate::prog::type_params(f).into_iter().chain(crate::prog::impl_params(f).into_iter().map(|x| x.1)).collect();
     let mut l = Lw { cow: false, bigs: k.bigs, shapes: k.shapes, wides: k.wides, moves: k.moves, refs: k.refs, own: k.own, caps: k.caps.into_iter().chain(open.iter().cloned()).collect(), iters: Default::default(), part: false, parts: 0, nums: k.nums, muts: k.muts, plain: k.plain, steps: k.steps, known: k.calls, at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: f.self_ty.clone(), module: &f.scope, open, assoc: f.imp.clone(), numbers: f.sig.generics.const_params().chain(f.imp.iter().flat_map(|i| i.2.const_params())).chain(f.of_trait.iter().flat_map(|t| t.1.const_params())).map(|c| c.ident.to_string()).collect(), mine: false, same: false, ret: ret.clone(), loops: vec![], nl: 0, in_or: 0 };
     l.at = sites(&f.body); l.key = &f.key;
     let (mut coerce, mut pats) = (vec![], vec![]);
@@ -1076,7 +1076,7 @@ impl<'p> Lw<'p> {
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
         // `i64::try_from(n)` may be that of `std`, though we have one that takes a `Value`.
         let theirs = |f: &u32| site.is_some() && !matches!(kind, 'f' | 'F') && { let f = &self.p.fns[*f as usize]; f.imp.as_ref().map_or(false, |i| i.1.is_some()) && f.self_ty.as_ref().map_or(false, |t| !self.p.has(t)) };
-        let of_std = self.func_id(&s).map_or(false, |f| theirs(&f));
+        let of_std = self.func_id(&s).map_or(false, |f| theirs(&f) || site.is_none() && crate::sure::std_first(self.p, f, &s));
         if let Some(mut f) = self.func_id(&s).filter(|_| !matches!(kind, 'i' | 'w') && !of_std) {
             let q = p.qself.as_ref();
             let p = self.p;

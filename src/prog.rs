@@ -245,6 +245,8 @@ pub fn outline(src: &std::path::Path, cfgs: &crate::cfgs::Cfgs) -> String {
 #[derive(Default)]
 pub struct Prog {
     pub cfgs: crate::cfgs::Cfgs,
+    /// What is known about a function, until something changes.
+    pub learnt: RefCell<HashMap<(String, usize), Rc<crate::sure::Known>>>,
     pub types: Vec<Ty>,
     /// Some type here has a `DerefMut` of its own.
     pub guards: bool,
@@ -396,6 +398,14 @@ fn imports(t: &UseTree, at: String, out: &mut HashMap<String, String>) {
         UseTree::Rename(r) => { out.insert(r.rename.to_string(), join(&r.ident)); }
         UseTree::Group(g) => g.items.iter().for_each(|t| imports(t, at.clone(), out)),
         UseTree::Glob(_) => {}
+    }
+}
+/// The same path, seen from inside of a function, which is one level deeper to us.
+fn from_within(t: &mut UseTree) {
+    match t {
+        UseTree::Path(p) if p.ident == "self" => p.ident = Ident::new("super", p.ident.span()),
+        UseTree::Path(p) if p.ident == "super" => { let inner = UseTree::Path(p.clone()); *p.tree = inner; }
+        UseTree::Group(g) => g.items.iter_mut().for_each(from_within), _ => {}
     }
 }
 /// `use std::collections::HashMap as Map` gives something that everybody knows another name. Here
@@ -931,21 +941,23 @@ impl Prog {
         match t { Type::Path(p) if p.qself.is_none() => self.type_at(module, &p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>()), Type::Reference(r) => self.type_of(module, &r.elem), Type::Paren(p) => self.type_of(module, &p.elem), Type::Group(p) => self.type_of(module, &p.elem), _ => None }
     }
     /// With the full names of our types, so that it means the same anywhere.
-    pub fn full_names(&self, module: &str, t: &Type) -> Type {
-        struct F<'a>(&'a Prog, &'a str);
+    pub fn full_names(&self, module: &str, t: &Type) -> Type { self.full_named(module, t, false) }
+    /// The same. `ours`: an `impl Area for Box<T>` somewhere is no reason to call every `Box` after the module of that.
+    pub fn full_named(&self, module: &str, t: &Type, ours: bool) -> Type {
+        struct F<'a>(&'a Prog, &'a str, bool);
         impl visit_mut::VisitMut for F<'_> {
             fn visit_type_path_mut(&mut self, t: &mut TypePath) {
                 visit_mut::visit_type_path_mut(self, t);
                 if t.qself.is_some() { return; }
                 let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
-                let Some(i) = self.0.type_at(self.1, &s).filter(|i| *i >= 6) else { return };
+                let Some(i) = self.0.type_at(self.1, &s).filter(|i| *i >= 6 && (!self.2 || self.0.types[*i as usize].src.is_some() || self.0.types[*i as usize].kin)) else { return };
                 let Ok(mut p) = parse_str::<Path>(&self.0.types[i as usize].key) else { return };
                 // An alias has parameters of its own.
                 if *s.last().unwrap() != self.0.types[i as usize].name && !t.path.segments.last().unwrap().arguments.is_empty() { return; }
                 p.segments.last_mut().unwrap().arguments = t.path.segments.last().unwrap().arguments.clone(); t.path = p;
             }
         }
-        let mut t = t.clone(); visit_mut::VisitMut::visit_type_mut(&mut F(self, module), &mut t); t
+        let mut t = t.clone(); visit_mut::VisitMut::visit_type_mut(&mut F(self, module, ours), &mut t); t
     }
     fn named_in(&self, levels: &[&str], name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
         let at = |k: &str| self.type_or_alias(k);
@@ -1081,7 +1093,8 @@ impl Prog {
         let same = |a: &Item, b: &Item| title_of(a).is_some() && title_of(a) == title_of(b) && a != b;
         let items: Vec<Item> = u.1.iter().filter(|i| !u.1.iter().any(|o| same(i, o))).cloned().collect();
         let scope = if own { format!("{module}::{}", key.strip_prefix(&format!("{module}::")).unwrap_or(&key).replace("::", ".")) } else { module.to_string() };
-        for u in u.0 { self.item(&scope, Item::Use(u)); }
+        // In there, `self` and `super` are still about the module that it is in: `use self::Kind::*;`.
+        for mut u in u.0 { from_within(&mut u.tree); self.item(&scope, Item::Use(u)); }
         for i in items { self.item(&scope, i); }
         self.imp = imp; self.of_trait = of_trait;
         // The same method from another `impl` of this type is another function.
@@ -1103,6 +1116,8 @@ impl Prog {
                 f.body = Rc::new(body);
                 f.sig = sig;
                 *f.code.borrow_mut() = None;
+                // It has items of its own now, or none any more.
+                f.scope = scope;
             }
             return id;
         }
@@ -1145,7 +1160,7 @@ impl Prog {
     }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
-        self.here.borrow_mut().clear();
+        self.here.borrow_mut().clear(); self.learnt.borrow_mut().clear();
         if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } for g in &self.globals { *g.code.borrow_mut() = None; } }
         self.guards = self.types.iter().any(|t| t.traits.iter().any(|t| t == "DerefMut"));
         self.ways = self.types.iter().map(|t| {

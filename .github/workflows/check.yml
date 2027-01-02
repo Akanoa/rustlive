@@ -91,3 +91,20 @@ jobs:
         run: cargo build --release
       - name: Check
         run: ./new.sh 4 ${{ matrix.part }}
+  # Every tenth function of the real projects, and nobody compiled those before: see projects/new.py.
+  new-code:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: new code ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --release
+      - name: Check
+        run: projects/new.py 10 7 --part ${{ matrix.part }}/4
