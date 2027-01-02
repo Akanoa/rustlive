@@ -124,13 +124,41 @@ fn larges(t: &str, to: &mut BTreeSet<Moved>) {
         if n.len() > 18 && crate::wide::is(ty) && n.bytes().all(|b| b.is_ascii_digit()) { to.insert((file.clone(), (line, col), (0, 0), format!("={n}\t{ty}"))); }
     }
 }
-fn read_dump(dir: &Path) -> Res<Dump> {
+/// `extern crate num_bigint;` in a module `math`: rustc says `math::num_bigint::BigUint` from there on, everywhere.
+fn externs(src: &Path) -> Vec<(String, String)> {
+    fn go(items: &[Item], at: &str, out: &mut Vec<(String, String)>) { for i in items { match i {
+        Item::ExternCrate(x) if x.ident != "self" => { let n = x.rename.as_ref().map_or(&x.ident, |r| &r.1).to_string(); let n = if at.is_empty() { n } else { format!("{at}::{n}") }; if x.ident != n && !n.ends_with("::_") && n != "_" { out.push((format!("{n}::"), format!("{}::", x.ident))); } }
+        Item::Mod(m) => if let Some((_, l)) = &m.content { go(l, &if at.is_empty() { m.ident.to_string() } else { format!("{at}::{}", m.ident) }, out); },
+        _ => {}
+    } } }
+    let mut out = vec![]; let mut dirs = vec![src.to_path_buf()];
+    while let Some(d) = dirs.pop() { for p in std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.is_dir() { dirs.push(p); continue; } if p.extension().is_none_or(|e| e != "rs") { continue; }
+        let Some(f) = std::fs::read_to_string(&p).ok().filter(|t| t.contains("extern crate ")).and_then(|t| syn::parse_file(&t).ok()) else { continue };
+        let at = module(src, &p); go(&f.items, if matches!(at.as_str(), "lib" | "main") { "" } else { &at }, &mut out);
+    } }
+    out
+}
+/// `serde::de::Unexpected::<'_>::Seq` is `serde::de::Unexpected::Seq`.
+fn without_lifetimes(v: &str) -> String {
+    let mut s = v.to_string(); let mut at = 0;
+    while let Some(i) = s[at..].find("::<'").map(|i| i + at) { match close(&s, i + 2) { Some(e) if split(&s[i + 3..e - 1], ',').iter().all(|g| g.trim().starts_with('\'')) => s.replace_range(i..e, ""), _ => at = i + 3 } }
+    s
+}
+/// Each path that starts with one of these starts with the other.
+fn by_own_name(text: String, names: &[(String, String)]) -> String {
+    names.iter().fold(text, |t, (from, to)| { if !t.contains(from.as_str()) { return t; } let mut out = String::with_capacity(t.len()); let mut at = 0;
+        for (i, _) in t.match_indices(from.as_str()) { if t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') { continue; } out.push_str(&t[at..i]); out.push_str(to); at = i + from.len(); }
+        out.push_str(&t[at..]); out })
+}
+fn read_dump(dir: &Path, src: &Path) -> Res<Dump> {
+    let names = externs(src);
     let mut vars = vec![]; let mut coerced = BTreeSet::new(); let mut errs = BTreeSet::new(); let mut same = BTreeSet::new();
     let (mut calls, mut consts, mut futs, mut clos) = (vec![], vec![], vec![], HashMap::new());
     let mut l: Vec<PathBuf> = io(std::fs::read_dir(dir), dir)?.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|f| f.to_str()).map_or(false, crate::wrap::is_dump)).collect();
     l.sort();
     for f in l {
-        let text = by_crate(std::fs::read_to_string(&f).unwrap_or_default());
+        let text = by_own_name(by_crate(std::fs::read_to_string(&f).unwrap_or_default()), &names);
         let (mut locals, mut last, mut at): (HashMap<&str, &str>, &str, Option<(String, usize, usize)>) = (HashMap::new(), "", None);
         let (mut named, mut head, mut end): (Vec<(&str, &str, &str)>, bool, (usize, usize)) = (vec![], false, (0, 0));
         let mut body: Option<(String, usize, usize)> = None;
@@ -211,8 +239,8 @@ fn read_dump(dir: &Path) -> Res<Dump> {
                         consts.push(Konst { file: file.clone(), line, col, ty: String::new(), path: t[i + 6..e + 2 + n].into() }); }
                 }
                 // A unit struct used as a value: `_3 = rand::distributions::Alphanumeric;`
-                if let Some((d, r)) = t.split_once(" = ") { if let Some((v, c)) = r.split_once(';') { if v.contains("::") && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
-                    if let (Some(ty), Some((_, s))) = (locals.get(d), c.split_once(" at ")) { if let Some((file, line, col)) = span(s).filter(|s| s.0.starts_with("src/")) { if *ty == v || v.rsplit_once("::").map_or(false, |x| last_seg(x.0) == last_seg(ty)) { consts.push(Konst { file, line, col, ty: ty.to_string(), path: v.into() }); } } }
+                if let Some((d, r)) = t.split_once(" = ") { if let Some((v, c)) = r.split_once(';') { let plain = without_lifetimes(v); let v = plain.as_str(); if v.contains("::") && v.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':') {
+                    if let (Some(ty), Some((_, s))) = (locals.get(d), c.split_once(" at ")) { if let Some((file, line, col)) = span(s).filter(|s| s.0.starts_with("src/")) { if ty.split('<').next() == Some(v) || v.rsplit_once("::").map_or(false, |x| last_seg(x.0) == last_seg(ty)) { consts.push(Konst { file, line, col, ty: ty.to_string(), path: v.into() }); } } }
                 } } }
             }
         }
@@ -761,6 +789,12 @@ fn ret_borrows(t: &Type) -> bool { txt(t).contains(['&', '\'']) }
 fn output(ret: &str) -> Option<String> { let i = ret.find("Future<Output = ")?; if !(ret.starts_with("impl ") || ret.starts_with("std::pin::Pin<std::boxed::Box<dyn ")) { return None; } let e = close(ret, i + 6)?; Some(ret[i + 16..e - 1].into()) }
 fn items(ret: &str) -> Option<String> { let i = ret.find("Iterator<Item = ")?; if !ret.starts_with("impl ") { return None; } let e = close(ret, i + 8)?; Some(ret[i + 16..e - 1].into()) }
 
+/// `std::collections::hash_map::Values<'_, T, u8>` is like one over a list.
+fn of_ours(p: &str) -> String {
+    let mut out = String::new(); let mut rest = p;
+    while let Some(i) = rest.find("std::collections::") { let e = rest[i..].find('<').map_or(rest.len(), |e| i + e); out.push_str(&rest[..i]); out.push_str(if crate::sure::of_a_map(&rest[i..e]) { "std::slice::Iter" } else { &rest[i..e] }); rest = &rest[e..]; }
+    out + rest
+}
 /// An iterator that the interpreter makes itself: `std::str::SplitWhitespace`, or `std::iter::Rev` of one.
 fn we_make(p: &str) -> bool {
     let Some(i) = p.find('<').or(Some(p.len())) else { return false };
@@ -954,6 +988,8 @@ fn as_trait(p: &str) -> Option<(&str, &str, &str)> {
     for (k, c) in i.char_indices() { match c { '<' | '(' | '[' | '{' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' | '}' => d -= 1, ' ' if d == 0 && i[k..].starts_with(" as ") => return Some((&i[..k], &i[k + 4..], p[e..].strip_prefix("::")?)), _ => {} } prev = c; }
     None
 }
+/// `<Even as Display>::fmt::name`: a function inside of a method of a trait.
+fn within(p: &str) -> bool { as_trait(p).is_some_and(|t| t.2.find("::").is_some_and(|i| !t.2[i..].starts_with("::<"))) }
 /// `sort::<impl Fn(u8)>` has one, and `page::<impl Name for u8>::name` is a place.
 fn generics_at(p: &str) -> Option<usize> { p.match_indices("::<").map(|x| x.0).find(|i| !p[*i..].starts_with("::<impl ") || close(p, i + 2).map_or(false, |e| !p[e..].starts_with("::"))) }
 fn method_like(at: &Option<(String, bool)>) -> bool { at.as_ref().map_or(true, |a| a.1) }
@@ -1168,7 +1204,7 @@ impl Gen {
             // Our own types have a function for it, which can be interpreted.
             // `-x` of a `T`: whatever that is has a function for it, or a wrapper under its own name.
             let sign = (at.is_none() || matches!(fname, "eq" | "ne")) && operator(c, fname, &self.types) && !(matches!(fname, "neg" | "not") && self.vague(c, &n.generics));
-            let mine = self.is_app(&c.path) && !self.macro_made(&c.path);
+            let mine = self.is_app(&c.path) && !self.macro_made(&c.path) || within(&c.path) && self.own_key(&c.path).is_some();
             if mine { note('f', &self.own_key(&c.path).unwrap_or_default()); self.notes.borrow_mut()[at_].local = lid.clone(); } else if !sign && builtin(c, fname, method_like(&at), &self.types) { note('i', ""); }
             let (id, method) = match at { Some(x) => x, None if sign => (fname.to_string(), true), None => continue };
             // A generic function of ours, with types that have names: compiled code for those.
@@ -1192,7 +1228,8 @@ impl Gen {
             if mine || !sign && builtin(c, fname, method, &self.types) { continue; }
             // `Keep::first` for `Vec<u64>` is a trait of ours. A wrapper has only the name of the method, and
             // `list.first()` would find it too.
-            if (M::of(fname) != M::Other || self.p.shared_name(fname)) && c.path.starts_with('<') { if let Some((_, t)) = c.path.split_once(" as ") { if self.is_app(t) { continue; } } }
+            // Nothing else is a `dyn Keep`.
+            if (M::of(fname) != M::Other || self.p.shared_name(fname)) && c.path.starts_with('<') && !c.path.starts_with("<dyn ") { if let Some((_, t)) = c.path.split_once(" as ") { if self.is_app(t) { continue; } } }
             // `split_paths(..).map(|p| ..)`: we do the `map`, so we need its `next`.
             if let (true, Some(k)) = (c.path.contains(" as std::iter::Iterator>::") && !c.params.is_empty() && !c.params[0].contains('{') && !c.params[0].contains("rustlive"), c.params.iter().rev().find(|p| p.starts_with("{closure@")).and_then(|k| self.clos.get(k))) {
                 if let Some(item) = k.0.last() {
@@ -1215,7 +1252,9 @@ impl Gen {
             let soft = !(c.path.contains("ptr::NonNull") || c.path.contains("mem::MaybeUninit")) && (matches!(fname, "deref" | "as_ref" | "as_mut" | "borrow" | "by_ref") || ours(&two_plain(&c.path)) || two_plain(&c.path) == "Box::new" || c.path.split_once(" as ").map_or(false, |t| self.is_app(t.1)) || has || Self::own_way(c) || looped && c.params.iter().any(|p| p.contains("{closure@")) || M::of(fname) != M::Other && (self.vague(c, &n.generics) || c.path.contains("impl ") || c.params.iter().any(|p| p.contains("impl "))));
             // We would go over it with its `next`, and there is none for a type with a `T` in it.
             let foreign = |p: &str| { let p = behind(p); !p.starts_with(['{', '[', '(', '<']) && p.contains("::") && !["std::vec::", "std::ops::", "std::option::", "std::string::", "std::collections::HashMap<", "std::collections::HashSet<", "std::collections::BTreeMap<", "std::collections::BTreeSet<", "std::collections::VecDeque<", "impl ", "std::boxed::Box<dyn"].iter().any(|s| p.starts_with(s)) && !we_make(p) && !self.is_app(p) };
-            if soft && c.path.contains(" as std::iter::Iterator>::") && fname != "next" && self.vague(c, &n.generics) && c.params.first().map_or(false, |p| foreign(p)) { place(None); continue; }
+            // `counts.values().max()`: that map is one of ours, and so is what goes over it. Under a name, it may have come from outside.
+            let named = || lines.get(&c.file).map_or([false; 2], |l| on_names(l, (c.line, c.col), fname))[0];
+            if soft && c.path.contains(" as std::iter::Iterator>::") && fname != "next" && self.vague(c, &n.generics) && c.params.first().map_or(false, |p| foreign(p) && (named() || foreign(&of_ours(p)))) { place(None); continue; }
             // `for c in l.chunks_mut(2)`: nobody has to write down what it gives.
             let next = || if fname == "next" && c.path.ends_with(" as std::iter::Iterator>::next") && !self.vague(c, &n.generics) && c.params.first().map_or(false, |p| foreign(p) && !p.contains(['{', '?'])) { clean(behind(&c.params[0]), &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map(|t| Self::next_of(&t)) } else { None };
             // It has the same name as a method that the type has without any trait, and that one is who gets called by it.
@@ -1390,12 +1429,14 @@ impl Gen {
                 Some((i, m)) => match i.split_once(" for ") { Some((r, t)) => (t, r, m), None => { let t = syn::parse_str::<Type>(i).ok()?; let i = self.p.said(&t)?; return self.p.inherent(&self.p.types[i as usize].key, &t, last_seg(m.find("::<").map_or(m, |e| &m[..e]))).map(|f| self.p.fns[f as usize].key.clone()); } },
                 None => as_trait(path)?,
             };
+            // `<Value as Check>::check::fail`, which is `Value.check::fail` here.
+            if let Some(i) = m.find("::").filter(|_| within(path)) { let (of, n) = { let k = self.own_key(&path[..path.len() - m.len() + i])?; let (a, b) = k.rsplit_once("::")?; (a.to_string(), b.to_string()) }; let mut rest = m[i + 2..].to_string(); while let Some(i) = generics_at(&rest) { let e = close(&rest, i + 2)?; rest.replace_range(i..e, ""); } return Some(format!("{of}.{n}::{rest}")).filter(|k| self.p.fnames.contains_key(k)); }
             let t = syn::parse_str::<Type>(t).ok()?;
             let tr = syn::parse_str::<syn::Path>(r).ok()?.segments.into_iter().last()?;
             let ty = match self.p.said(&t).filter(|i| self.p.types[*i as usize].src.is_some()) {
                 Some(i) => self.p.types[i as usize].key.clone(),
                 // `impl Named for str` is ours as well, even if the type is not. And `impl TryFrom<Value> for i64`.
-                None => match &t { Type::Path(q) if q.qself.is_none() && (!["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) || self.about_ours(&tr)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), _ => return None },
+                None => match &t { Type::Path(q) if q.qself.is_none() && (!["std::", "core::", "alloc::"].iter().any(|s| r.starts_with(s)) || self.about_ours(&tr)) && (q.path.segments.len() > 1 && of_std_root(&q.path) || plain_type(&t)) => ty_name(&t), Type::Path(q) if q.qself.is_none() && q.path.segments.len() > 1 => return self.for_theirs(&q.path, r, last_seg(m)), _ => return None },
             };
             // Two modules may each have a trait of this name, for a type of `std`.
             let full = r[..r.find('<').unwrap_or(r.len())].trim_end_matches("::"); let name = last_seg(m);
@@ -1403,6 +1444,15 @@ impl Gen {
             if let [f] = l[..] { return Some(self.p.fns[f as usize].key.clone()); }
             self.p.method_for(&ty, Some(&t), &tr, name).map(|f| self.p.fns[f as usize].key.clone())
         })
+    }
+    /// `<serde_json::Value as json::JsonRender>::render`: an `impl JsonRender for Json` of ours, with a `use serde_json::value::Value as Json;`.
+    fn for_theirs(&self, of: &syn::Path, tr: &str, name: &str) -> Option<String> {
+        let full = tr[..tr.find('<').unwrap_or(tr.len())].trim_end_matches("::"); if !self.is_app(full) { return None; } let ends = |p: &[String]| Some((p.first()?.clone(), p.last()?.clone()));
+        let names = |p: &syn::Path| p.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>(); let want = ends(&names(of));
+        let l: Vec<&FnE> = self.p.fns.iter().filter(|f| f.sig.ident == name).filter(|f| f.imp.as_ref().is_some_and(|i| i.1.as_ref().and_then(|t| self.p.trait_key(&f.module, &names(t).join("::"))).is_some_and(|k| k == full || k.strip_prefix("lib::").or(k.strip_prefix("main::")) == Some(full)) && matches!(&i.0, Type::Path(t) if ends(&self.p.spelled(&f.module, &names(&t.path)).split("::").map(String::from).collect::<Vec<_>>()) == want))).collect();
+        // One that the trait itself has.
+        if l.is_empty() { return ["", "lib::", "main::"].iter().map(|r| format!("{r}{full}::{name}")).find(|k| self.p.fnames.get(k).is_some_and(|i| self.p.fns[*i as usize].of_trait.is_some())); }
+        if let [f] = l[..] { Some(f.key.clone()) } else { None }
     }
     /// `<ext::Big as Bits>::bits`, and `Big` has another `bits` without any trait, which somebody here calls. By name nobody could tell.
     fn behind_another(&self, path: &str) -> bool {
@@ -2993,7 +3043,7 @@ pub fn patch(ws: &Ws, u: &Unit, app: &Running, anchor: u64, before: &[u64], whol
     let (out, exe) = (&ws.out, &app.exe);
     let dir = out.join("patch");
     let next = ws.look()?;
-    let found = read_dump(&ws.memory(u).join("dump"))?;
+    let found = read_dump(&ws.memory(u).join("dump"), &u.code_in(&next))?;
     step("types");
     let mut g = Gen::new(&u.code_in(&next), ws.src(u), u, &std::fs::read_to_string(app.base.join(&u.at).join("cfg.txt")).unwrap_or_default(), found)?;
     g.alias = aliases(ws, u, &next.join(&u.at));
@@ -3295,7 +3345,7 @@ impl Writer<'_> {
         } } } } }
         let _ = (std::fs::remove_file(&here), std::fs::remove_file(&there));
         let g = match mine.entry(k) { std::collections::hash_map::Entry::Occupied(g) => g.into_mut(), std::collections::hash_map::Entry::Vacant(e) => {
-            let mut g = Gen::new(&base.join("src"), self.ws.src(u), u, &self.cfgs[k], read_dump(&self.ws.memory(u).join("dump"))?)?;
+            let mut g = Gen::new(&base.join("src"), self.ws.src(u), u, &self.cfgs[k], read_dump(&self.ws.memory(u).join("dump"), &base.join("src"))?)?;
             g.alias = self.alias.clone();
             g.kin = g.p.abroad(&outlines(u, self.kin));
             g.verbose = self.verbose;

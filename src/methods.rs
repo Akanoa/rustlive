@@ -360,6 +360,8 @@ impl In {
                 M::insert => { let (V::Int(i, _), V::Char(c)) = (&a[0], &a[1]) else { return un("insert") }; b.borrow_mut().insert(*i as usize, *c); return Ok(Some(V::Unit)); }
                 M::remove => { let V::Int(i, _) = a[0] else { return un("remove") }; return Ok(Some(V::Char(b.borrow_mut().remove(i as usize)))); }
                 M::drain => { let V::Range(r) = self.d(a[0].clone()) else { return un("drain") }; let n = b.borrow().len(); let (x, y) = self.bounds(&r, n)?; let l: Vec<V> = b.borrow_mut().drain(x..y).map(V::Char).collect(); return Ok(Some(it(It::Own(l.into())))); }
+                // `text[2..].make_ascii_lowercase()` comes with the range.
+                M::make_ascii_uppercase | M::make_ascii_lowercase => { let n = b.borrow().len(); let (x, y) = match a.pop().map(|r| self.d(r)) { Some(V::Range(r)) => self.bounds(&r, n)?, None => (0, n), _ => return un("this range") }; let mut s = b.borrow_mut(); let Some(t) = s.get_mut(x..y) else { return un("a part of a text that starts within a character") }; if m == M::make_ascii_uppercase { t.make_ascii_uppercase() } else { t.make_ascii_lowercase() } return Ok(Some(V::Unit)); }
                 M::truncate => { let V::Int(i, _) = a[0] else { return un("truncate") }; b.truncate(i as usize); return Ok(Some(V::Unit)); }
                 M::extend => { let x = a.remove(0); let mut i = self.to_it(x, false)?; while let Some(x) = self.next(&mut i)? { match self.d(x) { V::Char(c) => b.push_str(c.encode_utf8(&mut [0; 4])), x => b.push_str(&self.txt(&x)?) } } return Ok(Some(V::Unit)); }
                 _ => {}

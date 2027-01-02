@@ -348,6 +348,15 @@ pub fn renamed(t: proc_macro2::TokenStream, with: &HashMap<String, proc_macro2::
     }
     put(t, with)
 }
+/// What is in a `thread_local! { static N: Cell<u8> = const { Cell::new(1) }; }`: each of them is a `LocalKey`, and there is one of it.
+fn of_threads(m: &Macro) -> Vec<(Ident, Type, Expr)> {
+    m.parse_body_with(|i: syn::parse::ParseStream| { let mut l = vec![];
+        while !i.is_empty() {
+            i.call(Attribute::parse_outer)?; i.parse::<Visibility>()?; i.parse::<Token![static]>()?; let n: Ident = i.parse()?; i.parse::<Token![:]>()?; let t: Type = i.parse()?; i.parse::<Token![=]>()?; let e: Expr = i.parse()?; i.parse::<Option<Token![;]>>()?;
+            l.push((n, parse_quote!(::std::thread::LocalKey<#t>), e));
+        }
+        Ok(l) }).unwrap_or_default()
+}
 fn title_of(i: &Item) -> Option<String> { Some(match i { Item::Fn(x) => x.sig.ident.to_string(), Item::Const(x) => x.ident.to_string(), Item::Static(x) => x.ident.to_string(), Item::Struct(x) => x.ident.to_string(), Item::Enum(x) => x.ident.to_string(), _ => return None }) }
 pub fn generic(t: &Type, i: usize) -> Option<&Type> {
     match t {
@@ -635,6 +644,7 @@ impl Prog {
                 }
             }
             Item::Const(c) => self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, false),
+            Item::Macro(m) if m.mac.path.segments.last().is_some_and(|s| s.ident == "thread_local") => for (name, ty, expr) in of_threads(&m.mac) { self.global(module, format!("{module}::{name}"), expr, ty, None, true); },
             Item::Static(c) => { let fixed = !matches!(c.mutability, StaticMutability::None) || !never_changes(&c.ty); self.global(module, format!("{module}::{}", c.ident), *c.expr, *c.ty, None, fixed) }
             Item::Type(t) => self.alias(module, &t),
             Item::Use(u) => self.import(module, &u),
@@ -1235,7 +1245,7 @@ impl Prog {
     /// may have next to its `Add<Point>`.
     pub fn method_for(&self, ty: &str, whole: Option<&Type>, trait_: &PathSegment, name: &str) -> Option<u32> {
         // `Value::from@bool`: these have their type in the name.
-        let l = if name == "from" && trait_.ident == "From" { let p = format!("{ty}::from@"); self.fnames.iter().filter(|x| x.0.starts_with(&p)).map(|x| *x.1).collect() } else { self.every(ty, name) };
+        let l = if name == "from" && trait_.ident == "From" { let p = format!("{ty}::from@"); self.fnames.iter().filter(|x| x.0.starts_with(&p)).map(|x| *x.1).collect() } else if name == "fmt" && matches!(trait_.ident.to_string().as_str(), "Display" | "Debug") { self.fnames.get(&format!("{ty}::fmt@{}", trait_.ident)).into_iter().copied().collect() } else { self.every(ty, name) };
         let same = |a: &Ident, b: &Ident| a.to_string().trim_start_matches("r#") == b.to_string().trim_start_matches("r#");
         let of: Vec<u32> = l.into_iter().filter(|i| self.fns[*i as usize].imp.as_ref().and_then(|x| x.1.as_ref()).and_then(|t| t.segments.last()).map_or(false, |s| same(&s.ident, &trait_.ident))).collect();
         if of.is_empty() { return self.method(ty, name).filter(|i| self.fns[*i as usize].of_trait.is_some()); }

@@ -5,6 +5,7 @@ mod known;
 pub mod watch;
 mod pars;
 mod abroad;
+mod named;
 use ahash::AHashMap;
 use aho_corasick::{AhoCorasick, Input};
 use anyhow::{anyhow, bail, Context};

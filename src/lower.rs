@@ -141,6 +141,14 @@ fn numeric(e: &Expr) -> bool {
 fn suffix<'a>(l: impl IntoIterator<Item = &'a Expr>) -> Option<Type> { l.into_iter().find_map(|e| match e { Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) if !i.suffix().is_empty() => syn::parse_str(i.suffix()).ok(), _ => None }) }
 fn int_ty(t: &Type) -> Option<T> { if let Type::Path(p) = t { p.path.get_ident().and_then(|i| T::parse(&i.to_string())) } else { None } }
 fn bx(n: N) -> Box<N> { Box::new(n) }
+/// What is known of an `f64` or `f32`, other than the numbers that most people use.
+fn float_const(large: bool, n: &str) -> Option<V> {
+    macro_rules! of { ($t:ident, $v:ident) => { match n {
+        "MIN_POSITIVE" => V::$v($t::MIN_POSITIVE), "RADIX" => V::Int($t::RADIX as i64, T::U32), "MANTISSA_DIGITS" => V::Int($t::MANTISSA_DIGITS as i64, T::U32), "DIGITS" => V::Int($t::DIGITS as i64, T::U32),
+        "MAX_EXP" => V::Int($t::MAX_EXP as i64, T::I32), "MIN_EXP" => V::Int($t::MIN_EXP as i64, T::I32), "MAX_10_EXP" => V::Int($t::MAX_10_EXP as i64, T::I32), "MIN_10_EXP" => V::Int($t::MIN_10_EXP as i64, T::I32), _ => return None,
+    } } }
+    Some(if large { of!(f64, F) } else { of!(f32, F32) })
+}
 fn fixed(n: &N) -> bool { match n { N::Const(_) | N::Once(..) => true, N::Data(_, _, l) | N::Array(l, _) => l.iter().all(fixed), N::Struct(_, _, l, None) => l.iter().all(|n| fixed(&n.1)), N::Repeat(a, b, _) => fixed(a) && fixed(b), _ => false } }
 fn once(n: N) -> N { if matches!(n, N::Data(..) | N::Array(..) | N::Struct(..) | N::Repeat(..)) && fixed(&n) { N::Once(Default::default(), bx(n)) } else { n } }
 /// What a `zip` or a `chain` goes through: a `&mut [T]` gives a `&mut T` each time.
@@ -889,6 +897,7 @@ impl<'p> Lw<'p> {
         if let ("Self", Some(m)) = (s[0].as_str(), &self.me) { s[0] = m.rsplit([':', '.']).next().unwrap().into(); }
         let last = s.last().unwrap().clone();
         if self.vague(p) { return N::Unsupported(format!("`{last}`, which several enums have")); }
+        if s.len() == 1 && self.find(&last).is_none() && self.func_id(&s).is_none() { if let Some(l) = self.of_std(&s) { s = l; } }
         // `const B: usize` here, and a `struct B` in another module.
         if s.len() == 1 && self.nearer_variant(&last).is_none() { if let Some(g) = self.p.global_of(self.module, &s) { return self.global(g); } }
         if let Some((t, v)) = self.ctor(p).filter(|(t, v)| { let v = &self.p.types[*t as usize].variants[*v as usize]; v.fields.is_empty() || v.tuple }) {
@@ -906,6 +915,8 @@ impl<'p> Lw<'p> {
             if let Some(i) = T::parse(&t) { match last.as_str() { "MAX" => return N::Const(V::Int(i.max() as i64, i)), "MIN" => return N::Const(V::Int(i.min() as i64, i)), "BITS" => return N::Const(V::Int(i.bits() as i64, T::U32)), _ => {} } }
             match (t.as_str(), last.as_str()) {
                 ("f64", "MAX") => return N::Const(V::F(f64::MAX)), ("f64", "MIN") => return N::Const(V::F(f64::MIN)), ("f64", "INFINITY") => return N::Const(V::F(f64::INFINITY)),
+                (t @ ("f64" | "f32"), n) if float_const(t == "f64", n).is_some() => return N::Const(float_const(t == "f64", n).unwrap_or(V::Unit)),
+                ("char", "MAX") => return N::Const(V::Char(char::MAX)), ("char", "REPLACEMENT_CHARACTER") => return N::Const(V::Char(char::REPLACEMENT_CHARACTER)),
                 ("f64", "NEG_INFINITY") => return N::Const(V::F(f64::NEG_INFINITY)), ("f64", "NAN") => return N::Const(V::F(f64::NAN)), ("f64", "EPSILON") => return N::Const(V::F(f64::EPSILON)),
                 ("f32", "MAX") => return N::Const(V::F32(f32::MAX)), ("f32", "MIN") => return N::Const(V::F32(f32::MIN)), ("f32", "INFINITY") => return N::Const(V::F32(f32::INFINITY)),
                 ("f32", "NEG_INFINITY") => return N::Const(V::F32(f32::NEG_INFINITY)), ("f32", "NAN") => return N::Const(V::F32(f32::NAN)), ("f32", "EPSILON") => return N::Const(V::F32(f32::EPSILON)),
@@ -923,6 +934,8 @@ impl<'p> Lw<'p> {
                 // Rustc knows what `Default::default` is about here.
                 let site = self.known.get(&(crate::sure::start(p), (0, 0))); let gives = site.and_then(|s| crate::sure::parse(&s.ret));
                 if let ("Default", "default", Some(g)) = (t.as_str(), last.as_str(), &gives) { return N::Closure(Rc::new(CloCode { params: vec![], body: N::Default(Rc::new(self.p.full_names(self.module, g))), nslots: 0, shared: false, ncap: 0, own: vec![] }), vec![]); }
+                // `.map(Value::Bool)`
+                if let Some(x) = site.filter(|x| x.kind == 'w' && !x.params.is_empty() && last.starts_with(|c: char| c.is_uppercase())) { return self.called(x, Rc::from(self.p.outside(self.module, &s))); }
                 if last.starts_with(|c: char| c.is_uppercase()) || self.p.provided.contains(&format!("={}::{last}", s[s.len() - 2])) { return N::Host(Rc::from(self.p.outside(self.module, &s)), vec![], None); }
                 let n = site.map_or_else(|| takes(&t, &last), |s| s.params.len() as u32);
                 return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: { let b = self.static_call(&t, &last, (0..n).map(N::Local).collect(), gives.as_ref()); self.same = false; b }, nslots: n as usize, shared: false, ncap: 0, own: vec![] }), vec![]); }
@@ -931,12 +944,21 @@ impl<'p> Lw<'p> {
         let to: Rc<str> = Rc::from(self.p.outside(self.module, &s));
         // The name of a function that is not ours, where a function is wanted.
         if let Some(x) = self.known.get(&(crate::sure::start(p), (0, 0))).filter(|x| x.kind == 'w' && s.len() == 1) {
-            let n = x.params.len() as u32; let how = crate::sure::exact(&x.params, crate::sure::parse(&x.ret), x.plain(&self.open));
-            return N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: N::Host(to, (0..n).map(N::Local).collect(), Some(Rc::new(how))), nslots: n as usize, shared: false, ncap: 0, own: vec![] }), vec![]);
+            return self.called(x, to);
         }
         N::Host(to, vec![], None)
     }
+    /// A wrapper as a function of its own.
+    fn called(&self, x: &crate::sure::Site, to: Rc<str>) -> N {
+        let n = x.params.len() as u32; let how = crate::sure::exact(&x.params, crate::sure::parse(&x.ret), x.plain(&self.open));
+        N::Closure(Rc::new(CloCode { params: (0..n).map(|i| P::Bind(i, Rc::new(Cell::new(false)), None)).collect(), body: N::Host(to, (0..n).map(N::Local).collect(), Some(Rc::new(how))), nslots: n as usize, shared: false, ncap: 0, own: vec![] }), vec![])
+    }
     fn global(&self, g: u32) -> N { let x = &self.p.globals[g as usize]; if x.fixed { N::Host(Rc::from(format!("static {}", x.key.replace("::", "."))), vec![], None) } else if x.same() { N::Global(g) } else { N::Fresh(bx(N::Global(g))) } }
+    /// `max`, after a `use std::cmp::max;`, if that is something that the interpreter has itself.
+    fn of_std(&self, s: &[String]) -> Option<Vec<String>> {
+        let full: Vec<String> = self.p.spelled(self.module, s).split("::").map(String::from).collect();
+        match full.as_slice() { [lib, .., t, f] if lib == "std" && has_static(t, f) => Some(full), _ => None }
+    }
     fn func_id(&self, s: &[String]) -> Option<u32> {
         if s.len() >= 2 { if let Some(f) = self.p.method(&self.ty_at(&s[..s.len() - 1]), s.last().unwrap()) { return Some(f); } }
         self.p.resolve_fn(self.module, s)
@@ -1068,9 +1090,11 @@ impl<'p> Lw<'p> {
             let a = self.args_of(&c.args, &tys, site.as_deref(), 0);
             return N::Call(f, a, None);
         }
+        // `use std::cmp::max;`
+        if s.len() < 2 { if let Some(l) = self.of_std(&s) { s = l; } }
         if s.len() < 2 { let a = self.args_of(&c.args, &[], site.as_deref(), 0); return N::Host(Rc::from(self.p.outside(self.module, &s)), a, h.cloned().map(Rc::new)); }
         let t = self.ty_at(&s[..s.len() - 1]);
-        let hint = p.path.segments[s.len() - 2].arguments.is_empty().then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
+        let hint = p.path.segments.iter().nth(s.len() - 2).is_none_or(|s| s.arguments.is_empty()).then_some(()).map_or_else(|| { let mut q = p.path.clone(); q.segments.pop(); let l = q.segments.pop().unwrap().into_value(); q.segments.push_value(l); let q: Type = parse_quote!(#q); Some(q) }, |_| h.cloned());
         let elem = hint.as_ref().filter(|_| t == "Box").and_then(|h| generic(h, 0)).cloned();
         let a = self.args_of(&c.args, &[elem.or_else(|| T::parse(&t).map(|_| parse_quote!(i64)).filter(|_| false))], site.as_deref(), 0);
         self.mine = kind == 'i';
@@ -1191,6 +1215,8 @@ impl<'p> Lw<'p> {
         let mut on = &*m.receiver; while let Expr::Paren(p) = on { on = &p.expr; }
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
+        // `text[2..].make_ascii_lowercase()`: the whole text, and which part of it.
+        if let (true, Expr::Index(i)) = (name.starts_with("make_ascii_"), on) { if matches!(&*i.index, Expr::Range(_)) && Self::is_place(&i.expr) && self.known.get(&(place, (0, 0))).is_some_and(|s| s.path.starts_with("core::str::")) { let (t, r) = (self.raw(&i.expr), self.e(&i.index, None)); return N::Method(bx(t), crate::eval::M::of(&name), Rc::from(&*name), vec![r], None, Who::any()); } }
         // `l[1..][0].push(4)`
         let r = if Self::is_place(on) && matches!(r, N::Index(..) | N::Field(..)) && self.known.get(&(place, (0, 0))).map_or(crate::eval::changes(&name), |s| s.params.first().map_or(false, |p| p.starts_with("&mut ") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ")))) { self.parts_in(r) } else { r };
         // rustc says whether it only looks. Where it says nothing, a new one is never wrong.
