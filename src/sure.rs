@@ -369,11 +369,12 @@ pub fn inside(m: &Macro) -> Vec<Expr> {
 }
 /// A variable of the function: where it comes from.
 /// Is it this one that is meant there? In `let x = *x;` the second is still the one before.
-fn in_scope(d: &Decl, n: &str, at: At) -> bool {
-    fn within(f: &From_, at: At) -> bool { match f { From_::Init(e) | From_::Each(e) | From_::Part(e, _) => start(e) <= at && at <= finish(e), From_::Of(f, _) => within(f, at), _ => false } }
-    d.name == n && d.at < at && at <= d.to && !within(&d.from, at)
+fn in_scope(d: &Decl, n: &str, at: At) -> bool { d.name == n && d.at < at && at <= d.to && !(d.made.0 <= at && at <= d.made.1) }
+/// Where that is from which it is made.
+fn made_in(f: &From_) -> (At, At) {
+    match f { From_::Init(e) | From_::Each(e) | From_::Part(e, _) => (start(e), finish(e)), From_::Of(f, _) => made_in(f), _ => ((usize::MAX, 0), (0, 0)) }
 }
-struct Decl { name: String, at: At, /** To rustc, a `mut x` starts with the `mut`. */ begin: At, /** Where it ends, if that is not the end of the block. */ to: At, /** What it is made from. */ text: String, uses: HashSet<String>, from: From_ }
+struct Decl { name: String, /** See `made_in`. */ made: (At, At), at: At, /** To rustc, a `mut x` starts with the `mut`. */ begin: At, /** Where it ends, if that is not the end of the block. */ to: At, /** What it is made from. */ text: String, uses: HashSet<String>, from: From_ }
 #[derive(Clone)]
 enum From_ { /** `let x = ..` */ Init(Expr), /** `let x: T` */ Type(Type), /** What a method hands to a closure: the receiver, the method, and which parameter. */ Closure(Expr, String, usize, /** All that is given to it, and which of them this is. */ Rc<(Vec<Expr>, usize)>), /** One of what is gone over. */ Each(Expr), /** A part of this value. */ Part(Expr, Pat), /** A part of what this is. */ Of(Box<From_>, Pat) }
 #[derive(Default)]
@@ -390,7 +391,7 @@ fn read(b: &Block) -> Code {
             let mut n = N(vec![]); visit::Visit::visit_pat(&mut n, p);
             // Its own name is not something it is made from.
             for (x, ..) in &n.0 { if !plainly_has(&b, x) { uses.remove(x); } }
-            for (name, at, begin) in n.0 { let from = match (&from, p) { (From_::Init(_), Pat::Type(t)) if matches!(&*t.pat, Pat::Ident(_)) && crate::prog::idents(t.ty.to_token_stream()).iter().any(|i| i == "_") => from.clone(), (_, Pat::Type(t)) => if let Pat::Ident(_) = &*t.pat { From_::Type((*t.ty).clone()) } else { From_::Of(Box::new(From_::Type((*t.ty).clone())), (*t.pat).clone()) }, (From_::Part(..), _) => from.clone(), (f @ (From_::Init(_) | From_::Closure(..) | From_::Each(_)), Pat::Ident(_)) => f.clone(), (From_::Init(e), _) => From_::Part(e.clone(), p.clone()), (f, _) => From_::Of(Box::new((*f).clone()), p.clone()) }; self.0.decls.push(Decl { name, at, begin, to: self.1, text: format!("{a}={b}"), uses: uses.clone(), from }); }
+            for (name, at, begin) in n.0 { let from = match (&from, p) { (From_::Init(_), Pat::Type(t)) if matches!(&*t.pat, Pat::Ident(_)) && crate::prog::idents(t.ty.to_token_stream()).iter().any(|i| i == "_") => from.clone(), (_, Pat::Type(t)) => if let Pat::Ident(_) = &*t.pat { From_::Type((*t.ty).clone()) } else { From_::Of(Box::new(From_::Type((*t.ty).clone())), (*t.pat).clone()) }, (From_::Part(..), _) => from.clone(), (f @ (From_::Init(_) | From_::Closure(..) | From_::Each(_)), Pat::Ident(_)) => f.clone(), (From_::Init(e), _) => From_::Part(e.clone(), p.clone()), (f, _) => From_::Of(Box::new((*f).clone()), p.clone()) }; self.0.decls.push(Decl { name, made: made_in(&from), at, begin, to: self.1, text: format!("{a}={b}"), uses: uses.clone(), from }); }
         }
     }
     fn plainly_has(s: &str, w: &str) -> bool { s.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w) }
@@ -434,10 +435,14 @@ fn read(b: &Block) -> Code {
 // ---- after an edit ----
 
 /// What we know about a function as it is now.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Known { /** Generic functions of ours that something new calls, and with what, as far as that is known. */ pub asks: Vec<(u32, Vec<String>)>, /** See `Facts`. */ pub bigs: HashMap<String, Option<Type>>, /** Variables with numbers in a list, a tuple or so: `let l = vec![1, 2];`. */ pub shapes: HashMap<At, Type>, /** Calculations with 128 bits, where the numbers in them do not say so: `1 << 100`. */ pub wides: HashMap<(At, At), Type>, /** Fields and the like that have a `&mut`, or something with one in it: to use them makes no copy. */ pub moves: HashSet<(At, At)>, /** Variables that are a reference, or may be one: nobody makes a copy of what is behind it. */ pub refs: HashSet<At>, /** Variables that are written like a constant: `let (A, B) = pair`. */ pub caps: Vec<String>, /** What rustc said about these places, by where they are now. */ pub calls: HashMap<(At, At), Rc<Site>>, /** What only rustc can tell. */ pub unsure: Vec<String>, /** Variables that are a number, by where they are made: which kind. */ pub nums: HashMap<At, Type>, /** Those that have a value of their own, which is no number: what they get out of a pattern may have to be a copy. */ pub own: HashSet<At>, /** Those that are a `&mut` to a plain value. */ pub muts: HashSet<At>, /** Each `*x` that only follows a reference or a `Box`, though `x` may have a `Deref` of its own. */ pub plain: HashSet<(At, At)>, /** See `Step`. */ pub steps: HashMap<(At, At), Vec<Rc<Step>>>, /** The same, but nobody would notice that the interpreter does something else. */ pub silent: Option<String> }
 
-pub fn known(p: &Prog, f: &FnE) -> Known {
+pub fn known(p: &Prog, f: &FnE) -> Rc<Known> {
+    let id = (f.key.clone(), Rc::as_ptr(&f.body) as usize); if let Some(k) = p.learnt.borrow().get(&id) { return k.clone(); }
+    let k = Rc::new(find_out(p, f)); p.learnt.borrow_mut().insert(id, k.clone()); k
+}
+fn find_out(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
     let facts = book.facts(&f.key); let caps = facts.vars.iter().map(|v| &v.0).filter(|n| n.starts_with(|c: char| c.is_uppercase())).cloned().collect();
     // A function in a function. rustc has told nothing about it, so it is as new as anything else.
@@ -948,7 +953,10 @@ impl Cx<'_> {
     }
     /// The same, and for `collect()`, `parse()` and the like also by what it is wanted for.
     fn method_at(&self, t: &Type, m: &ExprMethodCall) -> std::result::Result<Option<Type>, String> {
-        let name = m.method.to_string(); let old = self.method(t, &name, m.turbofish.is_some());
+        let name = m.method.to_string();
+        // One of ours. What it is called with may say what it gives.
+        if let Some(f) = self.own(t).and_then(|i| self.p.method(&self.p.types[i as usize].key, &name)) { if !self.book.uses(&name, &name_of(t)).iter().any(|s| s.kind == 'g') { let args: Vec<Option<Type>> = m.args.iter().map(|a| self.type_of(a)).collect(); return Ok(self.result(f, Some(t), &args)); } }
+        let old = self.method(t, &name, m.turbofish.is_some());
         if name == "to_string" && old.is_err() && self.own(t).is_some_and(|i| self.p.fnames.keys().any(|k| k.starts_with(&format!("{}::fmt@Display", self.p.types[i as usize].key)))) { return Ok(Some(parse_quote!(String))); }
         if !(old.is_err() || matches!(old, Ok(None)) && m.turbofish.is_some()) || !wanted_for(&name) { return old; }
         let s = m.method.span().start(); let want = self.wanted.borrow().get(&(s.line, s.column + 1)).cloned().or_else(|| m.turbofish.as_ref().and_then(|t| t.args.first()).and_then(|a| if let GenericArgument::Type(t) = a { Some(self.full(t)) } else { None }).map(|t| if matches!(name.as_str(), "parse") { parse_quote!(Result<#t, _>) } else { t }));

@@ -935,12 +935,15 @@ fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
 fn doubtful(p: &Prog, i: usize, g: &Reg) -> Option<String> { doubtful_in(p, i, g, &mut vec![]) }
 fn doubtful_in(p: &Prog, i: usize, g: &Reg, seen: &mut Vec<usize>) -> Option<String> {
     if seen.contains(&i) { return None; } seen.push(i);
-    let mut k = crate::sure::known(p, &p.fns[i]); if !k.unsure.is_empty() { return Some(k.unsure.swap_remove(0)); }
+    let k = crate::sure::known(p, &p.fns[i]); if let Some(w) = k.unsure.first() { return Some(w.clone()); }
     for (f, a) in &k.asks {
         // There is a compiled version for just these types. For others it runs interpreted, and that has to work as well.
         let f = *f as usize; let key = &*p.fns[f].key;
         if g.gens.get(key).is_some_and(|l| l.iter().any(|s| s.full != "!" && crate::sure::alike_all(a, s.args))) { continue; }
         if p.fns[f].native.get().is_some() { continue; }
+        // `self.skip(f)`, with an `f` from who calls this: a compiled closure, maybe, and only compiled code can call that.
+        let (mine, calls) = (crate::prog::type_params(&p.fns[i]), |t: &syn::Type| { let t = if let syn::Type::Reference(r) = t { &*r.elem } else { t }; match t { syn::Type::Path(q) => q.path.get_ident().is_some_and(|n| crate::prog::bounds(&p.fns[f]).iter().any(|b| *n == b.0 && b.1.iter().any(|b| matches!(&**b, "Fn" | "FnMut" | "FnOnce")))), syn::Type::ImplTrait(t) => crate::prog::idents(quote::ToTokens::to_token_stream(t)).iter().any(|n| matches!(&**n, "Fn" | "FnMut" | "FnOnce")), _ => false } });
+        if p.fns[f].sig.inputs.iter().zip(a).any(|(t, a)| { let a = crate::sure::behind_text(a); (a.starts_with("impl") || mine.iter().any(|m| m == a)) && matches!(t, syn::FnArg::Typed(t) if calls(&t.ty)) }) { return Some(format!("hands on to {key} what only its own caller knows")); }
         if let Err(e) = check_for(p, f, g, &mut vec![(i, true)], Sight::default()) { return Some(format!("calls {key}, maybe for a type that it was not compiled for: {e}")); }
         if p.book.as_ref().is_some_and(|b| b.facts(key).sites().any(|s| s.kind == '?' && matches!(crate::sure::last(&s.path), "write_fmt" | "write_str" | "write_char"))) { return Some(format!("calls {key}, which writes into something of a type that only its caller knows")); }
     }
@@ -1493,7 +1496,7 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
         let f = &p.fns[id];
         // Only there for tests, say. Nobody has looked into it.
         if !b.has(&f.key) && f.built.is_some() && f.of_trait.is_none() && f.sig.asyncness.is_none() { return Err("was not there when the app was built".into()); }
-        if f.built.as_ref().map_or(false, |b| *b.1 != *f.body) { if let Some(w) = crate::sure::known(p, f).silent { return Err(format!("does {w}, and only rustc can tell where that is called")); } }
+        if f.built.as_ref().map_or(false, |b| *b.1 != *f.body) { if let Some(w) = &crate::sure::known(p, f).silent { return Err(format!("does {w}, and only rustc can tell where that is called")); } }
         let (facts, of) = (b.facts(&f.key), crate::prog::type_params(f));
         // The wrappers for the `T` at hand are those of the function that was called first.
         if !own_frame { let own: &[&str] = &[]; for m in facts.made(&of) { let mut m = m.to_string(); while let Some(i) = m.find("::<") { let mut d = 0; let Some(e) = m[i + 2..].char_indices().find(|(k, c)| { match c { '<' => d += 1, '>' if m[i + 2..i + 2 + k].ends_with(['-', '=']) => {} '>' => d -= 1, _ => {} } d == 0 }) else { break }; m.replace_range(i..i + 2 + e.0 + 1, ""); } if !own.iter().any(|x| last_two(named(x).0) == last_two(&m)) { return Err(format!("makes a value with `{m}` for a type that only its own caller knows")); } } }

@@ -213,14 +213,15 @@ every pull request.
 
 Most of what these call is compiled somewhere in the app. New code may be the first to call
 something, or to have a value of some type. `./new.sh` builds the app without all of that, and
-then lets the same functions come in as an edit. Of 14,960, 10,375 run at once, and all of them are
-right. 1,083 wait for the compiler because rustlive is not sure about them, and 3,502 because they
+then lets the same functions come in as an edit. Of 14,924, 10,589 run at once, and all of them are
+right. 992 wait for the compiler because rustlive is not sure about them, and 3,343 because they
 need a call that is not compiled. To be sure, rustlive has to know the type of everything in the
 new code, and rustc has not seen it yet. So it finds out itself, from what is written there and
 from what rustc said about the rest of the crate.
 
 `projects/new.py 10 7` does that with real projects: every tenth function of 20 of those above is
-new, and their tests have to pass or to say that the new version is not there yet.
+new. Of 795, 446 run at once, and no test fails because of one of them. What waits is mostly about
+type parameters and types of other crates: only who calls it knows what they are.
 
 ### actix-web + sqlx + Postgres
 
@@ -363,7 +364,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
   rustlive is not sure about is tried there, so one call may fail before the new build. It
-  can also be wrong: 35 of the 14,960 functions of `new.sh` would be.
+  can also be wrong: 40 of the 14,924 functions of `new.sh` would be.
 - What concerns a list or map as a whole (`sort`, `retain`, a loop) looks at all of it, one
   value after the other. A text that is changed anywhere but at its end is copied, and so is
   one that `mem::take` or `mem::replace` takes out.

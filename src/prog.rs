@@ -245,6 +245,8 @@ pub fn outline(src: &std::path::Path, cfgs: &crate::cfgs::Cfgs) -> String {
 #[derive(Default)]
 pub struct Prog {
     pub cfgs: crate::cfgs::Cfgs,
+    /// What is known about a function, until something changes.
+    pub learnt: RefCell<HashMap<(String, usize), Rc<crate::sure::Known>>>,
     pub types: Vec<Ty>,
     /// Some type here has a `DerefMut` of its own.
     pub guards: bool,
@@ -1158,7 +1160,7 @@ impl Prog {
     }
     /// Called after a batch of `load`s. Lowered code is rebuilt lazily, on first call.
     pub fn finish(&mut self) -> Vec<String> {
-        self.here.borrow_mut().clear();
+        self.here.borrow_mut().clear(); self.learnt.borrow_mut().clear();
         if std::mem::take(&mut self.relower) { for f in &self.fns { *f.code.borrow_mut() = None; } for g in &self.globals { *g.code.borrow_mut() = None; } }
         self.guards = self.types.iter().any(|t| t.traits.iter().any(|t| t == "DerefMut"));
         self.ways = self.types.iter().map(|t| {

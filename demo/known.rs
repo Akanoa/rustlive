@@ -55,8 +55,12 @@ fn vals() -> String { format!("{:?} {:?} {:?}", usize::try_from(Val(3)), i128::t
 pub fn count(_n: i32) -> Option<usize> { let v = Val(-3); let n = i128::try_from(v.clone()).ok()?; Some(usize::try_from(n.max(0)).unwrap_or(usize::MAX)) }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] pub enum Level { Low, Mid(u8), High }
 pub fn levels(_n: i32) -> String { let mut l = vec![Level::High, Level::Mid(3), Level::Low, Level::Mid(1)]; l.sort_by(|a, b| b.cmp(a)); let top = l.iter().max(); format!("{l:?} {top:?} {:?} {}", Level::Low.partial_cmp(&Level::High), Level::Mid(2).eq(&Level::Mid(2))) }
+pub struct Text { s: Vec<char>, at: usize }
+impl Text { fn skip(&mut self, f: impl Fn(char) -> bool) -> usize { let n = self.at; while self.at < self.s.len() && f(self.s[self.at]) { self.at += 1; } self.at - n } }
+pub fn skip_all<F: Fn(char) -> bool>(t: &mut Text, f: F) -> usize { let n = t.skip(f); n * 10 + t.at }
+fn skipping(_n: i32) -> usize { let mut t = Text { s: "aab b".chars().collect(), at: 0 }; skip_all(&mut t, |c| c == 'a') + skip_all(&mut t, |c| c != ' ') }
 // It may wait, but what it gives is not the length.
 pub fn room(_n: i32) -> bool { let mut v: Vec<u8> = Vec::with_capacity(20); v.push(1); v.capacity() >= 20 }
 fn show(n: i32, f: &dyn Fn(i32) -> String) { println!("{}", f(n)); }
 macro_rules! all { ($($n:ident)*) => { fn main() { let u = used() + &vals(); println!("{}", u.len()); $( let r = std::panic::catch_unwind(|| $n(1)).map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_else(|| e.downcast_ref::<&str>().unwrap_or(&"?").to_string())); println!("{} {:?}", stringify!($n), r); )* } } }
-all!(shadow told told_map told_res mutmap rc cells own_into rest rest_own try_it text words chained grouped matched later later_map later_ret later_opt part grid shown lens putting arcs cells2 copies count room levels);
+all!(shadow told told_map told_res mutmap rc cells own_into rest rest_own try_it text words chained grouped matched later later_map later_ret later_opt part grid shown lens putting arcs cells2 copies count room levels skipping);
