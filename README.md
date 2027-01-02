@@ -357,7 +357,8 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
 - A function that returns a `&mut` to a text or a number is compiled: the interpreter has a copy
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
-  rustlive is not sure about is tried there, so one call may fail before the new build.
+  rustlive is not sure about is tried there, so one call may fail before the new build. It
+  can also be wrong: 60 of the 14,924 functions of `new.sh` would be.
 - What concerns a list or map as a whole (`sort`, `retain`, a loop) looks at all of it, one
   value after the other. A text that is changed anywhere but at its end is copied, and so is
   one that `mem::take` or `mem::replace` takes out.

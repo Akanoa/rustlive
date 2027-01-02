@@ -34,10 +34,10 @@ lines = lambda name: dict(l.split('\t', 1) for l in read(name) if '\t' in l)
 right, got, unsure = lines('right'), lines('got'), {l.split(': ')[0] for l in read('unsure')}
 n, bad = collections.Counter(), []
 for k, v in right.items():
-    g = got.get(k); sure = '' if k.split(' [')[0] in unsure else ', although it was sure'
+    g = got.get(k); doubt = k.split(' [')[0] in unsure; sure = ' if it did not wait' if doubt else ', although it was sure'
     what = 'right' if g == v else 'missing' if g is None else 'waits' if {'not', 'implemented'} <= set(re.findall(r'\w+', g)) else ('stuck halfway' if 'not supported' in g or 'supported' in g.split() else 'wrong') + sure
     n[what] += 1
-    if what == 'missing' or sure and what not in ('right', 'waits'): bad.append((k, what, g, v))
+    if what == 'missing' or not doubt and what not in ('right', 'waits'): bad.append((k, what, g, v))
 print(f'{len(right)} functions that nobody compiled: ' + ', '.join(f'{c} {w}' for w, c in n.most_common()))
 for k, what, g, v in bad[:40]: print(f'\n{k}: {what}\n  is     {(g or "")[:300]}\n  not    {v[:300]}')
 if code != '0': print(f'it stopped: exit code {code}'); print('\n'.join(read('log')[-20:]))
