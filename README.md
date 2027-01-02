@@ -213,9 +213,14 @@ every pull request.
 
 Most of what these call is compiled somewhere in the app. New code may be the first to call
 something, or to have a value of some type. `./new.sh` builds the app without all of that, and
-then lets the same functions come in as an edit. Three quarters of them run at once. The others
-wait for the compiler, because something is not compiled yet or because the interpreter is not
-sure. None of those that it was sure of may be wrong.
+then lets the same functions come in as an edit. Of 14,960, 10,375 run at once, and all of them are
+right. 1,083 wait for the compiler because rustlive is not sure about them, and 3,502 because they
+need a call that is not compiled. To be sure, rustlive has to know the type of everything in the
+new code, and rustc has not seen it yet. So it finds out itself, from what is written there and
+from what rustc said about the rest of the crate.
+
+`projects/new.py 10 7` does that with real projects: every tenth function of 20 of those above is
+new, and their tests have to pass or to say that the new version is not there yet.
 
 ### actix-web + sqlx + Postgres
 
@@ -358,7 +363,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
   of those, and the caller would change the copy.
 - On macOS and Windows, nothing can be compiled for the running app. An edit that
   rustlive is not sure about is tried there, so one call may fail before the new build. It
-  can also be wrong: 60 of the 14,924 functions of `new.sh` would be.
+  can also be wrong: 35 of the 14,960 functions of `new.sh` would be.
 - What concerns a list or map as a whole (`sort`, `retain`, a loop) looks at all of it, one
   value after the other. A text that is changed anywhere but at its end is copied, and so is
   one that `mem::take` or `mem::replace` takes out.
@@ -422,6 +427,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
     ./check.sh                                             # everything below, and more
     ./std.sh                                               # all of `std` in daily use, some minutes
     ./new.sh 10 3                                          # a tenth of that, as edits with calls that nobody compiled yet
+    projects/new.py 10 7 ron                               # the same with every tenth function of a real project
     python3 projects/run.py ron                            # a real project, function by function
     python3 projects/mix.py target/../deps/ron-1234 100    # a program with tests, in 100 random mixes
     python3 projects/edits.py ron 20                       # 20 random edits, the same as with plain cargo?

@@ -50,9 +50,12 @@ for m in "mod words; fn main() { println!(\"{:?}\", words::count(\"a b a\")); }"
 B=$T/away/target/rustlive/target/debug/away; [ "$(LIVE_ERRORS=$T/away.e LIVE=only:words::count LIVE_QUIET=1 $B)" = '{"a": Word { n: 2 }, "b": Word { n: 1 }}' ] && ! grep -q "^again" $T/away.e 2>/dev/null && ! grep -q "words::" $T/away/target/rustlive/crates/away/rejected.txt && echo "a module, out and in: ok" || { wrong "a module, out and in"; tail -5 $T/away.b; cat $T/away.e $T/away/target/rustlive/crates/away/rejected.txt; }
 # Code that is the first to use something: it gives the right result, or it waits for the compiler (which has no time here).
 mkdir -p $T/fresh/src $T/none; touch $T/none/busy; printf '[package]\nname = "fresh"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > $T/fresh/Cargo.toml
-rustc --edition 2021 -A warnings fresh.rs -o $T/fresh.bin && $T/fresh.bin > $T/fresh.n; sed '/^pub fn .*}$/s/ {.*/ { unimplemented!() }/' fresh.rs > $T/fresh/src/main.rs; $R hybrid $T/fresh build > $T/fresh.b 2>&1; cp fresh.rs $T/fresh/src/main.rs
-LIVE_PATCH=$T/none LIVE_UNSURE=$T/fresh.u LIVE_QUIET=1 $T/fresh/target/rustlive/target/debug/fresh > $T/fresh.r 2> $T/fresh.t; grep -v 'Err("not implemented")' $T/fresh.r > $T/fresh.i; n=$(grep -c . $T/fresh.i); grep -vxFf $T/fresh.n $T/fresh.i > $T/fresh.d
-[ $n -ge 20 ] && [ ! -s $T/fresh.d ] && echo "never compiled before: $n of $(grep -c . $T/fresh.n) at once: ok" || { wrong "never compiled before"; cat $T/fresh.d; tail -5 $T/fresh.b $T/fresh.t; }
+fresh() { # FILE AT_LEAST [LIVE_SURE=1: what it is not sure of waits as well]
+  rustc --edition 2021 -A warnings $1.rs -o $T/fresh.bin && $T/fresh.bin > $T/fresh.n; sed '/^pub fn .*}$/s/ {.*/ { unimplemented!() }/' $1.rs > $T/fresh/src/main.rs; $R hybrid $T/fresh build > $T/fresh.b 2>&1; cp $1.rs $T/fresh/src/main.rs; rm -f $T/fresh.e
+  env $3 LIVE_PATCH=$T/none LIVE_ERRORS=$T/fresh.e LIVE_QUIET=1 $T/fresh/target/rustlive/target/debug/fresh > $T/fresh.r 2> $T/fresh.t; grep -v 'Err("not implemented")' $T/fresh.r > $T/fresh.i; n=$(grep -c . $T/fresh.i); grep -vxFf $T/fresh.n $T/fresh.i > $T/fresh.d
+  [ $n -ge $2 ] && [ ! -s $T/fresh.d ] && echo "never compiled before, $1: $n of $(grep -c . $T/fresh.n) at once: ok" || { wrong "never compiled before, $1: $n"; cat $T/fresh.d $T/fresh.e; tail -5 $T/fresh.b $T/fresh.t; }
+}
+fresh fresh 20; fresh known 28 LIVE_SURE=1; fresh ours 17 LIVE_SURE=1
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
 alone() { # DIR AT_LEAST [ONE_IN: so many may be refused, or 5]

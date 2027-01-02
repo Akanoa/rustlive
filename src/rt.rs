@@ -467,7 +467,7 @@ fn pick_of<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>, thi
     let (exact, want) = crate::sure::parts(want); let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
     let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && exact.as_ref().map_or(true, |x| s.n == ANY || crate::sure::could(x, &crate::sure::flat_args(s.args))) && s.fit(a);
     // Rustc said which one, by the types of its arguments.
-    if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { if !turns || want.is_none_or(|w| { let short = hint(Some(w)).unwrap(); short == "?" || s.ret == short || s.full == crate::prog::norm(w) }) { return Some(s); } } }
+    if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { if !turns || want.is_none_or(|w| hint(Some(w)).is_none_or(|short| short == "?" || s.ret == short || s.full == crate::prog::norm(w))) { return Some(s); } } }
     let only = |s: &'a Shim| if l.iter().any(|o| (turns || o.args == s.args) && o.full != s.full && ok(&o)) { None } else { Some(s) };
     if let Some(w) = want {
         let (short, full) = (hint(Some(w)).unwrap(), crate::prog::norm(w));
