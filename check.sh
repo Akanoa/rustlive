@@ -17,7 +17,7 @@ all() { LIVE=all "$@"; }
 $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
 export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
 # The same with any part of it interpreted. (Windows has no room for that many names in a variable.)
-[ "$OS" = Windows_NT ] || { B=$(sed -n 's/.*Executable unittests .*(\(.*\))$/\1/p' $T/tricky.r | tail -1); [ -x "$B" ] || B=tricky/$B; LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take python3 mixes.py tricky $B 9 || wrong "mixes of tricky"; }
+[ "$OS" = Windows_NT ] || { $R hybrid tricky test --no-run --lib > /dev/null 2> $T/mixes.b; B=$(sed -n 's/.*Executable unittests .*(\(.*\))$/\1/p' $T/mixes.b | tail -1); [ -x "$B" ] || B=tricky/$B; LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take python3 mixes.py tricky $B 9 || wrong "mixes of tricky"; }
 # After an edit, tests that are built already start right away. What rustc said about a function holds for
 # all of it that is as it was. A type error is found, although the interpreter does not look for any.
 edited() { # WHAT FOR TO HAS_TO_SAY

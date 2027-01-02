@@ -1035,14 +1035,17 @@ fn put_now(v: &V) -> bool {
 /// `old` went to where `new` is, and somebody still has it, or a part of it. `part`: of something that did.
 fn follow(old: &V, new: &V, part: bool) {
     match (old, new) {
-        (V::Ext(a), V::Ext(b)) if !Rc::ptr_eq(a, b) && a.at(b.addr(), b.vt.id) && led(old) => { pass_on(a, b); return; }
+        (V::Ext(a), V::Ext(b)) if !Rc::ptr_eq(a, b) && a.at(b.addr(), b.vt.id) && led(old) => { if !b.shared && !b.far.get() { pass_on(a, b); } return; }
         (V::Ext(a), V::Ext(b)) => { if !Rc::ptr_eq(a, b) && a.vt.id == b.vt.id && !a.vt.copy && !a.shared && !b.shared && !a.at(b.addr(), b.vt.id) && (part || a.ptr.get().is_null() && put_now(old)) { a.follow(b); note_went(old, new, false); } return; }
         (_, V::Ext(b)) if b.shared => return,
         (_, V::Ext(b)) if b.vt.copy => { note_went(old, new, true); return; }
         (V::A(a), _) if a.copy => { note_went(old, new, true); return; }
         _ => {}
     }
-    if !part && !put_now(old) || !note_went(old, new, false) { return; }
+    if !part && !put_now(old) { return; }
+    // It had a place of its own before, which is empty now. Whoever has that finds it here.
+    if let (V::Ext(b), Some(V::Ext(a))) = (new, if went_any() { now_at(old, false) } else { None }) { if !Rc::ptr_eq(&a, b) && a.vt.id == b.vt.id && a.ptr.get().is_null() && a.now().is_none() && !a.shared { a.follow(b); } }
+    if !note_went(old, new, false) { return; }
     let open = if let V::Ext(b) = new { b.open() } else { None };
     match (old, open.as_ref().unwrap_or(new)) {
         (V::D(a), V::D(b)) if a.tid == b.tid && a.var.get() == b.var.get() => for (a, b) in a.f.borrow().iter().zip(b.f.borrow().iter()) { follow(a, b, part); },

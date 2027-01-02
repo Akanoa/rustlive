@@ -37,6 +37,8 @@ pub unsafe fn make_plain(p: *mut (), v: V, vt: &'static Vt) -> bool {
 /// The thing itself, or made from it.
 #[inline(never)]
 pub unsafe fn take_at(p: *mut (), v: V, vt: &'static Vt) -> bool {
+    // It has a place already, and there is only one of it.
+    let v = if went_any() && matches!(v, V::D(_) | V::A(_) | V::M(_)) { here(v) } else { v };
     if COPYING.with(|c| c.get()) { return copy_as_is(p, v, vt); }
     if let Some(g) = whole_as(&v, vt.how.plain, vt.id) { return g.into(p, vt); }
     if let Some(ok) = fn_at(p, &v, vt) { return ok; }
@@ -108,7 +110,7 @@ pub fn fits_at(v: &V, by_ref: bool, vt: &'static Vt) -> bool {
 }
 pub fn fits_plain(v: &V, by_ref: bool, vt: &'static Vt) -> bool {
     let name = vt.rust();
-    fits_as(v, vt, by_ref) || is_fn(v, vt) || matches!(v, V::D(d) if d.tid == ERROR) && reg().errors.iter().any(|e| e.0 == vt.id) || !by_ref && boxed_dyn(name).map_or(false, |k| boxes(&k)) || lent_dyn(name).map_or(false, |n| dyn_ok(n, v))
+    fits_as(v, vt, by_ref) || is_fn(v, vt) || matches!(v, V::D(d) if d.tid == ERROR) && reg().errors.iter().any(|e| e.0 == vt.id) || !by_ref && boxed_dyn(name).map_or(false, |k| boxes(&k)) || lent_dyn(name).map_or(false, |n| dyn_ok(n, v, vt))
 }
 
 /// An error that the interpreter made is a text.
@@ -128,7 +130,7 @@ unsafe fn fn_at(p: *mut (), v: &V, vt: &'static Vt) -> Option<bool> { let x = po
 fn lent_dyn(t: &str) -> Option<&str> { let t = t.strip_prefix("&dyn ")?; let t = t.strip_prefix("for<").and_then(|t| t.split_once("> ")).map_or(t, |t| t.1); let t = t.split(['<', '(', ' ']).next().unwrap(); Some(t.rsplit("::").next().unwrap()) }
 /// `&T` where `&dyn Trait` is needed.
 unsafe fn dyn_at(p: *mut (), name: &str, v: V, vt: &'static Vt) -> bool {
-    if !dyn_ok(name, &v) { return take_at(p, v, vt); }
+    if !dyn_ok(name, &v, vt) { return take_at(p, v, vt); }
     let g = reg(); let l = crate::rt::local();
     for d in l.iter().flat_map(|l| &l.dyns).chain(&g.dyns).filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if take_at(p, x, vt) { return true; } } }
     for b in g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)) { if let Some(x) = (b.2)(v.clone()) { if take_at(p, x, vt) { return true; } } }
@@ -653,7 +655,7 @@ pub trait Of: Sized {
     fn pairs<B>(v: V, f: impl Fn(V) -> Option<Self>, g: impl Fn(V) -> Option<B>) -> Option<Vec<(Self, B)>> { let l = map_of(&v)?; let mut out = Vec::with_capacity(l.len()); for (k, v) in l { match (f(k), g(v)) { (Some(k), Some(v)) => out.push((k, v)), _ => return None } } Some(out) }
     /// `&T` where `&dyn Trait` is needed.
     fn dyn_from(name: &str, v: V, whole: impl Fn(V) -> Option<Self>) -> Option<Self> {
-        if !dyn_ok(name, &v) { return whole(v); }
+        if !dyn_ok(name, &v, Self::VT) { return whole(v); }
         let g = reg(); let l = crate::rt::local();
         for d in l.iter().flat_map(|l| &l.dyns).chain(&g.dyns).filter(|d| d.0 == name) { if let Some(x) = (d.1)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }
         for b in g.unbox.iter().filter(|b| b.0 == name && (b.1)(&v)) { if let Some(x) = (b.2)(v.clone()) { if let Some(x) = whole(x) { return Some(x); } } }

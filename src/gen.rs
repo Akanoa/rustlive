@@ -532,7 +532,7 @@ fn boxed_calls(t: &Type, shared: &[&str]) -> Vec<Line> {
     let holds: Vec<String> = if bare { let d = if d.contains('+') { format!("({d})") } else { d }; let mut l = vec![format!("&'static {d}"), format!("&'static mut {d}")]; for (n, p) in [("Rc", "::std::rc::Rc"), ("Arc", "::std::sync::Arc")] { if shared.contains(&n) { l.push(format!("{p}<{d}>")); } } l } else { vec![d] };
     for (i, x) in holds.iter().enumerate() {
         let f = match tr.as_str() { "Fn" => format!("let v0 = ::rustlive::or_no!(c.next()); let p0 = ::rustlive::or_no!(<{x} as rt::Of>::ptr_to(&v0)); let a0 = unsafe {{ &**p0 }}; "), "FnMut" if x.starts_with("::std::rc") || x.starts_with("::std::sync") || x.starts_with("&'static dyn") || x.starts_with("&'static (") => continue, "FnMut" => format!("let v0 = ::rustlive::or_no!(c.next()); let p0 = ::rustlive::or_no!(<{x} as rt::Of>::ptr_to(&v0)); let a0 = unsafe {{ &mut **p0 }}; "), _ if bare => continue, _ => format!("let a0 = ::rustlive::or_no!(<{x} as rt::Of>::take(::rustlive::or_no!(c.next()))); ") };
-        out.push(Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::Is(<{x} as ::rustlive::any::Shape>::TABLE, false){fit}], call: |a| {{ {}{f}{pre}Some({}) }} }});", inputs.len() + 1, begin(tie), run), alt: None });
+        out.push(Line { id: if i == 0 || !bare && i == 0 || tr == "FnMut" { format!("call {id}") } else { format!("call {id} {i}") }, code: format!("r.method(Shim {{ name: \"call!\", args: {x:?}, ret: \"\", full: \"\", n: {}, loose: false, fits: &[rt::Fit::There(<{x} as ::rustlive::any::Shape>::TABLE){fit}], call: |a| {{ {}{f}{pre}Some({}) }} }});", inputs.len() + 1, begin(tie), run), alt: None });
     }
     out
 }
@@ -552,6 +552,8 @@ fn dyn_fn(t: &Type) -> Option<(String, Vec<Type>, Type, bool)> {
     let (d, bare) = match t { Type::Paren(p) => return dyn_fn(&p.elem), Type::TraitObject(d) => (d.clone(), true), _ if ty_name(t) == "Box" => (match args(t).into_iter().next()? { Type::TraitObject(d) => d, Type::Paren(p) => match *p.elem { Type::TraitObject(d) => d, _ => return None }, _ => return None }, false), _ => return None };
     d.bounds.iter().find_map(|b| { let syn::TypeParamBound::Trait(b) = b else { return None }; let s = b.path.segments.last()?; let n = s.ident.to_string(); let syn::PathArguments::Parenthesized(p) = &s.arguments else { return None }; if !matches!(n.as_str(), "Fn" | "FnMut" | "FnOnce") { return None; } Some((n, p.inputs.iter().cloned().collect(), if let ReturnType::Type(_, t) = &p.output { (**t).clone() } else { syn::parse_quote!(()) }, bare)) })
 }
+/// What this points to.
+fn pointed(t: Type) -> Type { match t { Type::Reference(r) => pointed(*r.elem), Type::Paren(p) => pointed(*p.elem), Type::Group(p) => pointed(*p.elem), t => t } }
 /// `&mut Box<T>` is a `&mut T`: a number in a box can be changed as well.
 fn unboxed(t: &Type, e: String) -> (Type, String) { let (mut t, mut e) = (t.clone(), e); while boxed(&t) { t = args(&t)[0].clone(); e = format!("(&mut **{e})"); } (t, e) }
 fn boxed(t: &Type) -> bool { ty_name(t) == "Box" && !args(t).first().map_or(true, |a| matches!(a, Type::TraitObject(_) | Type::Slice(_)) || txt(a) == "str") }
@@ -2507,7 +2509,7 @@ impl Gen {
         // And whatever rustc saw being called that way.
         let n = self.names(HashSet::new());
         // `&(dyn Fn(&str) + Send)` as a `&dyn Fn(&str)`: we still have the first one, when somebody calls it.
-        for c in self.coerced.iter().filter(|c| c.0.contains("dyn ") && c.1.contains("dyn ")) { if let Some(t) = clean(&c.0, &n, false).and_then(|t| syn::parse_str::<Type>(&t).or_else(|_| syn::parse_str(t.trim_start_matches(['&', ' ']).trim_start_matches("'static").trim_start())).ok()).filter(|t| dyn_fn(t).is_some()) { boxes.entry(fixed(&t)).or_insert(t); } }
+        for c in self.coerced.iter().filter(|c| c.0.contains("dyn ") && c.1.contains("dyn ")) { if let Some(t) = clean(&c.0, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()).map(pointed).filter(|t| dyn_fn(t).is_some()) { boxes.entry(fixed(&t)).or_insert(t); } }
         for c in &self.coerced { let t = if c.1 == "()" { &c.0 } else if c.1 != "*" && !c.1.contains("dyn ") { &c.1 } else { continue }; if let Some(t) = clean(t, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { if dyn_fn(&t).is_some() { boxes.entry(fixed(&t)).or_insert(t); } else { add("", &t); } } }
         // `number.parse(text)`: a function that is the object of somebody's trait. rustc says which one it is.
         let mut objects: Vec<(String, String)> = vec![];
@@ -2712,7 +2714,8 @@ impl Gen {
             let path = self.file(file); let Some(f) = self.p.fns.iter().filter(|f| *f.file == *path && extent(f).0 <= *line && *line <= extent(f).1).max_by_key(|f| extent(f).0) else { continue };
             if let Some(w) = self.no_way(f, from, to, bad) { put(file, *line, format!("d\t{}", one(&w))); }
             // `Box::new((object, f))` as a `Box<dyn Object>`: a closure of ours cannot be in there.
-            else if to.contains("dyn ") && !["Fn(", "FnMut(", "FnOnce("].iter().any(|t| to.contains(t)) {
+            // Nor can it be a `dyn Fn` for other threads.
+            else if to.contains("dyn ") && (to.contains("std::marker::Send") || !["Fn(", "FnMut(", "FnOnce("].iter().any(|t| to.contains(t))) {
                 let of: HashSet<String> = crate::prog::bounds(f).into_iter().filter(|b| b.1.iter().any(|b| matches!(&**b, "Fn" | "FnMut" | "FnOnce"))).map(|b| b.0).collect();
                 if from.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| of.contains(w)) { put(file, *line, format!("k\ta `{}` out of {}", one(to), one(from))); }
             }

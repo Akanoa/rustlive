@@ -799,20 +799,7 @@ impl Cx<'_> {
         if let ("String" | "Vec" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque", "new" | "with_capacity" | "from") = (s[0].as_str(), s.last().unwrap().as_str()) { if s.last().unwrap() != "from" || s[0] == "String" { let t = format_ident_(&s[0]); return Ok(parse_str(&t).ok()); } }
         Err(format!("{name}(..)"))
     }
-    /// What comes out when we go over it.
-    fn item(&self, t: &Type) -> Option<Type> {
-        Some(match behind(t) {
-            Type::Slice(s) => (*s.elem).clone(), Type::Array(s) => (*s.elem).clone(),
-            Type::Path(p) if p.qself.is_none() => match ty_name(t).as_str() {
-                "Iter" | "IterMut" | "IntoIter" if generic(behind(t), 1).is_some() => { let (k, v) = (generic(behind(t), 0)?, generic(behind(t), 1)?); parse_quote!((&#k, &#v)) }
-                "Vec" | "HashSet" | "BTreeSet" | "VecDeque" | "Option" | "Iterator" | "Range" | "RangeInclusive" | "Iter" | "IterMut" | "IntoIter" => generic(behind(t), 0).cloned().unwrap_or(parse_quote!(_)),
-                "HashMap" | "BTreeMap" => { let (k, v) = (generic(behind(t), 0)?, generic(behind(t), 1)?); parse_quote!((&#k, &#v)) }
-                "Chars" => parse_quote!(char), "Lines" | "SplitWhitespace" => parse_quote!(&str),
-                _ => return None,
-            },
-            _ => return None,
-        })
-    }
+    fn item(&self, t: &Type) -> Option<Type> { gone_over(t) }
     /// What rustc said about this variable, if it is one that it has seen.
     fn fact(&self, d: &Decl) -> Option<Type> {
         let of = |o: &Decl| self.facts.vars.iter().find(|v| v.0 == o.name && (v.1 == o.at || v.1 == o.begin)).map(|v| v.2.as_str());
@@ -840,7 +827,21 @@ impl Cx<'_> {
             From_::Type(t) => Some(self.full(t)),
             From_::Init(e) => self.type_of(e),
             From_::Each(e) => self.type_of(e).and_then(|t| self.item(&t)),
-            From_::Closure(e, m, k) => self.type_of(e).and_then(|t| match (ty_name(&t).as_str(), m.as_str(), k) { (_, "", _) => None, ("Option", "map" | "and_then" | "filter" | "is_some_and" | "map_or" | "map_or_else" | "is_none_or" | "inspect", 0) => generic(behind(&t), 0).cloned(), ("Result", "map" | "and_then" | "is_ok_and" | "inspect", 0) => generic(behind(&t), 0).cloned(), ("Result", "map_err" | "or_else" | "unwrap_or_else" | "is_err_and" | "inspect_err", 0) => generic(behind(&t), 1).cloned(), ("Option" | "Result", ..) => None, (_, "map" | "filter" | "for_each" | "any" | "all" | "find" | "position" | "filter_map" | "flat_map" | "take_while" | "skip_while" | "inspect" | "partition" | "max_by_key" | "min_by_key" | "retain" | "sort_by_key" | "find_map" | "map_while", 0) | (_, "sort_by" | "max_by" | "min_by", _) | (_, "fold", 1) => self.item(&t), _ => None }),
+            From_::Closure(e, m, k) => self.type_of(e).and_then(|t| {
+                let lent = |t: Type| -> Type { parse_quote!(&#t) }; let of = |i: usize| generic(behind(&t), i).cloned();
+                match (ty_name(&t).as_str(), m.as_str(), k) {
+                    (_, "", _) => None,
+                    ("Option" | "Result", "filter" | "inspect", 0) => of(0).map(lent), ("Result", "inspect_err", 0) => of(1).map(lent),
+                    ("Option", "map" | "and_then" | "is_some_and" | "map_or" | "map_or_else" | "is_none_or", 0) | ("Result", "map" | "and_then" | "is_ok_and", 0) => of(0),
+                    ("Result", "map_err" | "or_else" | "unwrap_or_else" | "is_err_and", 0) => of(1), ("Option" | "Result", ..) => None,
+                    (_, "map" | "for_each" | "any" | "all" | "position" | "filter_map" | "flat_map" | "find_map" | "map_while", 0) | (_, "fold", 1) => self.item(&t),
+                    (_, "filter" | "find" | "take_while" | "skip_while" | "inspect" | "partition" | "max_by_key" | "min_by_key", 0) | (_, "max_by" | "min_by", _) => self.item(&t).map(lent),
+                    // The closure for a map gets two things.
+                    ("HashMap" | "BTreeMap", "retain", _) => None,
+                    (_, "retain" | "sort_by_key", 0) | (_, "sort_by", _) => self.item(behind(&t)).map(lent),
+                    _ => None,
+                }
+            }),
             From_::Part(e, p) => self.type_of(e).and_then(|t| part(&t, p, name)),
             From_::Of(f, p) => self.from_type(f, name).and_then(|t| part(&t, p, name)),
         }
@@ -855,8 +856,8 @@ impl Cx<'_> {
     fn type_in(&self, e: &Expr) -> Option<Type> {
         match e {
             Expr::Paren(p) => self.type_of(&p.expr), Expr::Group(p) => self.type_of(&p.expr),
-            Expr::Reference(r) => { let t = self.type_of(&r.expr)?; Some(parse_quote!(&#t)) }
-            Expr::Unary(u) => { let t = self.type_of(&u.expr)?; Some(behind(&t).clone()) }
+            Expr::Reference(r) => { let t = self.type_of(&r.expr)?; Some(if r.mutability.is_some() { parse_quote!(&mut #t) } else { parse_quote!(&#t) }) }
+            Expr::Unary(u) => { let t = self.type_of(&u.expr)?; Some(if matches!(u.op, UnOp::Deref(_)) { starred(&t) } else { behind(&t) }.clone()) }
             // Which kind of number this is depends on what is done with it.
             Expr::Lit(ExprLit { lit: Lit::Int(i), .. }) if i.suffix().is_empty() => Some(parse_quote!(Int__)), Expr::Lit(ExprLit { lit: Lit::Float(i), .. }) if i.suffix().is_empty() => Some(parse_quote!(Float__)),
             Expr::Lit(l) => Some(match &l.lit { Lit::Str(_) => parse_quote!(&str), Lit::ByteStr(_) => parse_quote!(&[u8]), Lit::Bool(_) => parse_quote!(bool), Lit::Char(_) => parse_quote!(char), Lit::Byte(_) => parse_quote!(u8), Lit::Int(i) => parse_str(i.suffix()).ok()?, Lit::Float(f) => parse_str(f.suffix()).ok()?, _ => return None }),
@@ -878,7 +879,7 @@ impl Cx<'_> {
                 match name.as_str() { "Some" => { let t = c.args.first().and_then(|a| self.type_of(a)).unwrap_or(parse_quote!(_)); Some(parse_quote!(Option<#t>)) } "Ok" => { let t = c.args.first().and_then(|a| self.type_of(a)).unwrap_or(parse_quote!(_)); Some(parse_quote!(Result<#t, _>)) } "Err" => { let t = c.args.first().and_then(|a| self.type_of(a)).unwrap_or(parse_quote!(_)); Some(parse_quote!(Result<_, #t>)) } _ => self.call(p).ok()? }
             }
             Expr::Binary(b) => { let o = sign(&b.op); if matches!(b.op, BinOp::And(_) | BinOp::Or(_)) || matches!(o, Some("eq" | "ne" | "lt" | "le" | "gt" | "ge")) { return Some(parse_quote!(bool)); } let t = self.type_of(&b.left)?; let t = if loose(&t) && !matches!(b.op, BinOp::Shl(_) | BinOp::Shr(_)) { self.type_of(&b.right).filter(|r| fits(&t, &ty_name(r))).unwrap_or(t) } else { t }; if let Some(s) = self.found.get(&(start(b), 'o', o?.into())) { return parse(&s.ret); } if loose(&t) || crate::value::int(&ty_name(&t)) || matches!(ty_name(&t).as_str(), "f64" | "f32" | "String" | "bool") { Some(behind(&t).clone()) } else { None } }
-            Expr::Index(i) => { let t = self.type_of(&i.expr)?; if matches!(&*i.index, Expr::Range(_)) { Some(t) } else if let Type::Path(_) = behind(&t) { match ty_name(&t).as_str() { "Vec" | "VecDeque" => generic(behind(&t), 0).cloned(), "HashMap" | "BTreeMap" => generic(behind(&t), 1).cloned(), _ => None } } else { self.item(&t) } }
+            Expr::Index(i) => { let t = self.type_of(&i.expr)?; if matches!(&*i.index, Expr::Range(_)) { Some(behind(&t).clone()) } else if let Type::Path(_) = behind(&t) { match ty_name(&t).as_str() { "Vec" | "VecDeque" => generic(behind(&t), 0).cloned(), "HashMap" | "BTreeMap" => generic(behind(&t), 1).cloned(), _ => None } } else { self.item(behind(&t)) } }
             Expr::Try(t) => { let t = self.type_of(&t.expr)?; if matches!(ty_name(&t).as_str(), "Result" | "Option") { generic(behind(&t), 0).cloned().filter(|t| !matches!(t, Type::Infer(_))) } else { None } }
             Expr::Block(b) => match b.block.stmts.last()? { Stmt::Expr(e, None) => self.type_of(e), _ => Some(parse_quote!(())) },
             Expr::If(i) => first([match i.then_branch.stmts.last() { Some(Stmt::Expr(e, None)) => Some(e), _ => None }, i.else_branch.as_ref().map(|e| &*e.1)].into_iter().flatten().filter_map(|e| self.type_of(e))),
@@ -899,14 +900,40 @@ fn fits(t: &Type, n: &str) -> bool { if ty_name(t) == "Float__" { matches!(n, "f
 /// The first one that is certain, or the first.
 fn first(l: impl Iterator<Item = Type>) -> Option<Type> { let l: Vec<Type> = l.collect(); l.iter().find(|t| !loose(t)).or(l.first()).cloned() }
 fn format_ident_(s: &str) -> String { if s == "String" { s.into() } else if s.ends_with("Map") { format!("{s}<_, _>") } else { format!("{s}<_>") } }
+/// What comes out when we go over it. Of something that is only lent, that is a reference into it.
+fn gone_over(t: &Type) -> Option<Type> {
+    let b = behind(t); let of = |i: usize| generic(b, i).cloned();
+    Some(match b {
+        Type::Slice(s) => through(t, &s.elem), Type::Array(s) => through(t, &s.elem),
+        Type::Path(p) if p.qself.is_none() => match ty_name(t).as_str() {
+            "Iter" | "IterMut" | "IntoIter" if of(1).is_some() => { let (k, v) = (of(0)?, of(1)?); match ty_name(t).as_str() { "Iter" => parse_quote!((&#k, &#v)), "IterMut" => parse_quote!((&#k, &mut #v)), _ => parse_quote!((#k, #v)) } }
+            "Iter" => { let e = of(0)?; parse_quote!(&#e) } "IterMut" => { let e = of(0)?; parse_quote!(&mut #e) }
+            "Vec" | "HashSet" | "BTreeSet" | "VecDeque" | "Option" => of(0).map_or(parse_quote!(_), |e| through(t, &e)),
+            "Iterator" | "Range" | "RangeInclusive" | "IntoIter" => of(0).unwrap_or(parse_quote!(_)),
+            "HashMap" | "BTreeMap" => { let (k, v) = (of(0)?, of(1)?); match through(t, &v) { Type::Reference(r) => parse_quote!((&#k, #r)), _ => parse_quote!((#k, #v)) } }
+            "Chars" => parse_quote!(char), "Lines" | "SplitWhitespace" => parse_quote!(&str),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+/// What a part of `of` is, if that is a `t`: behind a `&mut` it is lent as well, and no value of its own.
+fn through(of: &Type, t: &Type) -> Type {
+    fn change(t: &Type) -> Option<bool> { match t { Type::Reference(r) => Some(r.mutability.is_some() && change(&r.elem) != Some(false)), Type::Paren(p) => change(&p.elem), Type::Group(p) => change(&p.elem), _ => None } }
+    match change(of) { None => t.clone(), Some(true) => parse_quote!(&mut #t), Some(false) => parse_quote!(&#t) }
+}
+/// `*x`
+fn starred(t: &Type) -> &Type {
+    match t { Type::Reference(r) => &r.elem, Type::Paren(p) => starred(&p.elem), Type::Group(p) => starred(&p.elem), t if matches!(ty_name(t).as_str(), "Box" | "Rc" | "Arc" | "Ref" | "RefMut" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "Cow") => generic(t, 0).unwrap_or(t), t => t }
+}
 /// The type of a variable in a pattern like `Some(x)` or `(a, b)`.
 fn part(t: &Type, p: &Pat, name: &str) -> Option<Type> {
     match p {
-        Pat::Ident(i) if i.ident == name => Some(t.clone()),
+        Pat::Ident(i) if i.ident == name => Some(match (&i.by_ref, &i.mutability) { (None, _) => t.clone(), (Some(_), None) => parse_quote!(&#t), (Some(_), Some(_)) => parse_quote!(&mut #t) }),
         Pat::Ident(i) => part(t, &i.subpat.as_ref()?.1, name),
-        Pat::Reference(r) => part(behind(t), &r.pat, name), Pat::Paren(p) => part(t, &p.pat, name),
-        Pat::Tuple(l) => if let Type::Tuple(t) = behind(t) { if t.elems.len() != l.elems.len() { return None; } t.elems.iter().zip(&l.elems).find_map(|(t, p)| part(t, p, name)) } else { None },
-        Pat::TupleStruct(s) => { let k = s.path.get_ident()?.to_string(); let i = match (k.as_str(), ty_name(t).as_str()) { ("Some", "Option") | ("Ok", "Result") => 0, ("Err", "Result") => 1, _ => return None }; part(generic(behind(t), i)?, s.elems.first()?, name) }
+        Pat::Reference(r) => part(starred(t), &r.pat, name), Pat::Paren(p) => part(t, &p.pat, name),
+        Pat::Tuple(l) => if let Type::Tuple(ts) = behind(t) { if ts.elems.len() != l.elems.len() { return None; } ts.elems.iter().zip(&l.elems).find_map(|(x, p)| part(&through(t, x), p, name)) } else { None },
+        Pat::TupleStruct(s) => { let k = s.path.get_ident()?.to_string(); let i = match (k.as_str(), ty_name(t).as_str()) { ("Some", "Option") | ("Ok", "Result") => 0, ("Err", "Result") => 1, _ => return None }; part(&through(t, generic(behind(t), i)?), s.elems.first()?, name) }
         Pat::Or(o) => o.cases.iter().find_map(|c| part(t, c, name)),
         _ => None,
     }
@@ -942,12 +969,14 @@ fn std_gives(t: &Type, name: &str) -> Option<Type> {
         "ok_or" | "ok_or_else" => { let a = a?; parse_quote!(Result<#a, _>) }
         "map_err" => { let a = a?; parse_quote!(Result<#a, _>) }
         "filter" | "or" | "or_else" | "take" | "rev" | "skip" | "step_by" | "peekable" | "chain" | "inspect" | "skip_while" | "take_while" | "fuse" => b.clone(),
-        "iter" | "iter_mut" => match n.as_str() { "HashMap" | "BTreeMap" => { let (a, z) = (a?, z?); parse_quote!(Iterator<(&#a, &#z)>) } _ => { let e = elem?; parse_quote!(Iterator<&#e>) } },
+        "iter" => match n.as_str() { "HashMap" | "BTreeMap" => { let (a, z) = (a?, z?); parse_quote!(Iterator<(&#a, &#z)>) } _ => { let e = elem?; parse_quote!(Iterator<&#e>) } },
+        "iter_mut" => match n.as_str() { "HashMap" | "BTreeMap" => { let (a, z) = (a?, z?); parse_quote!(Iterator<(&#a, &mut #z)>) } _ => { let e = elem?; parse_quote!(Iterator<&mut #e>) } },
+        "into_iter" if matches!(t, Type::Reference(_)) => { let e = gone_over(t)?; parse_quote!(Iterator<#e>) }
         "into_iter" | "drain" => { let e = elem?; if z.is_some() { let z = z?; parse_quote!(Iterator<(#e, #z)>) } else { parse_quote!(Iterator<#e>) } }
-        "keys" => { let a = a?; parse_quote!(Iterator<&#a>) } "values" | "values_mut" => { let z = z?; parse_quote!(Iterator<&#z>) }
+        "keys" => { let a = a?; parse_quote!(Iterator<&#a>) } "values" => { let z = z?; parse_quote!(Iterator<&#z>) } "values_mut" => { let z = z?; parse_quote!(Iterator<&mut #z>) }
         "enumerate" => { let a = a?; parse_quote!(Iterator<(usize, #a)>) }
-        "first" | "last" | "first_mut" | "last_mut" if n != "Iterator" => { let e = elem?; parse_quote!(Option<&#e>) }
-        "get" | "get_mut" => { let e = if z.is_some() { z } else { elem }?; parse_quote!(Option<&#e>) }
+        "first" | "last" if n != "Iterator" => { let e = elem?; parse_quote!(Option<&#e>) } "first_mut" | "last_mut" => { let e = elem?; parse_quote!(Option<&mut #e>) }
+        "get" | "get_mut" => { let e = if z.is_some() { z } else { elem }?; if name == "get" { parse_quote!(Option<&#e>) } else { parse_quote!(Option<&mut #e>) } }
         "pop" | "next" | "next_back" | "nth" | "last" | "min" | "max" | "pop_front" | "pop_back" if elem.is_some() => { let e = elem?; parse_quote!(Option<#e>) }
         "min" | "max" | "abs" | "pow" | "saturating_sub" | "saturating_add" | "wrapping_add" | "wrapping_sub" | "clamp" => b.clone(),
         "map" | "filter_map" | "flat_map" | "scan" | "map_while" | "zip" if n != "Option" && n != "Result" => parse_quote!(Iterator<_>),

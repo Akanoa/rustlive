@@ -303,10 +303,13 @@ pub fn boxes(name: &str) -> bool {
     let has = |g: &Reg| g.boxes.iter().any(|b| b.0 == name); local().map_or(false, |l| has(&l)) || has(&reg()) }
 /// An `F` as a `&dyn Fn`: by that name it can be called wherever it is.
 pub fn as_fn(v: &V) -> Vec<V> { let l = local(); let r = l.iter().flat_map(|l| &l.dyns).filter(|d| matches!(d.0, "Fn" | "FnMut" | "FnOnce")).filter_map(|d| (d.1)(v.clone())).collect(); r }
-pub fn dyn_ok(name: &str, v: &V) -> bool {
+/// Can it be a `&dyn Trait` of this type? The name of the trait does not say enough: `&dyn Fn(&str) -> usize` is no `&dyn Fn(&str) -> String`.
+pub fn dyn_ok(name: &str, v: &V, vt: &Vt) -> bool {
+    let right = |x: Option<V>| x.is_some_and(|x| crate::of::is_a(&x, vt)); let call = matches!(name, "Fn" | "FnMut" | "FnOnce");
     // Rustc saw one of these become that.
-    let seen = || { let n = lent_fns(); let any = |g: &Reg| g.dyns.iter().any(|d| d.0 == name && (d.1)(v.clone()).is_some()); let r = local().map_or(false, |l| any(&l)) || any(&reg()); drop(lent_since(n)); r };
-    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name) || seen(), V::Ext(_) => return reg().unbox.iter().any(|b| b.0 == name && (b.1)(v)) || seen(), _ => return seen() };
+    let seen = || { let n = lent_fns(); let any = |g: &Reg| g.dyns.iter().any(|d| d.0 == name && right((d.1)(v.clone()))); let r = local().map_or(false, |l| any(&l)) || any(&reg()); drop(lent_since(n)); r };
+    let held = || { let n = lent_fns(); let r = reg().unbox.iter().any(|b| b.0 == name && (b.1)(v) && (!call || right((b.2)(v.clone())))); drop(lent_since(n)); r };
+    let key = match v { V::Ext(x) if !x.vt.key.is_empty() => x.vt.name(), V::D(d) => return current().implements(d.tid, name) || seen(), V::Ext(_) => return held() || seen(), _ => return seen() };
     let p = current();
     p.ty_id(key).map_or(false, |i| p.implements(i, name)) || seen()
 }
@@ -403,7 +406,7 @@ macro_rules! fits { ($t:ty; $v:expr, $r:expr) => { <$t as $crate::any::Shape>::f
 /// One call the app makes to compiled code, with concrete types.
 #[derive(Clone, Copy)]
 pub struct Shim { pub name: &'static str, pub args: &'static str, pub ret: &'static str, /** The whole return type. `!` for a function of ours: nothing in what it is given says which one it is. */ pub full: &'static str, pub n: usize, pub loose: bool, /** What its arguments are. */ pub fits: &'static [Fit], pub call: Native }
-impl Shim { fn fit(&self, a: &[V]) -> bool { a.iter().zip(self.fits).all(|(v, f)| match f { Fit::All => true, Fit::Is(t, by_ref) => fits_at(v, *by_ref, t), Fit::Grows(t) => grows(v) && fits_at(v, true, t), Fit::Fun => matches!(v, V::Clo(_) | V::FnP(_) | V::Ctor(..)), Fit::Item(k) => matches!(v, V::FnP(i) if current().fns.get(*i as usize).map_or(false, |f| f.key == *k)), Fit::Fmt => formatter_ok(v), Fit::Goes => matches!(v, V::It(_) | V::A(_)), Fit::By(f) => f(v) }) } }
+impl Shim { fn fit(&self, a: &[V]) -> bool { a.iter().zip(self.fits).all(|(v, f)| match f { Fit::All => true, Fit::Is(t, by_ref) => fits_at(v, *by_ref, t), Fit::There(t) => matches!(v, V::Ext(x) if x.leads_to(t.id)), Fit::Grows(t) => grows(v) && fits_at(v, true, t), Fit::Fun => matches!(v, V::Clo(_) | V::FnP(_) | V::Ctor(..)), Fit::Item(k) => matches!(v, V::FnP(i) if current().fns.get(*i as usize).map_or(false, |f| f.key == *k)), Fit::Fmt => formatter_ok(v), Fit::Goes => matches!(v, V::It(_) | V::A(_)), Fit::By(f) => f(v) }) } }
 impl Shim {
     /// Rustc said that it is this one. Then it will do, even if it does not look like it: an `"a".into()` is a text here,
     /// until somebody says that it is a `String`. But what is changed there has to be what it says.
@@ -414,7 +417,7 @@ impl Shim {
     }
 }
 /// What an argument has to be. `true`: something that points to one will do.
-pub enum Fit { All, Is(&'static Vt, bool), /** A `&mut Vec<u8>`: a `&mut [u8]` is none, though both are a list for us. */ Grows(&'static Vt), /** A function. */ Fun, /** This one. */ Item(&'static str), /** A `Formatter`. */ Fmt, /** Something to go over. */ Goes, By(fn(&V) -> bool) }
+pub enum Fit { All, Is(&'static Vt, bool), /** A `&mut Vec<u8>`: a `&mut [u8]` is none, though both are a list for us. */ Grows(&'static Vt), /** This very type, or what leads to one: nothing is made for it. */ There(&'static Vt), /** A function. */ Fun, /** This one. */ Item(&'static str), /** A `Formatter`. */ Fmt, /** Something to go over. */ Goes, By(fn(&V) -> bool) }
 #[derive(Default)]
 pub struct Reg { /** The wrappers of a generic function of ours, for the types that it is called with at one place. */ pub frames: HashMap<&'static str, fn(&mut Reg)>, /** What turns a `&mut` to something into a `&mut dyn Trait`: which one, does it fit, and where to put it. */ pub muts: Vec<(TypeId, fn(&V) -> bool, fn(&mut Args, *mut ()) -> Option<()>)>, /** Fields of types that are not ours, by name: where it is, and what. */ pub fields: HashMap<&'static str, Vec<(&'static str, TypeId, usize, &'static Vt)>>, /** A `static` inside of a function: its entry says where it is. */ pub known: std::collections::HashSet<&'static str>, /** Takes a parameter apart, and gives its variables. */ pub undo: HashMap<&'static str, fn(V) -> Option<Vec<V>>>, /** Generic functions of ours, compiled for some types. */ pub gens: HashMap<&'static str, Vec<Shim>>, /** Generic functions, and what their own wrappers are for: see `Entry::with`. And what has none. */ pub locals: HashMap<&'static str, (&'static [&'static str], &'static [&'static str])>, /** Types of ours that nobody can look into. */ pub closed: std::collections::HashSet<&'static str>, /** Types, and which variant of them, that can be looked into but not made. */ pub unmade: std::collections::HashSet<(&'static str, u32)>, /** For the `Me` of a patch. */ pub me: usize, /** Versions of functions that use what cannot be wrapped. */ pub stuck: Vec<(&'static str, u64)>, /** Functions that were compiled again: name, version. */ pub over: Vec<(&'static str, u64, Native)>, pub methods: HashMap<&'static str, Vec<Shim>>, pub statics: HashMap<&'static str, Vec<Shim>>, /** By name, then by path. */ pub consts: HashMap<&'static str, Vec<(&'static str, fn() -> V)>>, pub tries: Vec<Shim>, pub dyns: Vec<(&'static str, fn(V) -> Option<V>)>, /** `&dyn Trait` out of a `Box<dyn Trait>`: is it one, and what is in it. */ pub unbox: Vec<(&'static str, fn(&V) -> bool, fn(V) -> Option<V>)>, /** A value of ours in a `Box<dyn Trait>`. */ pub boxes: Vec<(&'static str, fn(V) -> Option<V>)>, /** Our functions as function pointers: name, type, value. */ /** Errors that can be made of a text. */ pub errors: Vec<(TypeId, fn(String) -> V)>, pub ptrs: Vec<(&'static str, &'static str, fn() -> V)>, pub fns: Vec<(&'static str, Native)>, pub entries: std::collections::HashSet<&'static str> }
 impl Reg {
@@ -1345,18 +1348,20 @@ impl Host for Auto {
     }
     fn call(&self, i: &mut In, path: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         // For this very place, if the wrappers here are those of this function.
+        // `Arc::new(f)` of an `F`, and that is a closure of ours: it stays one, as it does where its type is written.
+        if let ([V::Clo(_) | V::FnP(_) | V::Ctor(..)], "Box::new" | "Rc::new" | "Arc::new") = (&a[..], last_two(named(path.trim_start_matches(|c| c != '\n').trim_start()).0)) { return Some(Ok(a.remove(0))); }
         let path = match path.strip_prefix('~').and_then(|p| p.split_once('\n')) { Some((w, name)) => { if let Some(l) = local() { if l.statics.contains_key(format!("={w}").as_str()) { if let Some(r) = self.call_in(&l, i, &format!("={w}\n{name}"), a, h) { return Some(r); } } } name } None => path };
         if let Some(l) = local().filter(|_| !crate::sure::plain(h)) { if let Some(r) = self.call_in(&l, i, path, a, h) { return Some(r); } }
         self.call_in(&reg(), i, path, a, h)
     }
     fn bound_for(&self, i: &mut In, name: &str, r: &V) -> bool {
         let Some(l) = local() else { return false }; let Some(s) = l.methods.get(name).and_then(|l| l.first()) else { return false };
-        let ok = |v: &V| match s.fits.first() { Some(Fit::Is(t, by_ref)) => fits_at(v, *by_ref, t), Some(Fit::By(f)) => f(v), _ => true };
+        let ok = |v: &V| match s.fits.first() { Some(Fit::Is(t, by_ref)) => fits_at(v, *by_ref, t), Some(Fit::There(t)) => matches!(v, V::Ext(x) if x.leads_to(t.id)), Some(Fit::By(f)) => f(v), _ => true };
         // The same that `method_in` does with it.
         let v = if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) };
         ok(&v) || matches!(v, V::Ext(_)) && through(&v).map_or(false, |v| ok(&v))
     }
-    fn fits(&self, name: &str, v: &V) -> bool { let one = |r: &Reg| r.methods.get(name).map_or(false, |l| l.iter().any(|s| match s.fits.first() { Some(Fit::Is(t, _)) => matches!(v, V::Ext(x) if x.vt.id == t.id), _ => false })); local().map_or(false, |r| one(&r)) || one(&reg()) }
+    fn fits(&self, name: &str, v: &V) -> bool { let one = |r: &Reg| r.methods.get(name).map_or(false, |l| l.iter().any(|s| match s.fits.first() { Some(Fit::Is(t, _) | Fit::There(t)) => matches!(v, V::Ext(x) if x.vt.id == t.id), _ => false })); local().map_or(false, |r| one(&r)) || one(&reg()) }
     fn bound(&self, name: &str) -> bool { local().map_or(false, |r| r.methods.contains_key(name)) }
     fn method_bound(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> { local().and_then(|l| self.method_in(&l, i, r, name, a, h)) }
     fn method(&self, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
