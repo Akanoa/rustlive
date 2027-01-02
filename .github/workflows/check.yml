@@ -74,3 +74,20 @@ jobs:
         run: cargo build --release
       - name: Check
         run: ./std.sh
+  # The same functions, and nobody compiled them before: see new.sh.
+  new:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    name: new ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --release
+      - name: Check
+        run: ./new.sh 4 ${{ matrix.part }}

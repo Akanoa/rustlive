@@ -1,9 +1,8 @@
-# 1126 right, 124 refused, 10 slow
+# 1160 right, 89 refused, 11 slow
 # all at once: 2584 right, 7 slow
 right String::into_pressure_unit
 right String::into_weight_unit
 slow all at once: the_algorithms_rust@src/lib.rs backtracking::knight_tour::tests::test_knight_tour_8x8
-slow all at once: the_algorithms_rust@src/lib.rs dynamic_programming::word_break::tests::performance_stress_test_large_valid
 slow all at once: the_algorithms_rust@src/lib.rs graph::astar::tests::test_heuristic
 slow all at once: the_algorithms_rust@src/lib.rs math::elliptic_curve::tests::group_law
 slow all at once: the_algorithms_rust@src/lib.rs signal_analysis::yin::tests::test_harmonic_sines
@@ -57,12 +56,12 @@ refused big_integer::fast_factorial::fast_factorial
 right big_integer::fast_factorial::index
 right big_integer::multiply::is_valid_nonnegative
 right big_integer::multiply::multiply
-refused big_integer::poly1305::Poly1305::add_msg
+right big_integer::poly1305::Poly1305::add_msg
 refused big_integer::poly1305::Poly1305::clamp_r
 right big_integer::poly1305::Poly1305::default
-refused big_integer::poly1305::Poly1305::get_tag
+right big_integer::poly1305::Poly1305::get_tag
 refused big_integer::poly1305::Poly1305::new
-refused big_integer::poly1305::Poly1305::set_key
+right big_integer::poly1305::Poly1305::set_key
 right bit_manipulation::binary_coded_decimal::binary_coded_decimal
 right bit_manipulation::binary_count_trailing_zeros::binary_count_trailing_zeros
 right bit_manipulation::binary_count_trailing_zeros::binary_count_trailing_zeros_bitwise
@@ -125,11 +124,11 @@ right ciphers::base85::base85_to_10
 right ciphers::caesar::caesar
 right ciphers::caesar::shift_char
 right ciphers::chacha::chacha20
-refused ciphers::diffie_hellman::DiffieHellman::generate_public_key
-refused ciphers::diffie_hellman::DiffieHellman::generate_shared_key
-refused ciphers::diffie_hellman::DiffieHellman::get_private_key
-refused ciphers::diffie_hellman::DiffieHellman::is_valid_public_key
-refused ciphers::diffie_hellman::DiffieHellman::new
+right ciphers::diffie_hellman::DiffieHellman::generate_public_key
+right ciphers::diffie_hellman::DiffieHellman::generate_shared_key
+right ciphers::diffie_hellman::DiffieHellman::get_private_key
+right ciphers::diffie_hellman::DiffieHellman::is_valid_public_key
+right ciphers::diffie_hellman::DiffieHellman::new
 right ciphers::diffie_hellman::rand
 right ciphers::gronsfeld::gronsfeld_decrypt
 right ciphers::gronsfeld::gronsfeld_encrypt
@@ -224,7 +223,7 @@ right compression::move_to_front::move_to_front_encode
 right compression::peak_signal_to_noise_ratio::peak_signal_to_noise_ratio
 right compression::run_length_encoding::run_length_decode
 right compression::run_length_encoding::run_length_encode
-refused conversions::binary_to_decimal::binary_to_decimal
+right conversions::binary_to_decimal::binary_to_decimal
 right conversions::binary_to_hexadecimal::binary_to_hexadecimal
 right conversions::binary_to_octal::binary_to_octal
 right conversions::decimal_to_binary::decimal_to_binary
@@ -294,7 +293,7 @@ right data_structures::avl_tree::AVLNode::child_mut
 right data_structures::avl_tree::AVLNode::height
 right data_structures::avl_tree::AVLNode::rebalance
 right data_structures::avl_tree::AVLNode::rotate
-refused data_structures::avl_tree::AVLNode::update_height
+right data_structures::avl_tree::AVLNode::update_height
 right data_structures::avl_tree::AVLTree::contains
 right data_structures::avl_tree::AVLTree::from_iter
 right data_structures::avl_tree::AVLTree::insert
@@ -526,7 +525,7 @@ right dynamic_programming::fibonacci::matrix_power
 right dynamic_programming::fibonacci::memoized_fibonacci
 right dynamic_programming::fibonacci::nth_fibonacci_number_modulo_m
 right dynamic_programming::fibonacci::recursive_fibonacci
-refused dynamic_programming::fractional_knapsack::fractional_knapsack
+right dynamic_programming::fractional_knapsack::fractional_knapsack
 right dynamic_programming::integer_partition::partition
 right dynamic_programming::is_subsequence::is_subsequence
 right dynamic_programming::knapsack::generate_knapsack_matrix
@@ -539,14 +538,14 @@ right dynamic_programming::longest_common_substring::longest_common_substring
 right dynamic_programming::longest_continuous_increasing_subsequence::longest_continuous_increasing_subsequence
 right dynamic_programming::longest_increasing_subsequence::longest_increasing_subsequence
 right dynamic_programming::matrix_chain_multiply::matrix_chain_multiply
-refused dynamic_programming::maximal_square::maximal_square
+right dynamic_programming::maximal_square::maximal_square
 right dynamic_programming::maximum_subarray::maximum_subarray
 refused dynamic_programming::minimum_cost_path::minimum_cost_path
 right dynamic_programming::optimal_bst::optimal_search_tree
 right dynamic_programming::palindrome_partitioning::minimum_palindrome_partitions
-refused dynamic_programming::rod_cutting::rod_cut
+right dynamic_programming::rod_cutting::rod_cut
 right dynamic_programming::smith_waterman::score_function
-refused dynamic_programming::smith_waterman::smith_waterman
+right dynamic_programming::smith_waterman::smith_waterman
 right dynamic_programming::smith_waterman::traceback
 right dynamic_programming::snail::Direction::snail_move
 right dynamic_programming::snail::snail
@@ -649,7 +648,7 @@ right graph::ant_colony_optimization::City::distance_to
 right graph::ant_colony_optimization::ant_colony_optimization
 slow graph::astar::Candidate::cmp
 slow graph::astar::Candidate::partial_cmp
-refused graph::astar::astar
+slow graph::astar::astar
 right graph::bellman_ford::bellman_ford
 right graph::bipartite_matching::BipartiteMatching::add_edge
 right graph::bipartite_matching::BipartiteMatching::bfs
@@ -711,11 +710,11 @@ right graph::eulerian_path::EulerianPathSolver::has_eulerian_path
 right graph::eulerian_path::EulerianPathSolver::initialize_degrees
 right graph::eulerian_path::EulerianPathSolver::new
 right graph::eulerian_path::find_eulerian_path
-refused graph::floyd_warshall::floyd_warshall
+right graph::floyd_warshall::floyd_warshall
 right graph::ford_fulkerson::bfs
 right graph::ford_fulkerson::ford_fulkerson
 right graph::ford_fulkerson::validate_ford_fulkerson_input
-refused graph::graph_enumeration::enumerate_graph
+right graph::graph_enumeration::enumerate_graph
 right graph::heavy_light_decomposition::HeavyLightDecomposition::decompose
 right graph::heavy_light_decomposition::HeavyLightDecomposition::decompose_path
 right graph::heavy_light_decomposition::HeavyLightDecomposition::dfs
@@ -738,7 +737,7 @@ right graph::lowest_common_ancestor::LowestCommonAncestorOnline::new
 right graph::lowest_common_ancestor::LowestCommonAncestorOnline::num_parents
 right graph::minimum_spanning_tree::Edge::new
 right graph::minimum_spanning_tree::kruskal
-refused graph::page_rank::page_rank
+right graph::page_rank::page_rank
 right graph::prim::add_edge
 right graph::prim::prim
 refused graph::prim::prim_with_start
@@ -774,7 +773,7 @@ right greedy::stable_matching::stable_matching
 right greedy::stable_matching::woman_prefers_new_man
 right hashing::blake2b::add
 right hashing::blake2b::blake2
-refused hashing::blake2b::blake2b
+right hashing::blake2b::blake2b
 refused hashing::blake2b::bytes_to_word
 right hashing::blake2b::f
 right hashing::blake2b::g
@@ -881,27 +880,27 @@ refused machine_learning::support_vector_classifier::SVC::n_support_vectors
 right machine_learning::support_vector_classifier::SVC::new
 right machine_learning::support_vector_classifier::SVC::predict
 refused machine_learning::support_vector_classifier::SVC::solve_dual
-refused math::abs::abs
+right math::abs::abs
 right math::aliquot_sum::aliquot_sum
 slow math::amicable_numbers::amicable_pairs_under_n
 right math::area_of_polygon::area_of_polygon
 right math::area_under_curve::area_under_curve
 right math::armstrong_number::is_armstrong_number
 right math::average::histogram
-refused math::average::mean
-refused math::average::mean_of_two
+right math::average::mean
+right math::average::mean_of_two
 right math::average::median
-refused math::average::mode
-refused math::average::sum
+right math::average::mode
+right math::average::sum
 right math::baby_step_giant_step::baby_step_giant_step
 refused math::bell_numbers::MemTable::capacity
-refused math::bell_numbers::MemTable::get
-refused math::bell_numbers::MemTable::resize
+right math::bell_numbers::MemTable::get
+right math::bell_numbers::MemTable::resize
 right math::bell_numbers::MemTable::set
 refused math::bell_numbers::bell_number
-refused math::bell_numbers::n_choose_r
+right math::bell_numbers::n_choose_r
 right math::binary_exponentiation::binary_exponentiation
-refused math::binomial_coefficient::binom
+right math::binomial_coefficient::binom
 right math::catalan_numbers::init_catalan
 right math::ceil::ceil
 right math::chinese_remainder_theorem::chinese_remainder_theorem
@@ -929,7 +928,7 @@ right math::exponential_linear_unit::exponential_linear_unit
 right math::extended_euclidean_algorithm::extended_euclidean_algorithm
 right math::extended_euclidean_algorithm::update_step
 right math::factorial::factorial
-refused math::factorial::factorial_bigmath
+right math::factorial::factorial_bigmath
 right math::factorial::factorial_recursive
 right math::factors::factors
 right math::fast_fourier_transform::Complex64::add
@@ -970,7 +969,7 @@ right math::gcd_of_n_numbers::gcd_of_two_numbers
 right math::geometric_series::geometric_series
 right math::greatest_common_divisor::greatest_common_divisor_iterative
 right math::greatest_common_divisor::greatest_common_divisor_recursive
-refused math::greatest_common_divisor::greatest_common_divisor_stein
+right math::greatest_common_divisor::greatest_common_divisor_stein
 right math::huber_loss::huber_loss
 right math::infix_to_postfix::infix_to_postfix
 right math::interest::compound_interest
@@ -979,7 +978,7 @@ right math::interpolation::lagrange_polynomial_interpolation
 right math::interpolation::linear_interpolation
 right math::interquartile_range::find_median
 right math::interquartile_range::interquartile_range
-refused math::karatsuba_multiplication::_multiply
+right math::karatsuba_multiplication::_multiply
 right math::karatsuba_multiplication::multiply
 right math::karatsuba_multiplication::normalize
 right math::lcm_of_n_numbers::gcd_of_two_numbers
@@ -1004,7 +1003,7 @@ refused math::matrix_ops::Matrix::sub
 refused math::matrix_ops::Matrix::transpose
 right math::matrix_ops::Matrix::zero
 right math::mersenne_primes::is_mersenne_prime
-refused math::miller_rabin::big_miller_rabin
+right math::miller_rabin::big_miller_rabin
 right math::miller_rabin::check_prime_base
 right math::miller_rabin::miller_rabin
 right math::miller_rabin::modulo_power
@@ -1101,9 +1100,9 @@ right searching::binary_search::is_asc_arr
 right searching::binary_search::match_compare
 right searching::binary_search_recursive::binary_search_rec
 right searching::exponential_search::exponential_search
-refused searching::fibonacci_search::fibonacci_search
+right searching::fibonacci_search::fibonacci_search
 right searching::interpolation_search::interpolation_search
-refused searching::jump_search::jump_search
+right searching::jump_search::jump_search
 right searching::kth_smallest::_kth_smallest
 right searching::kth_smallest::kth_smallest
 refused searching::kth_smallest_heap::kth_smallest_heap
@@ -1134,7 +1133,7 @@ right sorting::bead_sort::bead_sort
 right sorting::binary_insertion_sort::_binary_search
 right sorting::binary_insertion_sort::binary_insertion_sort
 right sorting::bingo_sort::bingo_sort
-refused sorting::bingo_sort::max_min
+right sorting::bingo_sort::max_min
 right sorting::bitonic_sort::_bitonic_merge
 right sorting::bitonic_sort::_comp_and_swap
 right sorting::bitonic_sort::bitonic_sort
@@ -1267,3 +1266,4 @@ right string::z_algorithm::initialize_z_array_from_previous_match
 right string::z_algorithm::match_pattern
 right string::z_algorithm::match_with_z_array
 right string::z_algorithm::z_array
+slow all at once: the_algorithms_rust@src/lib.rs dynamic_programming::word_break::tests::performance_stress_test_large_valid

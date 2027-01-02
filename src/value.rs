@@ -417,6 +417,7 @@ pub fn far(v: V) -> V {
     if let V::Ext(x) = &v { x.far.set(true); if x.owner.as_ref().map_or(false, |o| lent_by(o)) && !x.shared && x.opens() && x.alone() { v.hold(); } } v
 }
 /// Where a value was moved out of, that is not in the place that we look at but behind a `Box`.
+/// Asking resets it, as with `vacant`: see `hole` for a question only.
 pub fn hollow(v: &V) -> bool { matches!(v, V::Ext(x) if vacant_in(x.ptr.get() as usize, x.vt.size)) }
 impl Drop for Ext { fn drop(&mut self) { if self.ptr.get().is_null() { self.gone(); return; } if let Some(m) = &self.mem { if m.part.get() && !m.own.get() && m.ptr.get() == self.ptr.get() && !std::thread::panicking() { self.rest(Some(self.home())); return; } } if !self.shared && self.knows() && !self.has_root() && !OLD.with(|o| o.get()) && (self.owner.is_some() || self.far.get() || !self.opens() || self.mem.as_ref().map_or(false, |m| m.own.get() && (Rc::strong_count(m) > 1 || m.left.get()))) && !std::thread::panicking() {
         // Its parts go with it, and what they were changed to is in memory then.

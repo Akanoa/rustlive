@@ -1,4 +1,4 @@
-# 182 right, 6 refused, 1 slow
+# 184 right, 4 refused, 1 slow
 # all at once: 311 right, 1 slow
 slow all at once: api@tests/api.rs deeply_nested_elements
 right char::is_xml_char
@@ -37,7 +37,7 @@ right lib::NamespaceIter::next
 right lib::NamespaceIter::size_hint
 right lib::Namespaces::exists
 right lib::Namespaces::get
-refused lib::Namespaces::push_ns
+right lib::Namespaces::push_ns
 right lib::Namespaces::push_ref
 right lib::Namespaces::shrink_to_fit
 right lib::Node::ancestors
@@ -108,7 +108,7 @@ right parse::LoopDetector::inc_references
 right parse::ParsingOptions::default
 right parse::TagNameSpan::new_null
 right parse::TextBuffer::clear
-refused parse::TextBuffer::finish
+right parse::TextBuffer::finish
 right parse::TextBuffer::is_empty
 right parse::TextBuffer::new
 right parse::TextBuffer::push_from_attr

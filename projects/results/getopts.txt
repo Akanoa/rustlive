@@ -1,4 +1,4 @@
-# 37 right, 2 refused
+# 38 right, 1 refused
 # all at once: 61 right
 right lib::Matches::free_trailing_start
 right lib::Matches::opt_count
@@ -32,7 +32,7 @@ right lib::Options::parsing_style
 right lib::Options::reqopt
 right lib::Options::short_usage
 right lib::Options::usage
-refused lib::Options::usage_items
+right lib::Options::usage_items
 right lib::Options::usage_with_format
 right lib::each_split_within
 right lib::find_opt

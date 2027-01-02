@@ -1,4 +1,4 @@
-# 1244 right, 48 refused, 8 slow
+# 1253 right, 39 refused, 8 slow
 # all at once: 167 right, 3 slow
 slow all at once: bigint@tests/bigint.rs test_signed_bytes_be_round_trip
 slow all at once: modpow@tests/modpow.rs bigint::test_modpow_big
@@ -194,7 +194,7 @@ refused bigint::BigInt::extended_gcd_lcm
 right bigint::BigInt::fmt
 right bigint::BigInt::fmt#2
 right bigint::BigInt::fmt#3
-refused bigint::BigInt::fmt#4
+right bigint::BigInt::fmt#4
 right bigint::BigInt::fmt@Display
 right bigint::BigInt::from@biguint::BigUint
 right bigint::BigInt::from@i128
@@ -571,7 +571,7 @@ right biguint::BigUint::bitxor#4
 right biguint::BigUint::bitxor_assign
 right biguint::BigUint::bitxor_assign#2
 right biguint::BigUint::capacity
-refused biguint::BigUint::cbrt
+right biguint::BigUint::cbrt
 right biguint::BigUint::checked_add
 right biguint::BigUint::checked_div
 right biguint::BigUint::checked_mul
@@ -624,7 +624,7 @@ right biguint::BigUint::div_mod_floor
 right biguint::BigUint::div_rem
 right biguint::BigUint::eq
 right biguint::BigUint::fmt
-refused biguint::BigUint::fmt#2
+right biguint::BigUint::fmt#2
 right biguint::BigUint::fmt#3
 right biguint::BigUint::fmt#4
 right biguint::BigUint::fmt@Display
@@ -648,7 +648,7 @@ right biguint::BigUint::from_str
 right biguint::BigUint::from_str_radix
 right biguint::BigUint::from_u128
 right biguint::BigUint::from_u64
-refused biguint::BigUint::gcd
+right biguint::BigUint::gcd
 right biguint::BigUint::gcd_lcm
 right biguint::BigUint::hash
 right biguint::BigUint::is_even
@@ -701,7 +701,7 @@ right biguint::BigUint::mul_assign#8
 right biguint::BigUint::new
 right biguint::BigUint::next_multiple_of
 right biguint::BigUint::normalize
-refused biguint::BigUint::nth_root
+right biguint::BigUint::nth_root
 right biguint::BigUint::one
 right biguint::BigUint::parse_bytes
 right biguint::BigUint::partial_cmp
@@ -830,8 +830,8 @@ right biguint::BigUint::to_be_bytes
 right biguint::BigUint::to_bigint
 right biguint::BigUint::to_bytes_be
 right biguint::BigUint::to_bytes_le
-refused biguint::BigUint::to_f32
-refused biguint::BigUint::to_f64
+right biguint::BigUint::to_f32
+right biguint::BigUint::to_f64
 right biguint::BigUint::to_i128
 right biguint::BigUint::to_i64
 right biguint::BigUint::to_le_bytes
@@ -904,13 +904,13 @@ right biguint::ntt::conv_base
 right biguint::ntt::mac3
 right biguint::ntt::mac3_two_primes
 right biguint::ntt::mac3_two_primes::pack_into
-refused biguint::ntt::mac3_u64
+right biguint::ntt::mac3_u64
 right biguint::ntt::ntt4_single_block
 right biguint::ntt::ntt6_single_block
 refused biguint::ntt::ntt_dif_dit
 right biguint::ntt::propagate_carry
 right biguint::power::modpow
-refused biguint::power::plain_modpow
+right biguint::power::plain_modpow
 right biguint::roots::fixpoint
 right biguint::roots::sqrt_rem
 refused biguint::shift::biguint_shl

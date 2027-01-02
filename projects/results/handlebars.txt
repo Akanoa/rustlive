@@ -1,4 +1,4 @@
-# 216 right, 31 refused
+# 225 right, 22 refused
 # all at once: 201 right
 right block::BlockContext::base_path
 right block::BlockContext::base_path_mut
@@ -64,7 +64,7 @@ right helpers::helper_extras::compare_json::cmp_nums
 refused helpers::helper_extras::json_eq
 refused helpers::helper_extras::len::call_inner
 right helpers::helper_if::IfHelper::call
-refused helpers::helper_log::LogHelper::call
+right helpers::helper_log::LogHelper::call
 refused helpers::helper_lookup::LookupHelper::call_inner
 right helpers::helper_raw::RawHelper::call
 right helpers::helper_with::WithHelper::call
@@ -84,7 +84,7 @@ right json::value::ScopedJson::as_json
 right json::value::ScopedJson::context_path
 right json::value::ScopedJson::from@Value
 right json::value::ScopedJson::is_missing
-refused json::value::ScopedJson::render
+right json::value::ScopedJson::render
 refused json::value::Value::is_truthy
 refused json::value::Value::render
 right json::value::as_string
@@ -107,11 +107,11 @@ refused registry::Registry::assert_render_template_ok
 right registry::Registry::clear_templates
 right registry::Registry::dev_mode
 right registry::Registry::gather_dev_mode_templates
-refused registry::Registry::get_decorator
+right registry::Registry::get_decorator
 right registry::Registry::get_escape_fn
 right registry::Registry::get_or_load_helper
 right registry::Registry::get_or_load_template
-refused registry::Registry::get_or_load_template_optional
+right registry::Registry::get_or_load_template_optional
 right registry::Registry::get_template
 right registry::Registry::has_helper
 refused registry::Registry::new
@@ -193,11 +193,11 @@ right render::RenderContext::set_indent_string
 right render::RenderContext::set_recursive_lookup
 right render::RenderContext::set_trailing_newline
 right render::RenderContext::unregister_local_helper
-refused render::call_helper_for_value
+right render::call_helper_for_value
 right render::do_escape
 right render::helper_exists
 right render::indent_aware_write
-refused render::render_helper
+right render::render_helper
 right sources::FileSource::load
 right sources::FileSource::new
 right support::str::StringWriter::into_string
@@ -223,7 +223,7 @@ right template::HelperTemplate::with_path
 right template::Parameter::as_name
 right template::Parameter::debug_name
 right template::Parameter::expand
-refused template::Parameter::expand_as_name
+right template::Parameter::expand_as_name
 right template::Subexpression::as_element
 right template::Subexpression::name
 right template::Subexpression::new
@@ -242,8 +242,8 @@ right template::Template::push_element
 right template::Template::raw_string
 right template::Template::remove_previous_whitespace
 right template::Template::render
-refused template::TemplateElement::eval
-refused template::TemplateElement::render
+right template::TemplateElement::eval
+right template::TemplateElement::render
 right template::TemplateOptions::name
 right util::copy_on_push_vec
 right util::extend

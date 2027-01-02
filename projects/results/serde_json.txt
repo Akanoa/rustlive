@@ -1,4 +1,4 @@
-# 434 right, 66 refused
+# 447 right, 53 refused
 # all at once: 114 right
 right String::eq
 right bool::eq
@@ -61,7 +61,7 @@ right de::Deserializer::parse_object_colon
 right de::Deserializer::parse_whitespace
 right de::Deserializer::peek
 right de::Deserializer::peek_error
-refused de::Deserializer::peek_invalid_type
+right de::Deserializer::peek_invalid_type
 right de::Deserializer::peek_or_null
 right de::Deserializer::scan_integer128
 refused de::MapAccess.next_key_seed::has_next_key
@@ -85,8 +85,8 @@ right de::StreamDeserializer::byte_offset
 right de::StreamDeserializer::next
 right de::StreamDeserializer::peek_end_of_value
 right de::UnitVariantAccess::new
-refused de::UnitVariantAccess::newtype_variant_seed
-refused de::UnitVariantAccess::tuple_variant
+right de::UnitVariantAccess::newtype_variant_seed
+right de::UnitVariantAccess::tuple_variant
 right de::UnitVariantAccess::unit_variant
 right de::UnitVariantAccess::variant_seed
 right de::VariantAccess::new
@@ -138,8 +138,8 @@ right map::Map::append
 right map::Map::clone
 right map::Map::deserialize_any
 refused map::Map::deserialize_any#2
-refused map::Map::deserialize_enum
-refused map::Map::deserialize_enum#2
+right map::Map::deserialize_enum
+right map::Map::deserialize_enum#2
 right map::Map::eq
 right map::Map::fmt@Debug
 right map::Map::get
@@ -337,8 +337,8 @@ refused value::Value::deserialize_bool
 refused value::Value::deserialize_bool#2
 right value::Value::deserialize_char
 right value::Value::deserialize_char#2
-refused value::Value::deserialize_enum
-refused value::Value::deserialize_enum#2
+right value::Value::deserialize_enum
+right value::Value::deserialize_enum#2
 refused value::Value::deserialize_f64
 refused value::Value::deserialize_f64#2
 refused value::Value::deserialize_i32
@@ -418,13 +418,13 @@ right value::de::SeqDeserializer::size_hint
 right value::de::SeqRefDeserializer::new
 right value::de::SeqRefDeserializer::next_element_seed
 right value::de::SeqRefDeserializer::size_hint
-refused value::de::VariantDeserializer::newtype_variant_seed
-refused value::de::VariantDeserializer::struct_variant
-refused value::de::VariantDeserializer::tuple_variant
+right value::de::VariantDeserializer::newtype_variant_seed
+right value::de::VariantDeserializer::struct_variant
+right value::de::VariantDeserializer::tuple_variant
 right value::de::VariantDeserializer::unit_variant
-refused value::de::VariantRefDeserializer::newtype_variant_seed
-refused value::de::VariantRefDeserializer::struct_variant
-refused value::de::VariantRefDeserializer::tuple_variant
+right value::de::VariantRefDeserializer::newtype_variant_seed
+right value::de::VariantRefDeserializer::struct_variant
+right value::de::VariantRefDeserializer::tuple_variant
 right value::de::VariantRefDeserializer::unit_variant
 right value::de::value.Value.deserialize::ValueVisitor::visit_bool
 right value::de::value.Value.deserialize::ValueVisitor::visit_f64

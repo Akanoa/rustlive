@@ -154,11 +154,11 @@ all do. In indexmap 131 of 140 passed and eight stopped halfway. Those work now.
 reasons were not about indexmap: in evalexpr, 52 functions had lost their wrappers in the same way.
 The ninth asks for an address.
 
-These are 24 projects now, at commit ffc77c4:
+These are 24 projects now, at commit 2913e35:
 
 | Project | Reached | Right | Compiled instead | Too slow |
 |---|---|---|---|---|
-| getopts | 39 | 37 | 2 | 0 |
+| getopts | 39 | 38 | 1 | 0 |
 | rust-ini | 90 | 75 | 15 | 0 |
 | mailparse | 80 | 80 | 0 | 0 |
 | yaml-rust2 | 186 | 179 | 7 | 0 |
@@ -168,21 +168,21 @@ These are 24 projects now, at commit ffc77c4:
 | semver | 62 | 47 | 15 | 0 |
 | pastel | 167 | 143 | 24 | 0 |
 | rust-csv | 297 | 280 | 17 | 0 |
-| roxmltree | 189 | 182 | 6 | 1 |
-| handlebars | 247 | 216 | 31 | 0 |
-| tera | 469 | 425 | 44 | 0 |
-| fancy-regex | 486 | 458 | 28 | 0 |
-| ron | 526 | 461 | 57 | 8 |
-| fend | 560 | 485 | 75 | 0 |
+| roxmltree | 189 | 184 | 4 | 1 |
+| handlebars | 247 | 225 | 22 | 0 |
+| tera | 469 | 433 | 36 | 0 |
+| fancy-regex | 486 | 460 | 26 | 0 |
+| ron | 526 | 470 | 56 | 0 |
+| fend | 560 | 486 | 74 | 0 |
 | similar | 449 | 376 | 63 | 10 |
-| minijinja | 986 | 824 | 159 | 3 |
-| algorithms | 1,260 | 1,126 | 124 | 10 |
+| minijinja | 986 | 833 | 151 | 2 |
+| algorithms | 1,260 | 1,160 | 89 | 11 |
 | exercism | 409 | 391 | 13 | 5 |
 | zero2prod | 70 | 53 | 17 | 0 |
-| serde_json | 500 | 434 | 66 | 0 |
-| num-bigint | 1,300 | 1,244 | 48 | 8 |
-| indexmap | 445 | 269 | 176 | 0 |
-| **all** | **9,182** | **8,141** | **996** | **45** |
+| serde_json | 500 | 447 | 53 | 0 |
+| num-bigint | 1,300 | 1,253 | 39 | 8 |
+| indexmap | 445 | 270 | 175 | 0 |
+| **all** | **9,182** | **8,239** | **906** | **37** |
 
 Nothing stops halfway, nothing starts over, and no result is wrong. "Compiled instead" is what is
 refused before it runs. The slow ones need more than 30 seconds, and more than twice what
@@ -199,7 +199,7 @@ the same 78 files with everything interpreted and in 40 random mixes, ripgrep pr
 Then there are edits like those at work: a condition the other way round, another number, a call
 less, a line that prints something. `projects/edits.py` makes them at random, runs all tests with
 rustlive and with plain cargo, and compares which ones fail. Every pull request does that 15
-times in each project. Of 345 edits, all give the same as with cargo, and 242 need no build.
+times in each project. Of 345 edits, all give the same as with cargo, and 246 need no build.
 
 This says nothing about all code. The next new project can still show something that none of these
 has: a plain `*p.n() += 5` once gave a wrong result, and all of these projects were fine.
@@ -210,6 +210,12 @@ type parameters. Of 17,293, 16,990 are right, 292 are refused and would be compi
 start over, and none is wrong. Another 7,728 change something behind a `&mut`, for 84 ways to get
 one: 7,252 are right, 476 are refused, and none is wrong. `./std.sh` runs them all, and so does
 every pull request.
+
+Most of what these call is compiled somewhere in the app. New code may be the first to call
+something, or to have a value of some type. `./new.sh` builds the app without all of that, and
+then lets the same functions come in as an edit. Three quarters of them run at once. The others
+wait for the compiler, because something is not compiled yet or because the interpreter is not
+sure. None of those that it was sure of may be wrong.
 
 ### actix-web + sqlx + Postgres
 
@@ -414,6 +420,7 @@ Interpreting each of the 524 alone, and running the 506 unit tests each time:
     ./target/release/rustlive watch-test demo/calc/src     # edit demo/calc/src/main.rs
     ./check.sh                                             # everything below, and more
     ./std.sh                                               # all of `std` in daily use, some minutes
+    ./new.sh 10 3                                          # a tenth of that, as edits with calls that nobody compiled yet
     python3 projects/run.py ron                            # a real project, function by function
     python3 projects/mix.py target/../deps/ron-1234 100    # a program with tests, in 100 random mixes
     python3 projects/edits.py ron 20                       # 20 random edits, the same as with plain cargo?

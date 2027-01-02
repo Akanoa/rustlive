@@ -1,4 +1,4 @@
-# 824 right, 159 refused, 3 slow
+# 833 right, 151 refused, 2 slow
 # all at once: 237 right, 1 slow
 right ()::check
 right ()::from_values
@@ -342,7 +342,7 @@ right filters::builtins::max
 right filters::builtins::min
 right filters::builtins::min_max
 refused filters::builtins::parse_float
-refused filters::builtins::push_lowercase_tail
+right filters::builtins::push_lowercase_tail
 right filters::builtins::push_titlecase
 right filters::builtins::reject
 right filters::builtins::replace_impl
@@ -550,7 +550,7 @@ right u64::from_value
 refused u64::try_from
 right usize::from_value
 refused usize::try_from
-refused utils::BTreeMapKeysDebug::fmt@Debug
+right utils::BTreeMapKeysDebug::fmt@Debug
 right utils::HtmlEscape::fmt@Display
 right utils::UndefinedBehavior::assert_iterable
 right utils::UndefinedBehavior::assert_value_not_undefined
@@ -559,13 +559,13 @@ right utils::UndefinedBehavior::is_true
 right utils::UndefinedBehavior::try_iter
 right utils::Unescaper::parse_hex_byte
 right utils::Unescaper::parse_octal_byte
-refused utils::Unescaper::parse_u16
+right utils::Unescaper::parse_u16
 right utils::Unescaper::push_char
-refused utils::Unescaper::push_u16
-refused utils::Unescaper::unescape
+right utils::Unescaper::push_u16
+right utils::Unescaper::unescape
 right utils::is_ascii_integer_str
 right utils::memchr
-slow utils::memchr_any
+right utils::memchr_any
 right utils::memstr
 right utils::needs_html_escaping
 right utils::safe_sort
@@ -598,7 +598,7 @@ right value::Value::as_str
 right value::Value::as_usize
 right value::Value::call
 right value::Value::call_method
-refused value::Value::check
+right value::Value::check
 refused value::Value::cmp
 right value::Value::default
 right value::Value::downcast_object
@@ -617,11 +617,11 @@ refused value::Value::from@BTreeMap
 right value::Value::from@BTreeMap#2
 right value::Value::from@BTreeMap#3
 right value::Value::from@BTreeMap#4
-refused value::Value::from@BTreeMap#5
+right value::Value::from@BTreeMap#5
 right value::Value::from@Cow#2
 right value::Value::from@HashMap#2
 right value::Value::from@HashMap#3
-refused value::Value::from@HashMap#4
+right value::Value::from@HashMap#4
 refused value::Value::from@HashMap#6
 right value::Value::from@HashSet
 right value::Value::from@Option

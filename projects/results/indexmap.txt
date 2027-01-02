@@ -1,4 +1,4 @@
-# 269 right, 176 refused
+# 270 right, 175 refused
 # all at once: 187 right
 refused Vec::eq
 refused Vec::eq#2
@@ -165,7 +165,7 @@ right map::IndexMap::new
 refused map::IndexMap::partition_point
 right map::IndexMap::pop
 right map::IndexMap::raw_entry_mut_v1
-refused map::IndexMap::replace_index
+right map::IndexMap::replace_index
 right map::IndexMap::reserve
 right map::IndexMap::retain
 right map::IndexMap::reverse

@@ -1,4 +1,4 @@
-# 485 right, 75 refused
+# 486 right, 74 refused
 # all at once: 1169 right, 2 slow
 right String::deserialize
 right Vec::serialize
@@ -535,7 +535,7 @@ right u8::serialize
 right units::builtin::lookup_default_unit
 right units::builtin::query_unit
 refused units::construct_prefixed_unit
-refused units::expr_unit
+right units::expr_unit
 right units::query_unit
 right units::query_unit_case_sensitive
 right units::query_unit_internal

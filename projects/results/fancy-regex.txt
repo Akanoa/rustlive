@@ -1,4 +1,4 @@
-# 458 right, 28 refused
+# 460 right, 26 refused
 # all at once: 809 right
 right String::as_bytes
 right String::is_char_boundary
@@ -26,7 +26,7 @@ right analyze::Analyzer::dfs_check_left_recursion
 right analyze::Analyzer::expr_can_terminate
 right analyze::Analyzer::group_can_terminate
 right analyze::Analyzer::in_lookaround
-refused analyze::Analyzer::visit
+right analyze::Analyzer::visit
 right analyze::Info::end_group
 right analyze::Info::is_literal_get_casei
 right analyze::Info::push_literal
@@ -94,7 +94,7 @@ right compile::Compiler::emit_literal_bytes
 right compile::Compiler::new_local
 right compile::Compiler::refers_to_group
 right compile::Compiler::try_casei_literal
-refused compile::Compiler::visit
+right compile::Compiler::visit
 right compile::DelegateBuilder::build
 right compile::DelegateBuilder::build_delegate
 right compile::DelegateBuilder::is_empty

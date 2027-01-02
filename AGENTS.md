@@ -68,6 +68,9 @@ Requires Rust 1.97 or 1.101. Uses `RUSTC_BOOTSTRAP` for unstable features (`spec
 # All of std in daily use
 ./std.sh
 
+# A tenth of it, as edits with calls that nobody compiled yet
+./new.sh 10 3
+
 # Memory safety (requires valgrind)
 ./memory.sh
 
