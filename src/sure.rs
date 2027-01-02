@@ -930,6 +930,8 @@ impl Cx<'_> {
         if l.iter().any(|s| s.kind == 'g') { return Err(what()); }
         let ret = || { let mut r: Vec<&str> = l.iter().map(|s| s.ret.as_str()).collect(); r.dedup(); if let [r] = r[..] { parse(r) } else { None } };
         if matches!(name, "write_str" | "write_char") && matches!(ty_name(behind(t)).as_str(), "Formatter" | "String") && self.own(t).is_none() { return Ok(Some(parse_quote!(Result<(), std::fmt::Error>))); }
+        // A list of ours has no room to spare.
+        if name == "capacity" && self.own(t).is_none() { return Err(what()); }
         // There is always one more of those.
         if name == "clone" && matches!(ty_name(behind(t)).as_str(), "Rc" | "Arc") && self.own(t).is_none() { return Ok(Some(behind(t).clone())); }
         // `cell.borrow()` has nothing to do with the trait of that name.
@@ -938,6 +940,7 @@ impl Cx<'_> {
         if let ("Rc" | "Arc" | "Box" | "Cow" | "Ref" | "RefMut" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard", None, false, Some(t)) = (ty_name(behind(t)).as_str(), self.own(t), matches!(name, "clone" | "to_owned" | "into_owned" | "to_mut" | "as_ref" | "as_mut" | "into" | "to_string" | "eq" | "ne" | "cmp" | "partial_cmp" | "deref" | "deref_mut") || l.iter().any(|s| matches!(s.kind, 'w' | 'f' | 'F' | 'i')), generic(behind(t), 0)) { return self.method(t, name, told); }
         // What it gives depends on who wants it.
         if matches!(name, "into" | "try_into" | "parse" | "collect" | "sum" | "product" | "unwrap_or_default" | "or_default" | "borrow" | "as_ref" | "as_mut") && !told { return match name { "as_ref" | "as_mut" if matches!(ty_name(t).as_str(), "Option" | "Result") => Ok(points_in(t, name == "as_mut")), "unwrap_or_default" if self.plain(t) && l.iter().any(|s| s.kind != 'g') => Ok(ret()), _ => Err(what()) }; }
+        if let (Some(i), Some(way)) = (self.own(t), match name { "cmp" => Some("Ord"), "partial_cmp" => Some("PartialOrd"), "eq" | "ne" => Some("PartialEq"), _ => None }) { let a = match &self.p.types[i as usize].src { Some(Item::Struct(s)) => &s.attrs[..], Some(Item::Enum(s)) => &s.attrs[..], _ => &[] }; if a.iter().any(|a| a.path().is_ident("derive") && crate::prog::idents(a.to_token_stream()).iter().any(|i| i == way)) && self.p.method(&self.p.types[i as usize].key, name).is_none() { return Ok(std_gives(t, name)); } }
         if let Some(i) = self.own(t) { if let Some(f) = self.p.method(&self.p.types[i as usize].key, name) { return Ok(self.result(f, Some(t), &[])); } if matches!(name, "clone" | "to_owned") { return Ok(Some(behind(t).clone())); } }
         if l.iter().any(|s| matches!(s.kind, 'w' | 'f' | 'F' | 'i')) { return Ok(std_gives(t, name).or_else(ret)); }
         if self.own(t).is_none() && self.plain(t) && M::of(name) != M::Other { return Ok(std_gives(t, name)); }
@@ -1025,7 +1028,7 @@ impl Cx<'_> {
         // `let n: Rc<u8> = Rc::new(1);`
         if let ("new", [x]) = (name.as_str(), &mut a[..]) { if let Some(w) = self.wanted.borrow().get(&start(p)).filter(|w| ty_name(w) == s[s.len() - 2]).and_then(|w| generic(w, 0)) { *x = both(x, w); } }
         if a.is_empty() || a.iter().any(vague) { return None; }
-        let l = self.book.uses(name, &name_of(&a[0])); let mut l = l.iter().filter(|x| matches!(x.kind, 'w' | 'i') && { let p = short_path(&x.path); p == full || short && p.starts_with("std::") && p.ends_with(&format!("::{full}")) } && x.params.len() == a.len() && x.params.iter().zip(&a).all(|(x, a)| parse(x).is_some_and(|x| alike(&x, a))));
+        let l = self.book.uses(name, &name_of(&a[0])); let mut l = l.iter().filter(|x| matches!(x.kind, 'w' | 'i') && { let p = match x.path.strip_prefix('<').and_then(|p| Some((p.split_once(" as ")?.0, p.rsplit_once(">::")?.1))) { /* `<usize as TryFrom<i128>>::try_from` */ Some((t, f)) if !t.contains('<') => format!("{t}::{f}"), _ => short_path(&x.path) }; p == full || short && p.starts_with("std::") && p.ends_with(&format!("::{full}")) } && x.params.len() == a.len() && x.params.iter().zip(&a).all(|(x, a)| parse(x).is_some_and(|x| alike(&x, a))));
         let x = l.next()?; if l.any(|o| o.ret != x.ret || o.path != x.path) { None } else { Some(x.clone()) }
     }
     fn called(&self, c: &ExprCall, p: &ExprPath, args: &[Option<Type>]) -> std::result::Result<Option<Type>, String> {
@@ -1041,6 +1044,8 @@ impl Cx<'_> {
         match (t, f) {
             ("String", "from") if known(0).is_some_and(|t| matches!(ty_name(behind(&t)).as_str(), "str" | "String" | "char")) => return Ok(Some(parse_quote!(String))),
             // A box is what is in it. What that may be is asked where it is used.
+            // `str::len(s)` is `s.len()`.
+            ("str" | "String" | "Vec" | "Option" | "Result", f) if !args.is_empty() && inherent(f) && known(0).is_some_and(|a| { let n = ty_name(behind(&a)); n == t || n == "String" && t == "str" }) => if let Some(a) = known(0) { return self.method(&a, f, false); },
             ("Box", "new") => { let t = known(0).unwrap_or_else(|| parse_quote!(_)); return Ok(Some(parse_quote!(Box<#t>))); }
             ("Vec" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque", "new" | "with_capacity") => return Ok(parse_str(t).ok()),
             ("Vec" | "HashSet" | "BTreeSet" | "VecDeque", "from") => if let Some(e) = known(0).and_then(|a| match &a { Type::Array(a) => Some((*a.elem).clone()), a if ty_name(a) == "Vec" && !matches!(a, Type::Reference(_)) => generic(a, 0).cloned(), _ => None }) { let h = quote::format_ident!("{t}"); return Ok(Some(parse_quote!(#h<#e>))); },
@@ -1083,7 +1088,7 @@ impl Cx<'_> {
         if let [n] = &s[..] { if let Some((t, v)) = self.brought(n) { return Ok(self.filled(t, v, args)); } }
         if s[0] == "Self" { if let Some(t) = self.f.self_ty.as_ref().and_then(|k| self.p.ty_id(k)) { let x = &self.p.types[t as usize]; if let Some(v) = match &s[1..] { [] if !x.is_enum => Some(0), [n] if x.is_enum => x.variants.iter().position(|v| v.name == *n), _ => None } { return Ok(self.filled(t, v, args)); } } }
         if end.starts_with(|c: char| c.is_uppercase()) { if let Some(t) = if s.len() > 1 { self.p.type_at(&self.f.scope, &s[..s.len() - 1]) } else { None }.or_else(|| self.p.type_at(&self.f.scope, &s)).or_else(|| self.p.resolve_ty(&self.f.scope, &s[0])) { let x = &self.p.types[t as usize]; let v = if x.is_enum { x.variants.iter().position(|v| v.name == *end) } else { Some(0) }; return Ok(match v { Some(v) if x.src.is_some() => self.filled(t, v, args), _ => parse_str(&x.key).ok() }); } }
-        if s.len() > 1 { if let Some(t) = self.p.type_at(&self.f.scope, &s[..s.len() - 1]).or_else(|| if s.len() == 2 { if s[0] == "Self" { self.f.self_ty.as_ref().and_then(|k| self.p.ty_id(k)) } else { self.p.resolve_ty(&self.f.scope, &s[0]) } } else { None }) { if let Some(f) = self.p.method(&self.p.types[t as usize].key, end) { return told(self.result(f, None, args)); } } }
+        if s.len() > 1 { if let Some(t) = self.p.type_at(&self.f.scope, &s[..s.len() - 1]).or_else(|| if s.len() == 2 { if s[0] == "Self" { self.f.self_ty.as_ref().and_then(|k| self.p.ty_id(k)) } else { self.p.resolve_ty(&self.f.scope, &s[0]) } } else { None }) { if let Some(f) = self.p.method(&self.p.types[t as usize].key, end) { if other(f) { return Err(format!("{name}(..)")); } if !std_first(self.p, f, &s) { return told(self.result(f, None, args)); } } } }
         if let ("String" | "Vec" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "VecDeque", "new" | "with_capacity" | "from") = (s[0].as_str(), end) { if end != "from" || s[0] == "String" { let t = format_ident_(&s[0]); return Ok(parse_str(&t).ok()); } }
         Err(format!("{name}(..)"))
     }
@@ -1433,7 +1438,7 @@ fn std_gives(t: &Type, name: &str) -> Option<Type> {
     let elem = match b { Type::Slice(s) => Some((*s.elem).clone()), Type::Array(s) => Some((*s.elem).clone()), _ => a.clone() };
     Some(match name {
         "is_some" | "is_none" | "is_ok" | "is_err" | "is_empty" | "contains" | "contains_key" | "starts_with" | "ends_with" | "is_some_and" | "is_none_or" | "is_ok_and" | "is_err_and" | "any" | "all" | "is_alphabetic" | "is_numeric" | "is_alphanumeric" | "is_whitespace" | "is_uppercase" | "is_lowercase" | "is_ascii_digit" | "eq" | "ne" | "exists" => parse_quote!(bool),
-        "len" | "count" | "capacity" => parse_quote!(usize),
+        "len" | "count" => parse_quote!(usize),
         "to_string" => parse_quote!(String), "to_ascii_lowercase" | "to_ascii_uppercase" if n == "char" || n == "u8" => b.clone(), "to_lowercase" | "to_uppercase" if n == "char" => parse_quote!(Iterator<char>),
         "to_lowercase" | "to_uppercase" | "repeat" | "replace" | "replacen" | "to_ascii_lowercase" | "to_ascii_uppercase" if n == "str" || n == "String" => parse_quote!(String),
         "replace" | "take" | "insert" if n == "Option" => { let a = a?; if name == "insert" { parse_quote!(&mut #a) } else { parse_quote!(Option<#a>) } }
