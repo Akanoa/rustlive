@@ -48,6 +48,11 @@ mkdir -p $T/away/src; printf '[package]\nname = "away"\nversion = "0.1.0"\nediti
 printf 'use std::collections::BTreeMap;\n#[derive(Debug, Default)] pub struct Word { pub n: u32 }\npub fn count(t: &str) -> BTreeMap<String, Word> { let mut m: BTreeMap<String, Word> = BTreeMap::new(); for w in t.split(\x27 \x27) { m.entry(w.to_string()).or_default().n += 1; } m }\n' > $T/away/src/words.rs
 for m in "mod words; fn main() { println!(\"{:?}\", words::count(\"a b a\")); }" "fn main() {}" "mod words; fn main() { println!(\"{:?}\", words::count(\"a b a\")); }"; do echo "$m" > $T/away/src/main.rs; $R hybrid $T/away build > $T/away.b 2>&1; done
 B=$T/away/target/rustlive/target/debug/away; [ "$(LIVE_ERRORS=$T/away.e LIVE=only:words::count LIVE_QUIET=1 $B)" = '{"a": Word { n: 2 }, "b": Word { n: 1 }}' ] && ! grep -q "^again" $T/away.e 2>/dev/null && ! grep -q "words::" $T/away/target/rustlive/crates/away/rejected.txt && echo "a module, out and in: ok" || { wrong "a module, out and in"; tail -5 $T/away.b; cat $T/away.e $T/away/target/rustlive/crates/away/rejected.txt; }
+# Code that is the first to use something: it gives the right result, or it waits for the compiler (which has no time here).
+mkdir -p $T/fresh/src $T/none; touch $T/none/busy; printf '[package]\nname = "fresh"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > $T/fresh/Cargo.toml
+rustc --edition 2021 -A warnings fresh.rs -o $T/fresh.bin && $T/fresh.bin > $T/fresh.n; sed '/^pub fn .*}$/s/ {.*/ { unimplemented!() }/' fresh.rs > $T/fresh/src/main.rs; $R hybrid $T/fresh build > $T/fresh.b 2>&1; cp fresh.rs $T/fresh/src/main.rs
+LIVE_PATCH=$T/none LIVE_UNSURE=$T/fresh.u LIVE_QUIET=1 $T/fresh/target/rustlive/target/debug/fresh > $T/fresh.r 2> $T/fresh.t; grep -v 'Err("not implemented")' $T/fresh.r > $T/fresh.i; n=$(grep -c . $T/fresh.i); grep -vxFf $T/fresh.n $T/fresh.i > $T/fresh.d
+[ $n -ge 20 ] && [ ! -s $T/fresh.d ] && echo "never compiled before: $n of $(grep -c . $T/fresh.n) at once: ok" || { wrong "never compiled before"; cat $T/fresh.d; tail -5 $T/fresh.b $T/fresh.t; }
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
 alone() { # DIR AT_LEAST [ONE_IN: so many may be refused, or 5]

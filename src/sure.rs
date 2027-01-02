@@ -595,6 +595,17 @@ impl Cx<'_> {
         }
         // `for x in list`, where `list` is a `&mut Vec<u8>`.
         for n in self.now.nodes.iter().filter(|n| n.kind == 'e') { if let Some(Type::Reference(TypeReference { mutability: Some(_), .. })) = n.expr.as_ref().and_then(|e| self.type_of(e)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "into_iter".into(), params: vec![], ret: "std::slice::IterMut<_>".into(), end: n.end, which: None })); } }
+        // What does something else for these: `remove` of a `VecDeque` gives an `Option`, and what comes out of a `&mut Vec` is lent as well.
+        for n in self.now.nodes.iter().filter(|n| n.kind == 'm' && matches!(&*n.name, "remove" | "into_iter" | "flatten")) {
+            let Some(Expr::MethodCall(m)) = &n.expr else { continue }; let Some(t) = self.type_of(&m.receiver) else { continue }; let lent = |t: &Type| matches!(t, Type::Reference(TypeReference { mutability: Some(_), .. }));
+            let (path, on, ret) = match &*n.name {
+                "remove" if ty_name(&self.leads(&t)) == "VecDeque" => ("std::collections::VecDeque::<_>::remove", "&mut std::collections::VecDeque<_>", "std::option::Option<_>"),
+                "into_iter" if lent(&t) && matches!(behind(&t), Type::Slice(_) | Type::Array(_)) | matches!(ty_name(&t).as_str(), "Vec" | "VecDeque") => ("into_iter", "&mut std::vec::Vec<_>", "std::slice::IterMut<_>"),
+                "flatten" if self.item(&t).is_some_and(|t| lent(&t)) => ("flatten", "std::slice::IterMut<_>", "_"), _ => continue,
+            };
+            let mut params = vec![on.to_string()]; if n.name == "remove" { params.push("usize".into()); }
+            k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: path.into(), params, ret: ret.into(), end: n.end, which: None }));
+        }
         self.fields(&mut k); self.steps(&mut k);
         let open = no_copies(self.f); self.moves(&mut k, &open); self.wides(&mut k); k.bigs = self.facts.bigs.clone();
         for (i, d) in self.now.decls.iter().enumerate() { if let Some(t) = self.decl_type(i) { if lent(&t, &open) || has_mut(&t) { k.refs.insert(d.at); } if !is_num(&t) && has_num(&t) { k.shapes.insert(d.at, t.clone()); } if is_num(&t) { k.nums.insert(d.at, t); } else if is_mut(&t) { k.muts.insert(d.at); } else if is_own(&t) { k.own.insert(d.at); } } }
