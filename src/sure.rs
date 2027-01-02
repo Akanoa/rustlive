@@ -440,8 +440,10 @@ pub struct Known { /** Generic functions of ours that something new calls, and w
 pub fn known(p: &Prog, f: &FnE) -> Known {
     let Some(book) = p.book.clone() else { return Known::default() };
     let facts = book.facts(&f.key); let caps = facts.vars.iter().map(|v| &v.0).filter(|n| n.starts_with(|c: char| c.is_uppercase())).cloned().collect();
+    // A function in a function. rustc has told nothing about it, so it is as new as anything else.
+    let inner = f.built.is_none() && !book.has(&f.key);
     // As it was built: every place is where it was.
-    if f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
+    if !inner && f.built.as_ref().map_or(true, |b| *b.1 == *f.body) {
         let new = read(&f.body); let mut k = Known { caps, moves: facts.moves.clone(), wides: facts.wides.clone(), bigs: facts.bigs.clone(), ..Known::default() };
         for n in &new.nodes { if let Some(s) = facts.at(n) { k.calls.insert((n.at, n.end), s); } else if is_star(n) && facts.plain(n) { k.plain.insert((n.at, n.end)); } }
         let open = no_copies(f);
@@ -450,7 +452,7 @@ pub fn known(p: &Prog, f: &FnE) -> Known {
         if new.nodes.iter().any(|n| n.kind == '.') { theirs(p, f, &book, &facts, new, &mut k); }
         return k;
     }
-    let (was, now) = (read(&f.built.as_ref().unwrap().1), read(&f.body));
+    let (was, now) = (f.built.as_ref().map(|b| read(&b.1)).unwrap_or_default(), read(&f.body));
     let mut c = Cx { p, f, same: false, book: &book, facts: &facts, was, now, off: HashSet::new(), found: HashMap::new(), types: Default::default(), deep: Default::default(), wanted: Default::default(), told: Default::default(), into: Default::default(), asks: Default::default() };
     Known { caps, ..c.run() }
 }
@@ -609,7 +611,14 @@ impl Cx<'_> {
             let Some(Expr::MethodCall(m)) = &n.expr else { continue }; let Some(t) = self.type_of(&m.receiver) else { continue };
             if let (Err(_), Ok(Some(w))) = (self.method(&t, &n.name, m.turbofish.is_some()), self.method_at(&t, m)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: n.name.clone(), params: vec![t.to_token_stream().to_string()], ret: w.to_token_stream().to_string(), end: n.end, which: None })); }
         }
+        for n in self.now.nodes.iter().filter(|n| n.kind == 'p') { let Some(Expr::Call(c)) = &n.expr else { continue }; let Expr::Path(p) = &*c.func else { continue }; if k.calls.contains_key(&(n.at, n.end)) || self.call(p, &[]).is_ok() { continue; } let a: Vec<Option<Type>> = c.args.iter().map(|a| self.type_of(a)).collect(); if let Some(x) = self.same_call(c, p, &a) { k.calls.insert((n.at, n.end), x); } }
         for n in self.now.nodes.iter().filter(|n| n.kind == 'p' && n.name.ends_with("Default::default")) { if let Some(w) = self.wanted.borrow().get(&n.at).filter(|w| self.makes_default(w)) { k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: "default".into(), params: vec![], ret: w.to_token_stream().to_string(), end: n.end, which: None })); } }
+        // `(**list).clone()` is a new list, and no second `Arc` to the same one.
+        for n in self.now.nodes.iter().filter(|n| n.kind == 'm' && matches!(&*n.name, "clone" | "to_owned")) {
+            let Some(Expr::MethodCall(m)) = &n.expr else { continue }; let Some(t) = self.type_of(&m.receiver) else { continue }; let t = behind(&t); let Type::Path(p) = t else { continue }; if p.qself.is_some() || p.path.segments.is_empty() { continue; }
+            let on = t.to_token_stream().to_string().replace(' ', ""); let on = if on.contains("::") && p.path.segments.len() > 1 { on } else { format!("std::{on}") };
+            k.calls.entry((n.at, n.end)).or_insert_with(|| Rc::new(Site { kind: 'i', path: format!("<{on} as std::clone::Clone>::{}", n.name), params: vec![format!("&{on}")], ret: on.clone(), end: n.end, which: None }));
+        }
         // What does something else for these: `remove` of a `VecDeque` gives an `Option`, and what comes out of a `&mut Vec` is lent as well.
         for n in self.now.nodes.iter().filter(|n| n.kind == 'm' && matches!(&*n.name, "remove" | "into_iter" | "flatten")) {
             let Some(Expr::MethodCall(m)) = &n.expr else { continue }; let Some(t) = self.type_of(&m.receiver) else { continue }; let lent = |t: &Type| matches!(t, Type::Reference(TypeReference { mutability: Some(_), .. }));
@@ -649,7 +658,7 @@ impl Cx<'_> {
     /// Where a `deref_mut` was called before, it is now. For something new, only rustc can tell.
     fn steps(&self, k: &mut Known) {
         fn alike(o: &Place, n: &Place) -> bool { o.text == n.text && o.changes == n.changes && o.given == n.given }
-        let steps = steps_of(self.f, self.facts); let (was, now) = (places(&self.f.built.as_ref().unwrap().1), places(&self.f.body));
+        let steps = steps_of(self.f, self.facts); let (was, now) = (self.f.built.as_ref().map(|b| places(&b.1)).unwrap_or_default(), places(&self.f.body));
         for (i, n) in now.iter().enumerate() {
             let l: Vec<&Place> = was.iter().filter(|o| alike(o, n)).collect();
             let at = |o: &Place| steps.get(&(o.at, o.end)); let of = |o: &Place| at(o).map_or(vec![], |l| l.iter().map(|s| s.of.as_str()).collect::<Vec<_>>());
@@ -923,6 +932,10 @@ impl Cx<'_> {
         if matches!(name, "write_str" | "write_char") && matches!(ty_name(behind(t)).as_str(), "Formatter" | "String") && self.own(t).is_none() { return Ok(Some(parse_quote!(Result<(), std::fmt::Error>))); }
         // There is always one more of those.
         if name == "clone" && matches!(ty_name(behind(t)).as_str(), "Rc" | "Arc") && self.own(t).is_none() { return Ok(Some(behind(t).clone())); }
+        // `cell.borrow()` has nothing to do with the trait of that name.
+        if name == "borrow" && ty_name(behind(t)) == "RefCell" && l.iter().any(|s| matches!(s.kind, 'w' | 'i')) { return Ok(ret()); }
+        // What is behind a pointer or in a guard: `shared.borrow_mut().push(x)`.
+        if let ("Rc" | "Arc" | "Box" | "Cow" | "Ref" | "RefMut" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard", None, false, Some(t)) = (ty_name(behind(t)).as_str(), self.own(t), matches!(name, "clone" | "to_owned" | "into_owned" | "to_mut" | "as_ref" | "as_mut" | "into" | "to_string" | "eq" | "ne" | "cmp" | "partial_cmp" | "deref" | "deref_mut") || l.iter().any(|s| matches!(s.kind, 'w' | 'f' | 'F' | 'i')), generic(behind(t), 0)) { return self.method(t, name, told); }
         // What it gives depends on who wants it.
         if matches!(name, "into" | "try_into" | "parse" | "collect" | "sum" | "product" | "unwrap_or_default" | "or_default" | "borrow" | "as_ref" | "as_mut") && !told { return match name { "as_ref" | "as_mut" if matches!(ty_name(t).as_str(), "Option" | "Result") => Ok(points_in(t, name == "as_mut")), "unwrap_or_default" if self.plain(t) && l.iter().any(|s| s.kind != 'g') => Ok(ret()), _ => Err(what()) }; }
         if let Some(i) = self.own(t) { if let Some(f) = self.p.method(&self.p.types[i as usize].key, name) { return Ok(self.result(f, Some(t), &[])); } if matches!(name, "clone" | "to_owned") { return Ok(Some(behind(t).clone())); } }
@@ -969,6 +982,8 @@ impl Cx<'_> {
                     Expr::If(i) => { self.tail(&i.then_branch, t); if let Some((_, e)) = &i.else_branch { self.want(e, t); } }
                     Expr::Match(m) => for a in &m.arms { self.want(&a.body, t); },
                     Expr::Call(c) if matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "default")) => { self.1.entry(start(&*c.func)).or_insert_with(|| t.clone()); }
+                    // `Rc::new(x)`, where an `Rc<T>` is wanted.
+                    Expr::Call(c) if c.args.len() == 1 && matches!(&*c.func, Expr::Path(p) if p.path.segments.len() > 1 && p.path.segments.last().is_some_and(|s| s.ident == "new") && p.path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == ty_name(t))) => if let ("Box" | "Rc" | "Arc" | "RefCell" | "Cell" | "Mutex" | "RwLock", false, Some(x)) = (ty_name(t).as_str(), matches!(t, Type::Reference(_)), generic(t, 0).cloned()) { self.1.entry(start(&*c.func)).or_insert_with(|| t.clone()); self.want(&c.args[0], &x); },
                     Expr::Call(c) => if let (Expr::Path(p), [x]) = (&*c.func, &c.args.iter().collect::<Vec<_>>()[..]) { let n = p.path.get_ident().map(|i| i.to_string()).unwrap_or_default(); let i = match (n.as_str(), ty_name(t).as_str()) { ("Some", "Option") | ("Ok", "Result") => 0, ("Err", "Result") => 1, _ => return }; if let Some(t) = generic(t, i).cloned() { self.want(x, &t); } },
                     Expr::Tuple(x) => if let Type::Tuple(t) = t { for (e, t) in x.elems.iter().zip(&t.elems) { self.want(e, t); } },
                     _ => {}
@@ -1001,6 +1016,18 @@ impl Cx<'_> {
         l.iter().any(|s| s.params.len() == have.len() + 1 && have.iter().zip(&s.params[1..]).all(|(h, p)| h.as_ref().map_or(p.contains("{closure@"), |h| could(h, &flat(p)))))
     }
     /// The same for `path(..)`.
+    /// Somewhere in the crate there is the same call, for the same types: `Rc::new(Point { .. })`.
+    fn same_call(&self, _: &ExprCall, p: &ExprPath, args: &[Option<Type>]) -> Option<Rc<Site>> {
+        let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect(); if s.len() < 2 || p.qself.is_some() { return None; } let name = s.last()?; let full = self.p.spelled(&self.f.scope, &s);
+        // `Rc`, by way of a `use tools::*`. If it was one of ours, we would know.
+        let short = full.split("::").count() == 2 && self.p.resolve_ty(&self.f.scope, &s[s.len() - 2]).map_or(true, |i| self.p.types[i as usize].src.is_none());
+        let mut a: Vec<Type> = args.iter().cloned().collect::<Option<_>>()?;
+        // `let n: Rc<u8> = Rc::new(1);`
+        if let ("new", [x]) = (name.as_str(), &mut a[..]) { if let Some(w) = self.wanted.borrow().get(&start(p)).filter(|w| ty_name(w) == s[s.len() - 2]).and_then(|w| generic(w, 0)) { *x = both(x, w); } }
+        if a.is_empty() || a.iter().any(vague) { return None; }
+        let l = self.book.uses(name, &name_of(&a[0])); let mut l = l.iter().filter(|x| matches!(x.kind, 'w' | 'i') && { let p = short_path(&x.path); p == full || short && p.starts_with("std::") && p.ends_with(&format!("::{full}")) } && x.params.len() == a.len() && x.params.iter().zip(&a).all(|(x, a)| parse(x).is_some_and(|x| alike(&x, a))));
+        let x = l.next()?; if l.any(|o| o.ret != x.ret || o.path != x.path) { None } else { Some(x.clone()) }
+    }
     fn called(&self, c: &ExprCall, p: &ExprPath, args: &[Option<Type>]) -> std::result::Result<Option<Type>, String> {
         // `let add = |a, b| a + b; add(1, 2)`
         if let Some(i) = p.path.get_ident() { let s = i.span().start(); let at = (s.line, s.column + 1); if let Some(d) = self.now.decls.iter().filter(|d| in_scope(d, &i.to_string(), at)).max_by_key(|d| d.at) { return Ok(if let From_::Init(Expr::Closure(c)) = &d.from { self.type_of(&c.body) } else { None }); } }
@@ -1024,6 +1051,7 @@ impl Cx<'_> {
             (t, "from") if num(t) && known(0).is_some_and(|a| is_plain(&a)) => return Ok(parse_str(t).ok()),
             ("char", "from") if known(0).is_some_and(|a| is_plain(&a)) => return Ok(Some(parse_quote!(char))), ("char", "from_u32" | "from_digit") => return Ok(Some(parse_quote!(Option<char>))),
             ("Display" | "Debug", "fmt") if known(0).is_some_and(|t| self.plain(&t)) => return Ok(Some(parse_quote!(Result<(), std::fmt::Error>))),
+            ("Rc" | "Arc", "clone") => if let Some(t) = known(0).filter(|a| ty_name(behind(a)) == t) { return Ok(Some(behind(&t).clone())); },
             ("iter", "once") => if let Some(t) = known(0) { return Ok(Some(parse_quote!(Iterator<#t>))); }, ("iter", "repeat") => if let Some(t) = known(0) { return Ok(Some(parse_quote!(Iterator<#t>))); },
             _ => {}
         }
@@ -1038,14 +1066,17 @@ impl Cx<'_> {
             if let Some(i) = on { if self.comes_from(i, known(0).as_ref()) { return Ok(self.bare(&self.p.types[i as usize])); } }
         }
         // rustc saw this very one, for the same type.
-        if let Some(t) = known(0) { let name = s.last().unwrap(); let l = self.book.uses(name, &name_of(&t)); if let [x] = l.iter().filter(|x| { let n: Vec<&str> = x.path.split("::<").collect(); let p = crate::sure::short_path(&x.path); x.params.len() == args.len() && flat(&x.params[0]) == flat(&t.to_token_stream().to_string()) && p == full && !n.is_empty() }).collect::<Vec<_>>()[..] { if matches!(x.kind, 'w' | 'i') { return Ok(parse(&x.ret)); } } }
-        let _ = c; old
+        if let Some(x) = self.same_call(c, p, args) { return Ok(parse(&x.ret)); }
+        old
     }
     fn call(&self, p: &ExprPath, args: &[Option<Type>]) -> std::result::Result<Option<Type>, String> {
         let s: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
         let name = s.join("::");
         // `Table::new()`: a table of what? There may be compiled ones for several types, and only who uses it knows.
         let told = |t: Option<Type>| if t.as_ref().is_some_and(|t| self.own(t).is_some() && crate::prog::idents(t.to_token_stream()).iter().any(|i| i == "_")) { Err(format!("{name}(..), without a word of which type it is for")) } else { Ok(t) };
+        // `usize::try_from(n)`, where there is one of ours for a `Value`, and that of `std` for all else.
+        let other = |f: u32| { let x = &self.p.fns[f as usize]; matches!(s.last().unwrap().as_str(), "from" | "try_from") && x.imp.as_ref().is_some_and(|i| i.1.is_some()) && x.self_ty.as_ref().is_some_and(|t| !self.p.has(t)) && !x.sig.inputs.first().is_some_and(|a| if let (FnArg::Typed(t), Some(Some(a))) = (a, args.first()) { alike(&seen(self.p, &x.scope, &t.ty), a) } else { false }) };
+        if self.p.resolve_fn(&self.f.scope, &s).is_some_and(other) { return Err(format!("{name}(..)")); }
         if let Some(f) = self.p.resolve_fn(&self.f.scope, &s).filter(|f| !std_first(self.p, *f, &s)) { return told(self.result(f, None, args)); }
         // A type of ours with something in it: `Some(..)`, `Shape::Circle(..)`.
         if let [n] = &s[..] { if let Some((t, v)) = self.brought(n) { return Ok(self.filled(t, v, args)); } }
@@ -1250,6 +1281,23 @@ impl Cx<'_> {
         }
     }
 }
+/// The same type, whether it is a `Vec` or a `std::vec::Vec`.
+pub fn alike(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Paren(a), b) => alike(&a.elem, b), (a, Type::Paren(b)) => alike(a, &b.elem), (Type::Group(a), b) => alike(&a.elem, b), (a, Type::Group(b)) => alike(a, &b.elem),
+        (Type::Reference(a), Type::Reference(b)) => a.mutability.is_some() == b.mutability.is_some() && alike(&a.elem, &b.elem), (Type::Slice(a), Type::Slice(b)) => alike(&a.elem, &b.elem),
+        (Type::Tuple(a), Type::Tuple(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| alike(a, b)),
+        (Type::Path(p), Type::Path(q)) if p.qself.is_none() && q.qself.is_none() => {
+            let name = |p: &TypePath| { let l: Vec<String> = p.path.segments.iter().map(|s| s.ident.to_string()).collect(); if matches!(l[0].as_str(), "std" | "core" | "alloc") { l.last().unwrap().clone() } else { l.join("::").trim_start_matches("crate::").to_string() } }; if name(p) != name(q) { return false; }
+            let of = |p: &TypePath| -> Vec<Type> { match &p.path.segments.last().unwrap().arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
+            let (a, b) = (of(p), of(q)); a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| alike(a, b))
+        }
+        (Type::Path(_) | Type::Reference(_) | Type::Tuple(_) | Type::Slice(_), _) | (_, Type::Path(_) | Type::Reference(_) | Type::Tuple(_) | Type::Slice(_)) => false,
+        (a, b) => flat(&a.to_token_stream().to_string()) == flat(&b.to_token_stream().to_string()),
+    }
+}
+/// All of these, where `args` is a list as the wrappers have it.
+pub fn alike_all(l: &[String], args: &str) -> bool { let Ok(Type::Tuple(t)) = parse_str::<Type>(&format!("({args},)")) else { return false }; t.elems.len() == l.len() && t.elems.iter().zip(l).all(|(a, b)| parse(b).is_some_and(|b| alike(a, &b))) }
 /// Something in there is still open.
 fn vague(t: &Type) -> bool { crate::prog::idents(t.to_token_stream()).iter().any(|i| matches!(i.as_str(), "_" | "Int__" | "Float__")) || matches!(behind(t), Type::Path(p) if matches!(ty_name(t).as_str(), "Vec" | "VecDeque" | "HashMap" | "BTreeMap" | "HashSet" | "BTreeSet" | "Option") && p.path.segments.last().unwrap().arguments.is_empty()) }
 /// What the one leaves open is as in the other, if they are of the same kind.
@@ -1280,6 +1328,11 @@ fn seen(p: &Prog, module: &str, t: &Type) -> Type {
         let mut t = p.unfold(module, t); if deep > 8 { return t; }
         // `fmt::Result` and `io::Result<T>` leave out what goes wrong.
         if let Type::Path(l) = &t { if l.qself.is_none() && l.path.segments.last().is_some_and(|s| s.ident == "Result") { let s: Vec<String> = l.path.segments.iter().map(|s| s.ident.to_string()).collect(); match p.spelled(module, &s).as_str() { "std::fmt::Result" => return parse_quote!(Result<(), std::fmt::Error>), "std::io::Result" => if let Some(a) = generic(&t, 0) { let a = all(p, module, a, deep + 1); return parse_quote!(Result<#a, std::io::Error>); }, _ => {} } } }
+        // `slice::Iter<T>`, after a `use std::slice;`
+        if let Type::Path(l) = &mut t { if l.qself.is_none() && l.path.leading_colon.is_none() && p.type_at(module, &l.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>()).is_none_or(|i| p.types[i as usize].src.is_none() && !p.types[i as usize].kin) {
+            let s: Vec<String> = l.path.segments.iter().map(|s| s.ident.to_string()).collect(); let full = p.spelled(module, &s);
+            if s[0] != "std" && full.starts_with("std::") && full.ends_with(s.last().unwrap().as_str()) { if let Ok(mut q) = parse_str::<Path>(&full) { if let (Some(a), Some(b)) = (q.segments.last_mut(), l.path.segments.last()) { a.arguments = b.arguments.clone(); } l.path = q; } }
+        } }
         match &mut t {
             Type::Reference(r) => *r.elem = all(p, module, &r.elem, deep + 1), Type::Slice(r) => *r.elem = all(p, module, &r.elem, deep + 1), Type::Array(r) => *r.elem = all(p, module, &r.elem, deep + 1), Type::Paren(r) => *r.elem = all(p, module, &r.elem, deep + 1),
             Type::Tuple(l) => for x in l.elems.iter_mut() { *x = all(p, module, x, deep + 1); },

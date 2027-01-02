@@ -398,6 +398,14 @@ fn imports(t: &UseTree, at: String, out: &mut HashMap<String, String>) {
         UseTree::Glob(_) => {}
     }
 }
+/// The same path, seen from inside of a function, which is one level deeper to us.
+fn from_within(t: &mut UseTree) {
+    match t {
+        UseTree::Path(p) if p.ident == "self" => p.ident = Ident::new("super", p.ident.span()),
+        UseTree::Path(p) if p.ident == "super" => { let inner = UseTree::Path(p.clone()); *p.tree = inner; }
+        UseTree::Group(g) => g.items.iter_mut().for_each(from_within), _ => {}
+    }
+}
 /// `use std::collections::HashMap as Map` gives something that everybody knows another name. Here
 /// it gets back its own, at the same place in the source.
 fn spell_out(f: &mut File, theirs: &dyn Fn(&[String]) -> bool) {
@@ -1083,7 +1091,8 @@ impl Prog {
         let same = |a: &Item, b: &Item| title_of(a).is_some() && title_of(a) == title_of(b) && a != b;
         let items: Vec<Item> = u.1.iter().filter(|i| !u.1.iter().any(|o| same(i, o))).cloned().collect();
         let scope = if own { format!("{module}::{}", key.strip_prefix(&format!("{module}::")).unwrap_or(&key).replace("::", ".")) } else { module.to_string() };
-        for u in u.0 { self.item(&scope, Item::Use(u)); }
+        // In there, `self` and `super` are still about the module that it is in: `use self::Kind::*;`.
+        for mut u in u.0 { from_within(&mut u.tree); self.item(&scope, Item::Use(u)); }
         for i in items { self.item(&scope, i); }
         self.imp = imp; self.of_trait = of_trait;
         // The same method from another `impl` of this type is another function.

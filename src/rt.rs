@@ -932,17 +932,22 @@ fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
     crate::prog::added(&built, &text[file], &f.module[m.len()..]).1
 }
 /// Why this edit, which could be tried, may take a compiler after all.
-fn doubtful(p: &Prog, i: usize, g: &Reg) -> Option<String> {
+fn doubtful(p: &Prog, i: usize, g: &Reg) -> Option<String> { doubtful_in(p, i, g, &mut vec![]) }
+fn doubtful_in(p: &Prog, i: usize, g: &Reg, seen: &mut Vec<usize>) -> Option<String> {
+    if seen.contains(&i) { return None; } seen.push(i);
     let mut k = crate::sure::known(p, &p.fns[i]); if !k.unsure.is_empty() { return Some(k.unsure.swap_remove(0)); }
     for (f, a) in &k.asks {
         // There is a compiled version for just these types. For others it runs interpreted, and that has to work as well.
         let f = *f as usize; let key = &*p.fns[f].key;
-        if g.gens.get(key).is_some_and(|l| l.iter().any(|s| s.full != "!" && crate::sure::flat(s.args) == crate::sure::flat(&a.join(",")))) { continue; }
+        if g.gens.get(key).is_some_and(|l| l.iter().any(|s| s.full != "!" && crate::sure::alike_all(a, s.args))) { continue; }
         if p.fns[f].native.get().is_some() { continue; }
         if let Err(e) = check_for(p, f, g, &mut vec![(i, true)], Sight::default()) { return Some(format!("calls {key}, maybe for a type that it was not compiled for: {e}")); }
-        if p.book.as_ref().is_some_and(|b| b.facts(key).sites().any(|s| s.kind == '?' && crate::sure::last(&s.path) == "write_fmt")) { return Some(format!("calls {key}, which writes into something of a type that only its caller knows")); }
+        if p.book.as_ref().is_some_and(|b| b.facts(key).sites().any(|s| s.kind == '?' && matches!(crate::sure::last(&s.path), "write_fmt" | "write_str" | "write_char"))) { return Some(format!("calls {key}, which writes into something of a type that only its caller knows")); }
     }
-    None
+    // Functions in this one, which are never compiled for themselves.
+    let Some(b) = &p.book else { return None }; let mut l = vec![];
+    walk(&lower_fn(p, &p.fns[i]).body, &mut |n| if let N::Call(f, ..) = n { let f = *f as usize; if p.fns[f].native.get().is_none() && !b.has(&p.fns[f].key) && !l.contains(&f) { l.push(f); } });
+    l.into_iter().find_map(|f| doubtful_in(p, f, g, seen).map(|w| format!("calls {}: {w}", p.fns[f].key)))
 }
 /// The compiled new version of this function, if it needs one and there is one. An
 /// error if there is not: why it needs one, or nothing if it cannot have one.
