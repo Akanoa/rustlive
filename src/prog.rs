@@ -1103,6 +1103,8 @@ impl Prog {
                 f.body = Rc::new(body);
                 f.sig = sig;
                 *f.code.borrow_mut() = None;
+                // It has items of its own now, or none any more.
+                f.scope = scope;
             }
             return id;
         }

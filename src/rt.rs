@@ -464,11 +464,10 @@ fn pick<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>) -> Opt
 fn pick_of<'a>(name: &str, l: &'a [Shim], a: &[V], want: Option<&syn::Type>, this: impl Fn(&Shim) -> bool) -> Option<&'a Shim> {
     // `x.into()` means different things depending on who receives it. Never guess:
     // what we do ourselves then keeps the value as it is, and that fits any of them.
-    let (exact, want) = crate::sure::parts(want);
+    let (exact, want) = crate::sure::parts(want); let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
     let ok = |s: &&Shim| this(s) && (s.n == ANY || s.n == a.len()) && exact.as_ref().map_or(true, |x| s.n == ANY || crate::sure::could(x, &crate::sure::flat_args(s.args))) && s.fit(a);
     // Rustc said which one, by the types of its arguments.
-    if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { return Some(s); } }
-    let turns = matches!(name, "into" | "try_into" | "parse" | "as_ref" | "as_mut" | "borrow");
+    if let Some(x) = &exact { let m: Vec<&Shim> = l.iter().filter(ok).filter(|s| *crate::sure::flat_args(s.args) == **x).collect(); if m.len() > 1 { if let Some(w) = want { let full = crate::prog::norm(w); if let Some(s) = m.iter().find(|s| s.full == full) { return Some(s); } } } if let [s] = m[..] { if !turns || want.is_none_or(|w| { let short = hint(Some(w)).unwrap(); short == "?" || s.ret == short || s.full == crate::prog::norm(w) }) { return Some(s); } } }
     let only = |s: &'a Shim| if l.iter().any(|o| (turns || o.args == s.args) && o.full != s.full && ok(&o)) { None } else { Some(s) };
     if let Some(w) = want {
         let (short, full) = (hint(Some(w)).unwrap(), crate::prog::norm(w));
@@ -914,6 +913,8 @@ fn sync(l: &mut Live) {
         f.over.set(false);
         if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{}: new version compiled", full(&k)), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
+        // For tests: what is not certain waits, as it does with a compiler at hand.
+        let r = r.and_then(|_| match std::env::var_os("LIVE_SURE").and_then(|_| crate::sure::known(p, f).unsure.first().cloned()) { Some(w) => Err(format!("does something new: {w}")), None => Ok(()) });
         match r { Ok(()) => { f.live.set(true); runs(&k); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (crate::sure::known(p, f).unsure.first(), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
