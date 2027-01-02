@@ -235,7 +235,7 @@ fn real() -> i32 {
     let mut seen: HashMap<PathBuf, rustlive::Stamp> = HashMap::new();
     for f in &list {
         if let Some(s) = stamp(f) { seen.insert(f.clone(), s); }
-        match parse(f) { Ok(Some(t)) => p.load(&module(&root, f), t), Ok(None) => {} Err(e) => { eprintln!("{e}"); return 1; } }
+        p.file = Rc::new(f.clone()); match parse(f) { Ok(Some(t)) => p.load(&module(&root, f), t), Ok(None) => {} Err(e) => { eprintln!("{e}"); return 1; } }
     }
     if let Goal::Call(e) = &goal { p.load("__call", syn::parse_file(&format!("fn __call() {{ println!(\"{{:?}}\", {e}); }}")).expect("bad --call")); }
     p.finish();
@@ -253,7 +253,7 @@ fn real() -> i32 {
         let mut bad = false;
         for f in &dirty {
             if let Some(s) = stamp(f) { seen.insert(f.clone(), s); }
-            match parse(f) { Ok(Some(t)) => Rc::get_mut(&mut i.p).unwrap().load(&module(&root, f), t), Ok(None) => {} Err(e) => { eprintln!("{e}"); bad = true; } }
+            match parse(f) { Ok(Some(t)) => { let p = Rc::get_mut(&mut i.p).unwrap(); p.file = Rc::new(f.clone()); p.load(&module(&root, f), t) } Ok(None) => {} Err(e) => { eprintln!("{e}"); bad = true; } }
         }
         if bad { continue; }
         let changed = Rc::get_mut(&mut i.p).unwrap().finish();

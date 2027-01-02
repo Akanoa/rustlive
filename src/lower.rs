@@ -223,22 +223,26 @@ pub fn lower_fn(p: &Prog, f: &FnE) -> Code {
     let texts = f.sig.inputs.iter().enumerate().filter(|a| matches!(a.1, FnArg::Typed(t) if matches!(&*t.ty, Type::Reference(r) if matches!(&*r.elem, Type::Path(p) if p.path.is_ident("str"))))).map(|a| a.0 as u32).collect();
     Code { small, texts, mine, nslots: l.n as usize, coerce, pats, body, ret: ret.as_ref().and_then(int_ty) }
 }
+/// `src/main.rs`, or `crates/web/src/main.rs` in a workspace: what `file!()` says.
+fn from_root(f: &std::path::Path) -> String { f.ancestors().find(|d| d.join("Cargo.lock").exists()).and_then(|d| f.strip_prefix(d).ok()).unwrap_or(f).display().to_string() }
 /// What `stringify!` makes of this: the text as it is, with one space where there are more. `None`: where rustc would leave one out, or put one in.
-fn written(t: proc_macro2::TokenStream) -> Option<String> {
+fn written(t: proc_macro2::TokenStream) -> Option<String> { spelled_out(t, false) }
+/// `any`: as it is there, with one space wherever there is something between two words.
+fn spelled_out(t: proc_macro2::TokenStream, any: bool) -> Option<String> {
     use proc_macro2::TokenTree as T;
-    fn go(t: proc_macro2::TokenStream, end: &mut Option<proc_macro2::LineColumn>, out: &mut String) -> Option<()> {
+    fn go(t: proc_macro2::TokenStream, end: &mut Option<proc_macro2::LineColumn>, out: &mut String, any: bool) -> Option<()> {
         for t in t {
             let (s, e) = (t.span().start(), t.span().end());
-            if end.map_or(false, |e| e != s) { if matches!(&t, T::Punct(p) if matches!(p.as_char(), ',' | ';' | '.')) || matches!(&t, T::Group(_)) || out.ends_with(['(', '[', '$', '#', '!']) { return None; } out.push(' '); }
+            if end.map_or(false, |e| e != s) { if !any && (matches!(&t, T::Punct(p) if matches!(p.as_char(), ',' | ';' | '.')) || matches!(&t, T::Group(_)) || out.ends_with(['(', '[', '$', '#', '!'])) { return None; } out.push(' '); }
             match t {
-                T::Group(g) => { let (a, z) = match g.delimiter() { proc_macro2::Delimiter::Parenthesis => ('(', ')'), proc_macro2::Delimiter::Bracket => ('[', ']'), _ => return None }; out.push(a); *end = Some(g.span_open().end()); go(g.stream(), end, out)?; if *end != Some(g.span_close().start()) { return None; } out.push(z); }
+                T::Group(g) => { let (a, z) = match g.delimiter() { proc_macro2::Delimiter::Parenthesis => ('(', ')'), proc_macro2::Delimiter::Bracket => ('[', ']'), proc_macro2::Delimiter::Brace if any => ('{', '}'), _ => return None }; out.push(a); *end = Some(g.span_open().end()); go(g.stream(), end, out, any)?; if *end != Some(g.span_close().start()) { if !any { return None; } out.push(' '); } out.push(z); }
                 t => out.push_str(&t.to_string()),
             }
             *end = Some(e);
         }
         Some(())
     }
-    let mut out = String::new(); go(t, &mut None, &mut out)?; Some(out)
+    let mut out = String::new(); go(t, &mut None, &mut out, any)?; Some(out)
 }
 pub fn lower_global(p: &Prog, g: &Global) -> (N, usize) {
     let mut l = Lw { cow: false, bigs: Default::default(), shapes: Default::default(), wides: Default::default(), moves: Default::default(), refs: Default::default(), own: Default::default(), caps: vec![], iters: Default::default(), numbers: vec![], part: false, parts: 0, nums: Default::default(), muts: Default::default(), plain: Default::default(), steps: Default::default(), known: Default::default(), at: vec![], key: "", p, scopes: vec![vec![]], n: 0, me: g.self_ty.clone(), module: &g.module, open: vec![], assoc: None, mine: false, same: false, ret: None, loops: vec![], nl: 0, in_or: 0 };
@@ -1297,6 +1301,19 @@ impl<'p> Lw<'p> {
                 let pre = match name.as_str() { "unreachable" => "internal error: entered unreachable code", "todo" => "not yet implemented", "unimplemented" => "not implemented", _ => "" };
                 self.format(k, dst, l, pre)
             }
+            // `[src/main.rs:3:5] x = 7`, and it is the `7` again.
+            "dbg" => {
+                let Ok(l) = list() else { return bad(&name) }; let at = crate::sure::start(&m.path); let spec = |arg, lit: String| Spec { arg, lit, debug: true, alt: true, plus: false, zero: false, fill: ' ', align: ' ', width: None, prec: None, kind: ' ' };
+                let place = format!("[{}:{}:{}]", self.p.fnames.get(self.key).map_or_else(String::new, |f| from_root(&self.p.fns[*f as usize].file)), at.0, at.1);
+                if l.is_empty() { return N::Format(FK::Eprintln, None, vec![spec(None, place + "\n")], vec![]); }
+                let mut all: Vec<N> = l.iter().map(|e| {
+                    self.scopes.push(vec![]); let v = self.e(e, h.filter(|_| l.len() == 1)); let s = self.slot(); self.bind("dbg!", s, false);
+                    let said = spelled_out(quote::ToTokens::to_token_stream(e), true).unwrap_or_default();
+                    let said = N::Format(FK::Eprintln, None, vec![spec(Some(0), format!("{place} {said} = ")), spec(None, "\n".into())], vec![N::Local(s)]);
+                    self.scopes.pop(); N::Block(vec![N::LetSlot(s, bx(v), None), said], Some(bx(N::Local(s))))
+                }).collect();
+                if all.len() == 1 { all.remove(0) } else { N::Data(TUPLE, 0, all) }
+            }
             "ensure" => {
                 let Ok(l) = list() else { return bad(&name) };
                 let mut l: Vec<Expr> = l.into_iter().collect();
@@ -1359,14 +1376,14 @@ impl<'p> Lw<'p> {
                 let msg = if l.is_empty() { None } else { Some(bx(self.format(FK::Str, None, l, ""))) };
                 N::Assert(c, txt, msg)
             }
-            "assert_eq" | "assert_ne" | "debug_assert_eq" => {
+            "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => {
                 let Ok(l) = list() else { return bad(&name) };
                 let mut l: Vec<Expr> = l.into_iter().collect();
                 if l.len() < 2 { return bad(&name); }
                 let (a, b) = (bx(self.look(&l[0])), bx(self.look(&l[1])));
                 l.drain(..2);
                 let msg = if l.is_empty() { None } else { Some(bx(self.format(FK::Str, None, l, ""))) };
-                N::AssertEq(a, b, name != "assert_ne", msg)
+                N::AssertEq(a, b, !name.ends_with("_ne"), msg)
             }
             _ => bad(&name),
         }

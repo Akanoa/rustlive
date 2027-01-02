@@ -1264,7 +1264,11 @@ impl Gen {
                 None => next(),
             };
             match line {
-                Some(l) => { if !soft { place(Some(&l.id)); } { let n = &mut self.notes.borrow_mut()[at_]; *n = Note { kind: 'w', id: l.id.clone(), soft, local: lid.clone().or_else(|| n.local.take()), frame: n.frame.take() }; } if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
+                Some(l) => {
+                    // `decode_utf16(once(c))` is not a `DecodeUtf16<Once<u16>>` if that `once` comes from us, and somebody will ask it for the next one.
+                    let mut of = c.ret.clone(); for p in c.params.iter().filter(|p| l.code.contains("any::goes_over::<") && p.starts_with("std::") && we_make(p)) { if let Some(t) = self.item_of(p) { of = of.replace(p.as_str(), &format!("std::vec::IntoIter<{t}>")); } }
+                    if of != c.ret && !self.vague(c, &n.generics) { if let Some(t) = clean(&of, &n, false).and_then(|t| syn::parse_str::<Type>(&t).ok()) { let l = Self::next_of(&t); if seen.insert(l.id.clone()) { nc += 1; out.push(l); } } }
+                    if !soft { place(Some(&l.id)); } { let n = &mut self.notes.borrow_mut()[at_]; *n = Note { kind: 'w', id: l.id.clone(), soft, local: lid.clone().or_else(|| n.local.take()), frame: n.frame.take() }; } if seen.insert(l.id.clone()) { nc += 1; out.push(l); } }
                 None => if !soft { place(None); } else if lid.is_some() { let n = &mut self.notes.borrow_mut()[at_]; *n = Note { kind: '?', id: String::new(), soft, local: lid.clone().or_else(|| n.local.take()), frame: n.frame.take() }; }
             }
         }

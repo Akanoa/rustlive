@@ -40,6 +40,11 @@ impl Source for Fixed { fn call(&self) -> Result<String, String> { Ok(self.0.int
 pub fn helpers() -> HashMap<&'static str, std::sync::Arc<dyn Helper>> { let mut m: HashMap<&'static str, std::sync::Arc<dyn Helper>> = HashMap::new(); m.insert("name", std::sync::Arc::new(Name)); m.insert("twice", std::sync::Arc::new(Twice(std::sync::Arc::new(Name)))); m }
 pub fn render(m: &HashMap<&'static str, std::sync::Arc<dyn Helper>>, l: &[(&str, usize)], names: &[String]) -> Result<(String, u32, usize), String> { let mut out = String::new(); let mut c = Ctx { names, seen: 0 }; let mut n = 0; for (k, i) in l { let h = m.get(k).ok_or("no such helper")?; n += h.call(*i, &mut c, &mut out)?.len() + h.first() as usize; out.push(' '); } Ok((out, c.seen, n)) }
 pub fn sources(l: &[Box<dyn Source>]) -> (usize, Vec<String>) { (l.iter().map(|s| s.len()).sum(), l.iter().filter_map(|s| s.call().ok()).collect()) }
+// What everybody puts in to have a look.
+#[derive(Debug, Clone, PartialEq)] pub struct Seen { pub n: u32, pub names: Vec<String> }
+pub fn looked(l: Vec<u32>) -> (u32, Seen) { dbg!(); let x = dbg!(l.len() * 2) + 1; let (a, b) = dbg!(x as u32, &l[0]); debug_assert_ne!(a, 0, "never {}", a); let s = dbg!(Seen { n: a + b, names: vec!["{}".into()] }); let l = dbg!(l); if dbg!(l.iter().any(|x| *x > 2)) { (dbg!(s.n, ).pow(2), s) } else { (0, s) } }
+// An iterator of ours goes into one of `std` that only compiled code has.
+pub fn utf16(c: u16, next: Option<u16>) -> Option<char> { match next { None => match char::decode_utf16(once(c)).next() { Some(Ok(c)) => Some(c), _ => None }, Some(n) => match char::decode_utf16(once(c).chain(once(n))).next() { Some(Ok(c)) => Some(c), _ => None } } }
 // What is known of a number.
 pub fn limits() -> (i32, i32, u32, u32, f64, f32, char) { (f64::MAX_EXP, f32::MIN_EXP, f64::MANTISSA_DIGITS, f32::DIGITS + f64::RADIX, f64::MIN_POSITIVE, f32::MIN_POSITIVE, if f64::MAX_10_EXP > 300 { char::MAX } else { char::REPLACEMENT_CHARACTER }) }
 #[cfg(test)]
@@ -51,6 +56,8 @@ mod tests {
     #[test] fn variants() { assert_eq!([part(".."), part("."), part("/"), part("a")].map(|c| format!("{c:?}")), ["ParentDir", "CurDir", "RootDir", "Normal(\"a\")"]); assert_eq!(cleaned("/a/./b/../../../c"), ["/", "..", "c"]); }
     #[test] fn threads() { assert_eq!((deeper(4), deeper(2), depth()), (1, 5, (7, 3, 6))); std::thread::spawn(|| assert_eq!(depth(), (1, 1, 0))).join().unwrap(); assert_eq!((reset(), depth()), (3, (1, 0, 0))); }
     #[test] fn without_a_type() { let names = ["ab".to_string(), "c".to_string()]; let m = helpers(); assert_eq!(render(&m, &[("name", 1), ("twice", 0)], &names), Ok(("c ab-ab ".to_string(), 3, 6))); assert_eq!(render(&m, &[("twice", 5)], &names), Err("no 5".into())); assert_eq!(render(&m, &[("x", 5)], &names), Err("no such helper".into())); assert_eq!(sources(&[Box::new(Fixed("abc")), Box::new(Fixed(""))]), (3, vec!["abc".to_string(), String::new()])); }
+    #[test] fn surrogates() { assert_eq!((utf16(97, None), utf16(0xD83D, Some(0xDE00)), utf16(0xD83D, None)), (Some('a'), Some('\u{1F600}'), None)); }
+    #[test] fn dbg() { assert_eq!(looked(vec![1, 2, 3]), (64, Seen { n: 8, names: vec!["{}".into()] })); }
     #[test] fn constants() { assert_eq!(limits(), (1024, -125, 53, 8, f64::MIN_POSITIVE, f32::MIN_POSITIVE, '\u{10ffff}')); }
     #[test] fn in_place() { assert_eq!(loud("hAllo"), ("HALLO".into(), "Hallo".into())); assert_eq!(loud(""), ("".into(), "".into())); let mut s = "abc".to_string(); assert_eq!((louder(&mut s, 1), s.as_str()), (4, "aBC!")); }
 }

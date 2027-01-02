@@ -815,12 +815,12 @@ fn start() -> Live {
         let m = module(&base, &f);
         p.dirs.insert(m.clone(), Path::new(s.src).join(rel).parent().unwrap().into());
         let t = std::fs::read_to_string(&f).unwrap_or_default();
-        if let Ok(mut x) = crate::hand::read(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x)); }
+        if let Ok(mut x) = crate::hand::read(crate::without_tests(&t)) { p.scan(&m, &mut x); l.push((m, x, Path::new(s.src).join(rel))); }
         text.insert(Path::new(s.src).join(rel), t);
     }
     let mut macros = Macros::known(&std::fs::read_to_string(base.join("../own.macros")).unwrap_or_default(), not_out(&base)); let theirs = s.kin.iter().flat_map(|k| macros.import(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.macros"))).unwrap_or_default())).collect();
     for k in s.kin { p.kin(k, &std::fs::read_to_string(crates().join("kin").join(format!("{k}.rs"))).unwrap_or_default()); }
-    for (m, x) in l { p.load(&m, x); }
+    for (m, x, f) in l { p.file = Rc::new(f); p.load(&m, x); }
     crate::hand::done(); p.finish(); p.stale.clear();
     crate::value::FREE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).extend(p.types.iter().filter(|t| match &t.src { Some(syn::Item::Struct(s)) => s.generics.lifetimes().next().is_none(), Some(syn::Item::Enum(s)) => s.generics.lifetimes().next().is_none(), _ => false }).map(|t| t.key.trim_start_matches("lib::").trim_start_matches("main::").to_string()));
     p.known = p.types.iter().filter_map(|t| Some((t.key.clone(), t.src.clone()?))).collect();
@@ -873,7 +873,7 @@ fn sync(l: &mut Live) {
         if l.text.get(f) == Some(&new) && l.broken.remove(f).is_none() { continue; }
         let parsed = crate::said(f, crate::hand::read(crate::without_tests(&new)));
         l.text.insert(f.clone(), new);
-        match parsed { Ok(t) => { l.broken.remove(f); p.load(&module(&l.root, f), t) } Err(_) if syn::parse_file(&std::fs::read_to_string(base().join(f.strip_prefix(&l.root).unwrap_or(f))).unwrap_or_default()).is_err() => {} Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
+        match parsed { Ok(t) => { l.broken.remove(f); p.file = Rc::new(f.clone()); p.load(&module(&l.root, f), t) } Err(_) if syn::parse_file(&std::fs::read_to_string(base().join(f.strip_prefix(&l.root).unwrap_or(f))).unwrap_or_default()).is_err() => {} Err(e) => { say_once(&format!("syntax error, keeping the previous version: {e}"), ""); l.broken.insert(f.clone(), e); } }
     }
     crate::hand::done();
     // It is still a macro where it is used, in a test, say. That is compiled code.
