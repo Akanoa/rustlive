@@ -931,21 +931,23 @@ impl Prog {
         match t { Type::Path(p) if p.qself.is_none() => self.type_at(module, &p.path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>()), Type::Reference(r) => self.type_of(module, &r.elem), Type::Paren(p) => self.type_of(module, &p.elem), Type::Group(p) => self.type_of(module, &p.elem), _ => None }
     }
     /// With the full names of our types, so that it means the same anywhere.
-    pub fn full_names(&self, module: &str, t: &Type) -> Type {
-        struct F<'a>(&'a Prog, &'a str);
+    pub fn full_names(&self, module: &str, t: &Type) -> Type { self.full_named(module, t, false) }
+    /// The same. `ours`: an `impl Area for Box<T>` somewhere is no reason to call every `Box` after the module of that.
+    pub fn full_named(&self, module: &str, t: &Type, ours: bool) -> Type {
+        struct F<'a>(&'a Prog, &'a str, bool);
         impl visit_mut::VisitMut for F<'_> {
             fn visit_type_path_mut(&mut self, t: &mut TypePath) {
                 visit_mut::visit_type_path_mut(self, t);
                 if t.qself.is_some() { return; }
                 let s: Vec<String> = t.path.segments.iter().map(|s| s.ident.to_string()).collect();
-                let Some(i) = self.0.type_at(self.1, &s).filter(|i| *i >= 6) else { return };
+                let Some(i) = self.0.type_at(self.1, &s).filter(|i| *i >= 6 && (!self.2 || self.0.types[*i as usize].src.is_some() || self.0.types[*i as usize].kin)) else { return };
                 let Ok(mut p) = parse_str::<Path>(&self.0.types[i as usize].key) else { return };
                 // An alias has parameters of its own.
                 if *s.last().unwrap() != self.0.types[i as usize].name && !t.path.segments.last().unwrap().arguments.is_empty() { return; }
                 p.segments.last_mut().unwrap().arguments = t.path.segments.last().unwrap().arguments.clone(); t.path = p;
             }
         }
-        let mut t = t.clone(); visit_mut::VisitMut::visit_type_mut(&mut F(self, module), &mut t); t
+        let mut t = t.clone(); visit_mut::VisitMut::visit_type_mut(&mut F(self, module, ours), &mut t); t
     }
     fn named_in(&self, levels: &[&str], name: &str) -> Option<std::result::Result<u32, &(String, ItemType)>> {
         let at = |k: &str| self.type_or_alias(k);

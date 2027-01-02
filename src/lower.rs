@@ -1076,7 +1076,7 @@ impl<'p> Lw<'p> {
         if let (Some(k), '?', Some(f)) = (&site, kind, self.func_id(&s)) { if let (Some((t, _)), Some(me)) = (k.path.strip_prefix('<').and_then(|p| p.split_once(" as ")), &self.p.fns[f as usize].self_ty) { if let Some(t) = crate::sure::parse(t).and_then(|t| self.p.said(&t)).map(|t| &self.p.types[t as usize].key) { if t != me && self.p.ty_id(me).is_some() { return N::Unsupported(format!("`{}`, which is that of `{t}`", s.join("::"))); } } } }
         // `i64::try_from(n)` may be that of `std`, though we have one that takes a `Value`.
         let theirs = |f: &u32| site.is_some() && !matches!(kind, 'f' | 'F') && { let f = &self.p.fns[*f as usize]; f.imp.as_ref().map_or(false, |i| i.1.is_some()) && f.self_ty.as_ref().map_or(false, |t| !self.p.has(t)) };
-        let of_std = self.func_id(&s).map_or(false, |f| theirs(&f));
+        let of_std = self.func_id(&s).map_or(false, |f| theirs(&f) || site.is_none() && crate::sure::std_first(self.p, f, &s));
         if let Some(mut f) = self.func_id(&s).filter(|_| !matches!(kind, 'i' | 'w') && !of_std) {
             let q = p.qself.as_ref();
             let p = self.p;

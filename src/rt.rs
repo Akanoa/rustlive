@@ -914,8 +914,8 @@ fn sync(l: &mut Live) {
         if let Ok(Some(n)) = over(p, i as usize, &reg, &l.text) { f.native.set(Some(n)); f.over.set(true); f.live.set(true); say_once(&format!("{}: new version compiled", full(&k)), ""); continue; }
         let r = if f.built.as_ref().map_or(false, |b| b.0 != f.sig) { Err(if f.built.is_none() { "it is new to compiled code" } else { "its signature changed" }.into()) } else if f.built.is_some() && !reg.entries.contains(&*f.key) { Err("compiled code cannot be redirected to it".into()) } else { check(p, i as usize, &reg) };
         // For tests: what is not certain waits, as it does with a compiler at hand.
-        let r = r.and_then(|_| match std::env::var_os("LIVE_SURE").and_then(|_| crate::sure::known(p, f).unsure.first().cloned()) { Some(w) => Err(format!("does something new: {w}")), None => Ok(()) });
-        match r { Ok(()) => { f.live.set(true); runs(&k); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (crate::sure::known(p, f).unsure.first(), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
+        let r = r.and_then(|_| match std::env::var_os("LIVE_SURE").and_then(|_| doubtful(p, i as usize, &reg)) { Some(w) => Err(format!("does something new: {w}")), None => Ok(()) });
+        match r { Ok(()) => { f.live.set(true); runs(&k); if let Some(o) = std::env::var_os("LIVE_UNSURE") { use std::io::Write; if let (Some(w), Ok(mut o)) = (doubtful(p, i as usize, &reg), std::fs::OpenOptions::new().append(true).create(true).open(o)) { let _ = writeln!(o, "{}: {w}", full(&k)); } } say_once(&format!("{}: updated", full(&k)), &format!(" in {:.1} ms", t.elapsed().as_secs_f64() * 1e3)); } // Only edited code can call what is new. Whoever does has the same problem.
             Err(e) => { f.live.set(false); if f.built.is_some() { why.push(format!("{}: {e}", full(&k))); } } }
     }
     for s in p.stale.drain(..) { why.push(if s.starts_with("static ") { format!("{s} changed") } else { format!("type {s} changed") }); }
@@ -931,6 +931,19 @@ fn added(f: &crate::prog::FnE, text: &HashMap<PathBuf, String>) -> u64 {
     let built = std::fs::read_to_string(base().join(file.strip_prefix(&src).unwrap())).unwrap_or_default();
     crate::prog::added(&built, &text[file], &f.module[m.len()..]).1
 }
+/// Why this edit, which could be tried, may take a compiler after all.
+fn doubtful(p: &Prog, i: usize, g: &Reg) -> Option<String> {
+    let mut k = crate::sure::known(p, &p.fns[i]); if !k.unsure.is_empty() { return Some(k.unsure.swap_remove(0)); }
+    for (f, a) in &k.asks {
+        // There is a compiled version for just these types. For others it runs interpreted, and that has to work as well.
+        let f = *f as usize; let key = &*p.fns[f].key;
+        if g.gens.get(key).is_some_and(|l| l.iter().any(|s| s.full != "!" && crate::sure::flat(s.args) == crate::sure::flat(&a.join(",")))) { continue; }
+        if p.fns[f].native.get().is_some() { continue; }
+        if let Err(e) = check_for(p, f, g, &mut vec![(i, true)], Sight::default()) { return Some(format!("calls {key}, maybe for a type that it was not compiled for: {e}")); }
+        if p.book.as_ref().is_some_and(|b| b.facts(key).sites().any(|s| s.kind == '?' && crate::sure::last(&s.path) == "write_fmt")) { return Some(format!("calls {key}, which writes into something of a type that only its caller knows")); }
+    }
+    None
+}
 /// The compiled new version of this function, if it needs one and there is one. An
 /// error if there is not: why it needs one, or nothing if it cannot have one.
 fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<Option<Native>, String> {
@@ -944,7 +957,7 @@ fn over(p: &Prog, i: usize, g: &Reg, text: &HashMap<PathBuf, String>) -> Result<
     if g.stuck.iter().any(|x| x.0 == f.key && x.1 == v) { return Err("uses a call that needs a new type".into()); }
     check(p, i, g)?;
     // It could be tried. But with a compiler at hand, what is not certain can wait for it.
-    if std::env::var_os("LIVE_PATCH").is_some() || testing().is_some() { if let Some(w) = crate::sure::known(p, f).unsure.first() { return Err(format!("does something new: {w}")); } }
+    if std::env::var_os("LIVE_PATCH").is_some() || testing().is_some() { if let Some(w) = doubtful(p, i, g) { return Err(format!("does something new: {w}")); } }
     Ok(None)
 }
 /// The source as it was built.
