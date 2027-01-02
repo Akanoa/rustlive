@@ -295,6 +295,7 @@ impl Kids {
     pub fn held(&self) -> Vec<(usize, V)> { self.by.iter().map(|(i, k)| (*i, k.clone())).collect() }
     /// Of a map, with their keys.
     pub fn known(mut self) -> impl Iterator<Item = (V, V)> { let mut k = std::mem::take(&mut self.keys); self.by.into_iter().filter_map(move |(i, v)| Some((k.remove(&i)?, v))) }
+    pub fn pairs(&self) -> Vec<(V, V)> { self.by.iter().filter_map(|(i, v)| Some((self.keys.get(i)?.clone(), v.clone()))).collect() }
     pub fn any(&self, f: impl FnMut(&V) -> bool) -> bool { self.by.values().any(f) }
     /// Those from there on are one further, or one less.
     fn shift(&mut self, from: usize, by: isize) { let l = std::mem::take(&mut self.by); self.by = l.into_iter().map(|(i, v)| (if i >= from { (i as isize + by) as usize } else { i }, v)).collect(); self.order = self.by.keys().copied().collect(); }
@@ -347,7 +348,7 @@ fn tidy(x: &Ext) {
 }
 fn done(x: &Ext, i: usize) -> bool {
     let Some(k) = x.kids.borrow_mut().by.remove(&i) else { return true };
-    let mine = lone(&k); x.kids.borrow_mut().by.insert(i, k.clone()); if !mine { return false; }
+    let mine = lone(&k) && !crate::value::led(&k); x.kids.borrow_mut().by.insert(i, k.clone()); if !mine { return false; }
     if write(x, vec![(i, k)]).is_none() { return false; }
     let mut l = x.kids.borrow_mut(); let old = (l.by.remove(&i), l.keys.remove(&i)); drop(l); drop(old); true
 }
@@ -472,6 +473,8 @@ impl Items {
         let p = if r.is_empty() { row.e.size.max(16) as *const () } else { unsafe { row.at(p, r.start) } };
         Some(unsafe { if mutable { (row.some_mut)(p as *mut (), r.len()) } else { (row.some)(p, r.len()) } })
     }
+    /// Nobody can make one of its elements of this, and the one that is there would be gone before that is clear.
+    pub fn bars(&self, v: &V) -> bool { !v.is_plain() && self.place().is_some_and(|x| !x.shared && x.row().is_some_and(|(_, r)| r.e.vt.drops() && !crate::of::fits_at(v, false, r.e.vt))) }
     /// `l[i] = v`, for a number or the like. `false`: that is not possible right there.
     pub fn set(&self, i: usize, v: &V) -> bool {
         let Some(x) = self.place() else { return false }; let Some((p, row)) = x.row() else { gone(&x) }; let Some(at) = (unsafe { row.nth(p, i) }) else { return false };

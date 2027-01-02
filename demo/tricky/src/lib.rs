@@ -50,6 +50,7 @@ mod small;
 mod state;
 mod tables;
 mod threads;
+mod tree;
 mod text;
 mod texts;
 mod unseen;

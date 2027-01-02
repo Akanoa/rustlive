@@ -438,7 +438,7 @@ impl In {
             Pl::Field(b, f) => { let b = self.reach(b)?; if let V::Ext(x) = &self.d(b.clone()) { let h = self.host.clone(); match h.put(x, &f.name, v.clone()) { Some(true) => return Ok(()), Some(false) => return un(format!("assigning this to `{}`", f.name)), None => {} } } if matches!(b, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&b); } let at = home(&b); let (d, i) = self.field_mut(b, f)?; let old = { let x = &mut d.f.borrow_mut()[i as usize]; let v = as_was(x, v); std::mem::replace(x, v) }; over(old, at); }
             Pl::Index(b, i) => {
                 let me = self.reach(b)?; let i = self.ev(i)?; let i = self.d(i); let me = here(me); if matches!(me, V::Ext(_)) && crate::value::lends(&v) { crate::value::put_in(&me); } let at = home(&me); let b = self.list_mut(me.clone())?;
-                match &b { V::A(a) => { let i = self.idx(&i, a.v.len())?; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if a.v.set(i, &v) { return Ok(()); } let old = std::mem::replace(&mut a.v.borrow_mut()[i], v); over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
+                match &b { V::A(a) => { let i = self.idx(&i, a.v.len())?; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if a.v.bars(&v) { return un("putting a new kind of value into a list"); } if a.v.set(i, &v) { return Ok(()); } let old = std::mem::replace(&mut a.v.borrow_mut()[i], v); over(old, at); } _ => { let t = self.index_mut(me, b, i)?; self.write(&t, v)?; } }
             }
             Pl::Deref(e, plain) => { let t = self.spot(e)?; let t = if *plain { t } else { self.target(t, Some(&v))? }; self.write(&t, v)?; }
             Pl::Wild => {}
@@ -455,7 +455,7 @@ impl In {
             (V::Ext(x), _) => { let v = self.strip(v); if let V::Ext(y) = &v { if x.at(y.addr(), y.vt.id) { return Ok(()); } } if !x.put(v) { return un(format!("assigning to {}", x.vt.rust())); } }
             (V::PStack(i), _) => { let cur = &self.stack[*i as usize]; if cur.is_ptr() && !matches!(cur, V::Ext(x) if x.shared) { let c = cur.clone(); return self.write(&c, v); } let v = as_was(cur, v); self.stack[*i as usize] = v; }
             (V::PField(d, i), _) => { let x = &mut d.f.borrow_mut()[*i as usize]; *x = as_was(x, v); }
-            (V::PIdx(a, i), _) => { let i = *i as usize; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if !a.v.set(i, &v) { a.v.borrow_mut()[i] = v; } }
+            (V::PIdx(a, i), _) => { let i = *i as usize; let v = match a.v.get(i) { Some(o) => as_was(&o, v), None => v }; if a.v.bars(&v) { return un("putting a new kind of value into a list"); } if !a.v.set(i, &v) { a.v.borrow_mut()[i] = v; } }
             (V::S(a), V::Str(b)) => a.set(b.to_string()),
             (V::PMap(m), _) => { m.0.m.insert(m.1.clone(), v, None); }
             (V::D(a), V::D(b)) => if !Rc::ptr_eq(a, b) { for x in a.f.borrow().iter() { stays(x, 1); } let f = b.f.borrow().clone(); a.var.set(b.var.get()); *a.f.borrow_mut() = f; },
@@ -691,7 +691,7 @@ impl In {
             }
             N::Assign(Pl::Index(b, i), e) => {
                 let v = self.ev(e)?;
-                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { let k = *k as usize; if let Some(o) = a.v.get(k) { let v = as_was(&o, v); if !a.v.set(k, &v) { a.v.borrow_mut()[k] = v; } return Ok(V::Unit); } }
+                if let (Some(V::A(a)), Some(V::Int(k, _))) = (self.leaf(b), self.leaf(i)) { let k = *k as usize; if let Some(o) = a.v.get(k) { let v = as_was(&o, v); if a.v.bars(&v) { return un("putting a new kind of value into a list"); } if !a.v.set(k, &v) { a.v.borrow_mut()[k] = v; } return Ok(V::Unit); } }
                 let N::Assign(p, _) = n else { unreachable!() };
                 self.store(p, v)?; Ok(V::Unit)
             }

@@ -37,6 +37,12 @@ pub struct Name; pub struct Twice(pub std::sync::Arc<dyn Helper>); pub struct Fi
 impl Helper for Name { fn call<'a>(&self, n: usize, c: &mut Ctx<'a>, out: &mut dyn Output) -> Result<&'a str, String> { c.seen += 1; let l: &'a [String] = c.names; let s = l.get(n).ok_or_else(|| format!("no {n}"))?; out.put(s); Ok(s) } }
 impl Helper for Twice { fn call<'a>(&self, n: usize, c: &mut Ctx<'a>, out: &mut dyn Output) -> Result<&'a str, String> { self.0.call(n, c, out)?; out.put("-"); self.0.call(n, c, out) } fn first(&self) -> u32 { self.0.first() + 1 } }
 impl Source for Fixed { fn call(&self) -> Result<String, String> { Ok(self.0.into()) } }
+pub trait Decorator { fn call(&self, c: &mut Ctx) -> Result<(), String>; }
+impl<F: Fn(&mut Ctx) -> Result<(), String>> Decorator for F { fn call(&self, c: &mut Ctx) -> Result<(), String> { self(c) } }
+pub struct Registry { pub decorators: HashMap<String, std::sync::Arc<dyn Decorator + Send + Sync>> }
+impl Registry { pub fn find(&self, k: &str) -> Option<&(dyn Decorator + Send + Sync)> { self.decorators.get(k).map(|d| &**d) } }
+pub fn decorate(r: &Registry, l: &[&str], c: &mut Ctx) -> Result<u32, String> { for k in l { match r.find(k) { Some(d) => d.call(c)?, None => return Err(format!("no {k}")) } } Ok(c.seen) }
+pub fn registry() -> Registry { let mut r = Registry { decorators: HashMap::new() }; r.decorators.insert("two".into(), std::sync::Arc::new(|c: &mut Ctx| { c.seen += 2; Ok(()) })); r.decorators.insert("stop".into(), std::sync::Arc::new(|c: &mut Ctx| Err(format!("at {}", c.seen)))); r }
 pub fn helpers() -> HashMap<&'static str, std::sync::Arc<dyn Helper>> { let mut m: HashMap<&'static str, std::sync::Arc<dyn Helper>> = HashMap::new(); m.insert("name", std::sync::Arc::new(Name)); m.insert("twice", std::sync::Arc::new(Twice(std::sync::Arc::new(Name)))); m }
 pub fn render(m: &HashMap<&'static str, std::sync::Arc<dyn Helper>>, l: &[(&str, usize)], names: &[String]) -> Result<(String, u32, usize), String> { let mut out = String::new(); let mut c = Ctx { names, seen: 0 }; let mut n = 0; for (k, i) in l { let h = m.get(k).ok_or("no such helper")?; n += h.call(*i, &mut c, &mut out)?.len() + h.first() as usize; out.push(' '); } Ok((out, c.seen, n)) }
 pub fn sources(l: &[Box<dyn Source>]) -> (usize, Vec<String>) { (l.iter().map(|s| s.len()).sum(), l.iter().filter_map(|s| s.call().ok()).collect()) }
@@ -56,8 +62,49 @@ mod tests {
     #[test] fn variants() { assert_eq!([part(".."), part("."), part("/"), part("a")].map(|c| format!("{c:?}")), ["ParentDir", "CurDir", "RootDir", "Normal(\"a\")"]); assert_eq!(cleaned("/a/./b/../../../c"), ["/", "..", "c"]); }
     #[test] fn threads() { assert_eq!((deeper(4), deeper(2), depth()), (1, 5, (7, 3, 6))); std::thread::spawn(|| assert_eq!(depth(), (1, 1, 0))).join().unwrap(); assert_eq!((reset(), depth()), (3, (1, 0, 0))); }
     #[test] fn without_a_type() { let names = ["ab".to_string(), "c".to_string()]; let m = helpers(); assert_eq!(render(&m, &[("name", 1), ("twice", 0)], &names), Ok(("c ab-ab ".to_string(), 3, 6))); assert_eq!(render(&m, &[("twice", 5)], &names), Err("no 5".into())); assert_eq!(render(&m, &[("x", 5)], &names), Err("no such helper".into())); assert_eq!(sources(&[Box::new(Fixed("abc")), Box::new(Fixed(""))]), (3, vec!["abc".to_string(), String::new()])); }
+    #[test] fn decorators() { let r = registry(); let mut c = Ctx { names: &[], seen: 0 }; assert_eq!(decorate(&r, &["two", "two"], &mut c), Ok(4)); assert_eq!(decorate(&r, &["two", "stop", "two"], &mut c), Err("at 6".into())); assert_eq!(decorate(&r, &["x"], &mut c), Err("no x".into())); }
     #[test] fn surrogates() { assert_eq!((utf16(97, None), utf16(0xD83D, Some(0xDE00)), utf16(0xD83D, None)), (Some('a'), Some('\u{1F600}'), None)); }
     #[test] fn dbg() { assert_eq!(looked(vec![1, 2, 3]), (64, Seen { n: 8, names: vec!["{}".into()] })); }
     #[test] fn constants() { assert_eq!(limits(), (1024, -125, 53, 8, f64::MIN_POSITIVE, f32::MIN_POSITIVE, '\u{10ffff}')); }
     #[test] fn in_place() { assert_eq!(loud("hAllo"), ("HALLO".into(), "Hallo".into())); assert_eq!(loud(""), ("".into(), "".into())); let mut s = "abc".to_string(); assert_eq!((louder(&mut s, 1), s.as_str()), (4, "aBC!")); }
+}
+pub mod slots {
+    pub fn by_map(a: &mut Vec<Option<(i32, String)>>) -> bool { a[2].as_mut().map(|x| *x = (3, "c".to_string())).is_some() }
+    pub fn by_map_field(a: &mut Vec<Option<(i32, String)>>) -> bool { a[2].as_mut().map(|x| x.1 = "d".to_string()).is_some() }
+    pub fn by_let(a: &mut Vec<Option<(i32, String)>>) -> bool { if let Some(x) = a[2].as_mut() { *x = (4, "e".to_string()); true } else { false } }
+    pub fn by_num(a: &mut Vec<Option<i32>>) -> bool { a[1].as_mut().map(|x| *x = 9).is_some() }
+    pub fn by_field(a: &mut (Option<(i32, String)>, i32)) -> bool { a.0.as_mut().map(|x| *x = (5, "f".to_string())).is_some() }
+    pub fn by_result(a: &mut Vec<Result<(i32, String), String>>) { a[0].as_mut().map(|x| *x = (6, "g".to_string())).unwrap_or(()); let _ = a[1].as_mut().map_err(|e| *e = "h".to_string()); }
+    pub fn by_and_then(a: &mut Vec<Option<(i32, String)>>) -> Option<i32> { a[0].as_mut().and_then(|x| { let o = x.0; *x = (7, "i".to_string()); Some(o) }) }
+    pub fn by_iter(a: &mut Vec<(i32, String)>) { a.iter_mut().for_each(|x| *x = (x.0 + 1, "j".to_string())); a.first_mut().map(|x| *x = (0, "k".to_string())); a.get_mut(1).map(|x| *x = (1, "l".to_string())); }
+}
+#[cfg(test)]
+mod slot_tests {
+    use super::slots::*;
+    fn l() -> Vec<Option<(i32, String)>> { vec![Some((3, "c".into())), None, Some((1, "a".into()))] }
+    fn of(a: &[Option<(i32, String)>]) -> String { format!("{a:?}") }
+    #[test] fn by_map_() { let mut a = l(); assert!(by_map(&mut a)); assert_eq!(of(&a), r#"[Some((3, "c")), None, Some((3, "c"))]"#); }
+    #[test] fn by_map_field_() { let mut a = l(); assert!(by_map_field(&mut a)); assert_eq!(of(&a), r#"[Some((3, "c")), None, Some((1, "d"))]"#); }
+    #[test] fn by_let_() { let mut a = l(); assert!(by_let(&mut a)); assert_eq!(of(&a), r#"[Some((3, "c")), None, Some((4, "e"))]"#); }
+    #[test] fn by_num_() { let mut a = vec![None, Some(1)]; assert!(by_num(&mut a)); assert_eq!(a, [None, Some(9)]); }
+    #[test] fn by_field_() { let mut a = (Some((1, "a".to_string())), 2); assert!(by_field(&mut a)); assert_eq!(a, (Some((5, "f".to_string())), 2)); }
+    #[test] fn by_result_() { let mut a = vec![Ok((1, "a".to_string())), Err("b".to_string())]; by_result(&mut a); assert_eq!(a, [Ok((6, "g".to_string())), Err("h".to_string())]); }
+    #[test] fn by_and_then_() { let mut a = l(); assert_eq!(by_and_then(&mut a), Some(3)); assert_eq!(of(&a), r#"[Some((7, "i")), None, Some((1, "a"))]"#); }
+    #[test] fn by_iter_() { let mut a = vec![(1, "a".to_string()), (2, "b".to_string()), (3, "c".to_string())]; by_iter(&mut a); assert_eq!(a, [(0, "k".to_string()), (1, "l".to_string()), (4, "j".to_string())]); }
+}
+pub mod pointed {
+    use std::{cell::Cell, collections::BTreeMap};
+    // Nobody can copy one of these.
+    #[derive(Debug)] pub struct Info { pub size: usize, pub seen: Cell<u32> }
+    pub struct Infos<'a> { pub root: &'a Info, pub by: BTreeMap<u8, &'a Info>, pub all: Vec<&'a Info> }
+    impl<'a> Infos<'a> {
+        pub fn of(&self, k: u8) -> Option<&'a Info> { if k == 0 { Some(self.root) } else { self.by.get(&k).copied() } }
+        pub fn looked_at(&self, k: u8) -> usize { self.of(k).map_or(0, |i| { i.seen.set(i.seen.get() + 1); i.size }) }
+        pub fn sum(&self) -> usize { let l: Vec<&Info> = self.all.iter().copied().filter(|i| i.size > 1).collect(); for i in self.all.iter().cloned() { i.seen.set(i.seen.get() + 10); } let first = self.all.first().cloned(); first.map_or((), |f| f.seen.set(f.seen.get() + 100)); l.iter().map(|i| i.size).sum() }
+        pub fn last(&self) -> Result<&'a Info, String> { let r: Result<&&Info, String> = self.all.last().ok_or("none".to_string()); r.copied() }
+    }
+    #[test] fn references() {
+        let (a, b) = (Info { size: 1, seen: Cell::new(0) }, Info { size: 2, seen: Cell::new(0) }); let i = Infos { root: &a, by: BTreeMap::from([(1, &b)]), all: vec![&a, &b] };
+        assert_eq!((i.looked_at(0), i.looked_at(1), i.looked_at(1), i.looked_at(2)), (1, 2, 2, 0)); assert_eq!((a.seen.get(), b.seen.get()), (1, 2)); assert_eq!(i.sum(), 2); assert_eq!((a.seen.get(), b.seen.get()), (111, 12)); assert_eq!(i.last().map(|i| i.size), Ok(2));
+    }
 }

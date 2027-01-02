@@ -242,6 +242,8 @@ pub struct Ext {
     far: Cell<bool>,
     /// It was made of one of our values for a call. So nobody else has what is in there.
     pub made: Cell<bool>,
+    /// Somebody still has the value of ours that went here, and finds this one by it: see `LEADS`.
+    led: Cell<bool>,
     /// Behind a `&`: never written to.
     pub shared: bool,
     busy: Cell<bool>,
@@ -263,7 +265,7 @@ pub fn lending<X>(owner: Option<Rc<Vec<V>>>, f: impl FnOnce() -> X) -> X { let _
 pub struct Lent(Option<Ctx>);
 impl Drop for Lent { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = self.0.take()); } }
 /// All that is used here has to be there before a value of the app that is dropped when the thread ends.
-pub fn first() { CTX.with(|_| {}); MOVED.with(|_| {}); PLACES.with(|_| {}); ALIASES.with(|_| {}); WENT.with(|_| {}); WATCHED.with(|_| {}); PUT_IN.with(|_| {}); SETTLING.with(|_| {}); WAYS.with(|_| {}); SEEN.with(|_| {}); }
+pub fn first() { CTX.with(|_| {}); MOVED.with(|_| {}); PLACES.with(|_| {}); ALIASES.with(|_| {}); WENT.with(|_| {}); LEADS.with(|_| {}); WATCHED.with(|_| {}); PUT_IN.with(|_| {}); SETTLING.with(|_| {}); WAYS.with(|_| {}); SEEN.with(|_| {}); }
 /// The thread ends.
 pub fn last() { let _ = CTX.try_with(|c| c.take()); }
 pub fn lend_to(owner: Option<Rc<Vec<V>>>) -> Lent { Lent(CTX.with(|c| c.replace(owner.map(|o| Ctx { owner: Some(o), ..Default::default() })))) }
@@ -319,7 +321,7 @@ pub fn settle_aliases(now: &[V]) {
     for x in l {
         // Whoever it is a part of does that.
         let part = x.root.upgrade().map_or(false, |r| r.knows());
-        if !part && x.flush().is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
+        if !part && x.flush().is_none() { not_back(&x); panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
         let over = x.owner.iter().flat_map(|o| o.iter()).any(|o| if let V::Ext(o) = o { now.iter().any(|n| match n { V::Ext(n) => Rc::ptr_eq(n, o) || n.at(o.addr(), o.vt.id), n => same_one(n) != 0 && o.is_view(same_one(n)) }) } else { false });
         if over { x.close(); continue; }
         if part { stay.push(x); continue; }
@@ -442,7 +444,7 @@ impl Drop for Stored { fn drop(&mut self) { FLUSH.with(|f| f.set(self.0)); } }
 impl Ext {
     /// It is a part of something that is still there, maybe for the last time.
     fn has_root(&self) -> bool { self.root.strong_count() > 0 || !self.alone() && ENDING.with(|e| e.get()) == self.root.as_ptr() }
-    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), made: Cell::new(false), shared, busy: Cell::new(false), owner })) }
+    fn make(vt: &'static Vt, ptr: *mut (), mem: Option<Rc<Mem>>, root: Weak<Ext>, shared: bool, owner: Option<Rc<Vec<V>>>) -> V { V::Ext(Rc::new_cyclic(|me| Ext { vt, ptr: Cell::new(ptr), mem, seen: RefCell::default(), arr: RefCell::default(), map: RefCell::default(), kids: RefCell::default(), parts: RefCell::default(), root, went: RefCell::default(), taken: Cell::new(0), me: me.clone(), far: Cell::new(false), made: Cell::new(false), led: Cell::new(false), shared, busy: Cell::new(false), owner })) }
     fn boxed(vt: &'static Vt, p: *mut (), owner: Option<Rc<Vec<V>>>) -> V { HELD.with(|h| h.set(true)); Self::make(vt, p, Some(Rc::new(Mem { ptr: Cell::new(p), own: Cell::new(true), kept: Cell::new(false), left: Cell::new(false), part: Cell::new(false), born: crate::again::born(), vt })), Weak::new(), false, owner) }
     pub fn own<X>(x: X, vt: &'static Vt) -> V { let x = std::mem::ManuallyDrop::new(x); unsafe { Self::moved(&x as *const _ as *const (), vt) } }
     /// What is there is ours from now on, at another place.
@@ -743,14 +745,15 @@ impl Ext {
     pub(crate) fn follow(&self, to: &Rc<Ext>) {
         self.ptr.set(std::ptr::null_mut()); *self.went.borrow_mut() = Rc::downgrade(to);
         let (seen, parts, kids) = (self.seen.borrow_mut().take(), std::mem::take(&mut *self.parts.borrow_mut()), self.kids.take());
-        if let Some(o) = seen.filter(|o| !lone(o)) { if let Some(n) = to.open() { follow(&o, &n, true); } }
-        if kids.any(|k| !lone(k)) { match to.open() {
-            Some(V::A(n)) => for (i, k) in kids.all() { if lone(&k) { continue; } if let Some(n) = n.v.get(i) { follow(&k, &n, true); } },
-            Some(V::M(n)) => for (key, k) in kids.known() { if lone(&k) { continue; } if let Some(n) = n.m.get(&key) { follow(&k, &n, true); } },
+        if self.led.get() { lead_on(self, to); }
+        if let Some(o) = seen.filter(|o| !let_go(o)) { if let Some(n) = to.open() { follow(&o, &n, true); } }
+        if kids.any(|k| !let_go(k)) { match to.open() {
+            Some(V::A(n)) => for (i, k) in kids.all() { if let_go(&k) { continue; } if let Some(n) = n.v.get(i) { follow(&k, &n, true); } },
+            Some(V::M(n)) => for (key, k) in kids.known() { if let_go(&k) { continue; } if let Some(n) = n.m.get(&key) { follow(&k, &n, true); } },
             _ => {}
         } }
         let Some(base) = self.mem.as_ref().map(|m| m.ptr.get() as usize) else { return };
-        for p in parts { let d = (p.ptr.get() as usize).wrapping_sub(base); if d >= self.vt.size.max(1) || lone_part(&p) { continue; }
+        for p in parts { let d = (p.ptr.get() as usize).wrapping_sub(base); if d >= self.vt.size.max(1) || lone_part(&p) && !led(&V::Ext(p.clone())) { continue; }
             let root = if to.root.strong_count() > 0 { to.root.clone() } else { to.me.clone() };
             if let V::Ext(n) = Self::make(p.vt, (to.ptr.get() as usize + d) as *mut (), to.mem.clone(), root, to.shared, to.owner.clone()) { p.follow(&n); to.parts.borrow_mut().push(n); } }
     }
@@ -852,7 +855,7 @@ impl Ext {
         let x = top.as_deref().unwrap_or(self);
         // What it was a part of is being written just now, or was taken apart. Then it has to bring what changed in it itself.
         let done = if !std::ptr::eq(x, self) && (x.busy.get() || x.ptr.get().is_null()) { self.flush() } else { x.flush() };
-        if done.is_none() { panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
+        if done.is_none() { not_back(x); panic!("rustlive: not supported: writing a changed {} back{}", x.vt.rust(), crate::rt::missed()); }
     }
     /// The interpreter sees what compiled code changed.
     pub fn refresh(&self) {
@@ -919,8 +922,13 @@ impl Ext {
 }
 /// All of it went at once, not only what comes first in it.
 fn emptied(a: usize, n: usize) -> bool { n > 0 && MOVED.with(|m| m.borrow().get(&a).map_or(false, |s| *s >= n)) }
-impl Ext { /// Something was moved out of it, and nothing is there instead.
-    pub fn has_hole(&self) -> bool { vacant_at(self.ptr.get() as usize, self.vt.size) } }
+/// It could not be written back. If something was taken out of there, or out of a list in it, and what is to be there
+/// instead is of another type, whoever has it would use or drop what is gone. There is no way to go on then.
+pub fn not_back(x: &Ext) {
+    if x.shared || MOVED.with(|m| m.borrow().is_empty()) { return; }
+    // A test would keep `eprintln!` for itself.
+    use std::io::Write; let _ = writeln!(std::io::stderr(), "rustlive: not supported: writing a changed {} back{}. A part of it is gone, so the program ends here.", x.vt.rust(), crate::rt::missed()); std::process::exit(101);
+}
 /// Something was moved out of it, or out of what it owns: one of the elements of a list, or what is in a `Box`.
 fn hole_in(v: &V) -> bool {
     if MOVED.with(|m| m.borrow().is_empty()) { return false; }
@@ -968,6 +976,36 @@ pub fn here_in(v: V) -> V {
         v => v,
     }
 }
+thread_local!(/** Who leads to this one, in `WENT`. Both are known by their address, which nobody else gets as long as they are in there. */ static LEADS: RefCell<std::collections::HashMap<usize, Vec<usize>>> = RefCell::default());
+/// What led to `x` leads to `to` from now on.
+fn lead_on(x: &Ext, to: &Rc<Ext>) {
+    x.led.set(false); let Some(l) = LEADS.with(|m| m.borrow_mut().remove(&(x as *const Ext as usize))) else { return };
+    let l: Vec<usize> = WENT.with(|w| { let mut w = w.borrow_mut(); l.into_iter().filter(|p| match w.get_mut(p) { Some(e) if matches!(&e.1, Old::Ext(n) if std::ptr::eq(n.as_ptr(), x)) => { e.1 = Old::Ext(Rc::downgrade(to)); true } _ => false }).collect() });
+    if !l.is_empty() { to.led.set(true); LEADS.with(|m| m.borrow_mut().entry(Rc::as_ptr(to) as usize).or_default().extend(l)); }
+}
+/// Somebody finds it, or a part of it, by what it was before.
+pub(crate) fn led(v: &V) -> bool {
+    if !went_any() { return false; }
+    match v {
+        V::Ext(x) => x.led.get() && LEADS.with(|m| m.borrow().get(&(Rc::as_ptr(x) as usize)).is_some_and(|l| WENT.with(|w| { let w = w.borrow(); l.iter().any(|p| w.get(p).is_some_and(|e| e.0.up().is_some() && matches!(&e.1, Old::Ext(n) if std::ptr::eq(n.as_ptr(), Rc::as_ptr(x))))) })))
+            || x.kids.borrow().any(led) || x.seen.borrow().as_ref().is_some_and(led) || x.parts.borrow().iter().any(|p| led(&V::Ext(p.clone()))),
+        V::D(d) => d.f.borrow().iter().any(led), V::A(a) if !a.v.is_view() => a.v.borrow().iter().any(led), V::M(m) if !m.m.is_view() => m.m.borrow().values().any(led), _ => false,
+    }
+}
+/// `b` is the same place as `a`, and stays: a list went somewhere else, and what is in it did not.
+fn pass_on(a: &Rc<Ext>, b: &Rc<Ext>) {
+    if a.led.get() { lead_on(a, b); }
+    let seen = a.seen.borrow().clone(); if let Some(o) = seen.filter(led) { if let Some(n) = b.open() { follow(&o, &n, true); } }
+    let l: Vec<(usize, V)> = a.kids.borrow().held().into_iter().filter(|k| led(&k.1)).collect();
+    if !l.is_empty() { match b.open() {
+        Some(V::A(n)) => for (i, k) in l { if let Some(n) = n.v.get(i) { follow(&k, &n, true); } },
+        Some(V::M(n)) => { let l = a.kids.borrow().pairs(); for (key, k) in l { if let Some(n) = Some(&k).filter(|k| led(k)).and_then(|_| n.m.get(&key)) { follow(&k, &n, true); } } }
+        _ => {}
+    } }
+}
+/// Nobody has it, and nobody would look for it.
+fn let_go(v: &V) -> bool { lone(v) && !led(v) }
+fn went_tidy() { LEADS.with(|m| WENT.with(|w| { let w = w.borrow(); m.borrow_mut().retain(|_, l| { l.retain(|p| w.contains_key(p)); !l.is_empty() }); })) }
 /// Where it is, if that is not here any more.
 #[inline(never)]
 pub fn now_at(v: &V, copies: bool) -> Option<V> {
@@ -984,7 +1022,7 @@ pub fn now_at(v: &V, copies: bool) -> Option<V> {
 fn note_went(old: &V, new: &V, copy: bool) -> bool {
     let (Some((p, held, o)), Some((q, _, n))) = (Old::of(old), Old::of(new)) else { return false };
     if p == q { return false; }
-    if held > 1 { WENT.with(|w| { let mut w = w.borrow_mut(); if w.len() > 32 && w.len().is_power_of_two() { w.retain(|_, x| x.0.up().is_some()); } w.insert(p, (o, n, copy)); }); WENT_ANY.with(|w| w.set(true)); }
+    if held > 1 { WENT.with(|w| { let mut w = w.borrow_mut(); if w.len() > 32 && w.len().is_power_of_two() { w.retain(|_, x| x.0.up().is_some()); } w.insert(p, (o, n, copy)); }); WENT_ANY.with(|w| w.set(true)); if let V::Ext(x) = new { x.led.set(true); LEADS.with(|m| m.borrow_mut().entry(q).or_default().push(p)); } }
     true
 }
 /// `v` has a place in memory now, for good.
@@ -997,6 +1035,7 @@ fn put_now(v: &V) -> bool {
 /// `old` went to where `new` is, and somebody still has it, or a part of it. `part`: of something that did.
 fn follow(old: &V, new: &V, part: bool) {
     match (old, new) {
+        (V::Ext(a), V::Ext(b)) if !Rc::ptr_eq(a, b) && a.at(b.addr(), b.vt.id) && led(old) => { pass_on(a, b); return; }
         (V::Ext(a), V::Ext(b)) => { if !Rc::ptr_eq(a, b) && a.vt.id == b.vt.id && !a.vt.copy && !a.shared && !b.shared && !a.at(b.addr(), b.vt.id) && (part || a.ptr.get().is_null() && put_now(old)) { a.follow(b); note_went(old, new, false); } return; }
         (_, V::Ext(b)) if b.shared => return,
         (_, V::Ext(b)) if b.vt.copy => { note_went(old, new, true); return; }
@@ -1020,6 +1059,7 @@ pub fn went_by() { if went_any() { went_over(); } }
 fn went_over() {
     if WENT_LEFT.with(|l| { let n = l.get(); l.set(n.saturating_sub(1)); n > 0 }) { return; }
     WENT.with(|w| { let mut w = w.borrow_mut(); w.retain(|_, x| x.0.up().is_some()); WENT_ANY.with(|a| a.set(!w.is_empty())); WENT_LEFT.with(|l| l.set(if w.len() < 16 { 0 } else { w.len() })); });
+    went_tidy();
 }
 /// Puts new contents into objects the interpreter already holds.
 pub fn graft(old: &V, new: V) {
@@ -1037,7 +1077,7 @@ pub fn kept_as(o: &V, n: V) -> V {
         (V::Ext(a), V::Ext(b)) if a.back(b) => o.clone(),
         (V::S(_), V::S(_)) | (V::A(_), V::A(_)) | (V::M(_), V::M(_)) | (V::D(_), V::D(_)) => { graft(o, n); o.clone() }
         // It went there. Somebody may still look at it, as `sort` does in `l.push(x); l.sort()`.
-        _ => { if matches!((o, &n), (V::Ext(a), V::Ext(_)) if a.ptr.get().is_null()) || matches!((o, &n), (V::S(_) | V::A(_) | V::D(_) | V::M(_), V::Ext(_))) { if !lone(o) { follow(o, &n, false); } } n }
+        _ => { if matches!((o, &n), (V::Ext(a), V::Ext(_)) if a.ptr.get().is_null()) || matches!((o, &n), (V::S(_) | V::A(_) | V::D(_) | V::M(_), V::Ext(_))) { if !let_go(o) { follow(o, &n, false); } } n }
     }
 }
 fn graft_in(old: &V, new: V) {
@@ -1170,6 +1210,7 @@ pub fn lends(v: &V) -> bool {
     deep(v, 5)
 }
 pub fn put_in(me: &V) { if let V::Ext(x) = me { PUT_IN.with(|p| p.borrow_mut().push(x.me.clone())); PUT_ANY.with(|p| p.set(true)); } }
+pub fn puts_in() -> bool { PUT_ANY.with(|p| p.get()) }
 /// Called before compiled code gets anything.
 #[inline(always)]
 pub fn moved_in() { if PUT_ANY.with(|p| p.get()) { move_in() } }

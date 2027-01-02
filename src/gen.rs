@@ -310,6 +310,14 @@ fn cleaned(s: &str, n: &Names<'_>, callee: bool) -> Option<String> {
         for (k, c) in s[i..].char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if prev == '-' => {} '>' | ')' | ']' => { d -= 1; if d < 0 { e = i + k; break; } } ',' if d == 0 => { e = i + k; break; } _ => {} } prev = c; }
         s.replace_range(i..e, "rustlive::rt::Dyn");
     }
+    // `&dyn Fn(&str) + Send` is how rustc writes a `&(dyn Fn(&str) + Send)`.
+    let mut from = 0;
+    while let Some(i) = s[from..].find("dyn ").map(|i| i + from) {
+        from = i + 4; let b = s[..i].trim_end(); let b = b.strip_suffix("mut").map_or(b, str::trim_end); let life = b.rfind('\'').filter(|k| b[k + 1..].chars().all(|c| c.is_alphanumeric() || c == '_')); if !b[..life.unwrap_or(b.len())].ends_with('&') { continue; }
+        let (mut d, mut e, mut prev) = (0i32, s.len(), ' ');
+        for (k, c) in s[i..].char_indices() { match c { '<' | '(' | '[' => d += 1, '>' if matches!(prev, '-' | '=') => {} '>' | ')' | ']' => { d -= 1; if d < 0 { e = i + k; break; } } ',' | ';' if d == 0 => { e = i + k; break; } ' ' if d == 0 && s[i + k..].starts_with(" as ") => { e = i + k; break; } _ => {} } prev = c; }
+        if s[i..e].contains(" + ") { s.insert(e, ')'); s.insert(i, '('); from += 1; }
+    }
     let t: TokenStream = s.parse().ok()?;
     let mut out = String::new();
     write_path(t, n, &mut out, callee);
@@ -1095,6 +1103,8 @@ impl Gen {
         let none = HashSet::new();
         let mut statics: HashMap<String, HashSet<&str>> = HashMap::new();
         for c in &self.calls { if c.params.is_empty() { statics.entry(two_plain(&c.path)).or_default().insert(&c.ret); } }
+        // `name.make_ascii_uppercase()` of a `String`. A `&mut str` may be a part of anything, and only compiled code knows where that is.
+        let of_string = |c: &Call| self.calls.iter().any(|d| d.file == c.file && d.line == c.line && d.path.starts_with("<std::string::String as std::ops::") && match last_seg(&d.path) { "deref_mut" => d.col < c.col && c.end <= d.end, "index_mut" => d.end.0 == c.line && d.end.1 + 1 == c.col, _ => false });
         for (at_, c) in self.calls.iter().enumerate() {
             let note = |kind: char, id: &str| { let l = &mut self.notes.borrow_mut()[at_]; *l = Note { kind, id: id.into(), soft: false, local: l.local.take(), frame: l.frame.take() }; };
             let direct = direct_next(c); let c = direct.as_ref().unwrap_or(c);
@@ -1201,6 +1211,7 @@ impl Gen {
             if unseen || shapes || c.ret.starts_with("*const ") || c.ret.starts_with("*mut ") { self.places.borrow_mut().push(Place { file: self.file(&c.file), at: (c.line, c.col), id: None }); note('g', ""); continue; }
             let looped = c.path.ends_with(" as std::iter::Iterator>::next") || c.path.ends_with(" as std::iter::IntoIterator>::into_iter");
             let at = if looped { Some((fname.to_string(), true)) } else { ident_at(src, c.line, c.col) }.filter(|x| x.0.rsplit("::").next() == Some(fname));
+            if fname.starts_with("make_ascii_") && c.path.contains("str::<impl str>::") && !of_string(c) { note('g', ""); continue; }
             // Our own types have a function for it, which can be interpreted.
             // `-x` of a `T`: whatever that is has a function for it, or a wrapper under its own name.
             let sign = (at.is_none() || matches!(fname, "eq" | "ne")) && operator(c, fname, &self.types) && !(matches!(fname, "neg" | "not") && self.vague(c, &n.generics));
@@ -1765,13 +1776,13 @@ impl Gen {
         let ret = longer.clone().unwrap_or(ret);
         let tie = ret_borrows(&ret);
         let leak = last_generics(&c.path) > 0 && c.path[c.path.len() - last_generics(&c.path)..].contains("&str");
-        let (mut pre, mut e, mut fits) = (String::new(), vec![], vec![]);
+        let (mut pre, mut e, mut fits) = (String::new(), vec![], vec![]); let mut said: Vec<String> = params.iter().map(txt).collect();
         for (i, p) in params.iter().enumerate() {
             // An iterator that we made has no such type. What comes out of it has.
             if !(i == 0 && c.path.contains("Iterator>::")) && ["std::iter::", "std::slice::Iter<", "std::vec::IntoIter<", "std::array::IntoIter<", "impl std::iter::Iterator<Item"].iter().any(|s| c.params[i].starts_with(s)) {
                 if let Some(t) = self.item_of(&c.params[i]).and_then(|t| syn::parse_str::<Type>(&clean(&t, n, free)?).ok()).filter(|t| !txt(t).contains("Dyn")) {
                     if callee.ends_with('>') && (callee.contains("std::iter::") || callee.contains("rt::Dyn")) { return None; }
-                    pre += &format!("let a{i} = ::rustlive::or_no!(::rustlive::any::goes_over::<{}>(::rustlive::or_no!(c.next()))); ", fixed(&t)); fits.push("rt::Fit::Goes".into()); e.push(format!("a{i}")); continue;
+                    pre += &format!("let a{i} = ::rustlive::or_no!(::rustlive::any::goes_over::<{}>(::rustlive::or_no!(c.next()))); ", fixed(&t)); fits.push("rt::Fit::Goes".into()); e.push(format!("a{i}")); said[i] = format!("::std::vec::IntoIter<{}>", txt(&t)); continue;
                 }
             }
             let named = fn_item(&c.params[i]);
@@ -1809,7 +1820,7 @@ impl Gen {
         let rn = match &ret { Type::Reference(r) => ty_name(&r.elem), t if matches!(ty_name(t).as_str(), "Result" | "Option") => args(t).first().map_or(String::new(), ty_name), t => ty_name(t) };
         let loose = callee.contains("rt::Dyn") || c.params.iter().any(|p| p.contains('{'));
         let named = if callee == "call!" { no_lifetimes(&clean(&c.path, n, true)?) } else { callee.to_string() };
-        Some(Line { id: format!("{reg} {} {named}{}", name.replace('\n', " "), if keep { " +keep" } else { "" }), code: format!("r.{reg}(Shim {{ name: {name:?}, args: {:?}, ret: {rn:?}, full: {:?}, n: {}, loose: {loose}, fits: {}, call: {} }});", params.iter().map(|p| txt(p)).collect::<Vec<_>>().join(","), crate::prog::norm(&ret), params.len(), fits, native(&body)), alt: None })
+        Some(Line { id: format!("{reg} {} {named}{}", name.replace('\n', " "), if keep { " +keep" } else { "" }), code: format!("r.{reg}(Shim {{ name: {name:?}, args: {:?}, ret: {rn:?}, full: {:?}, n: {}, loose: {loose}, fits: {}, call: {} }});", said.join(","), crate::prog::norm(&ret), params.len(), fits, native(&body)), alt: None })
     }
     /// What comes out of an iterator, by the name of its type.
     fn item_of(&self, p: &str) -> Option<String> {
@@ -3218,6 +3229,28 @@ pub fn who() -> String {
     let me = std::env::current_exe().and_then(|p| p.metadata()).ok().and_then(|m| Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())));
     format!("{} {:x} {}", env!("CARGO_PKG_VERSION"), crate::ws::hash(&me), rustc_version())
 }
+/// What there is now and was not there when we last asked rustc: a module, a type, a function, or something that a type can do.
+/// What it said about that then was without it. A module may have been out for a moment only.
+fn appeared(old: &Path, new: &Path) -> HashSet<String> {
+    fn facts(l: &[Item], out: &mut HashMap<String, String>) {
+        let mut add = |kind: &str, name: String, more: String| { out.insert(format!("{kind} {name} {more}"), name); };
+        for i in l { match i {
+            Item::Mod(m) => { add("mod", m.ident.to_string(), String::new()); if let Some((_, l)) = &m.content { let mut inner = HashMap::new(); facts(l, &mut inner); for (k, n) in inner { add(&k, n, m.ident.to_string()); } } }
+            Item::Struct(syn::ItemStruct { ident, attrs, vis, .. }) | Item::Enum(syn::ItemEnum { ident, attrs, vis, .. }) => { add("type", ident.to_string(), txt(vis)); for a in attrs.iter().filter(|a| a.path().is_ident("derive")) { add("is", ident.to_string(), txt(a)); } }
+            Item::Fn(f) => add("fn", f.sig.ident.to_string(), txt(&f.vis)), Item::Trait(t) => add("trait", t.ident.to_string(), txt(&t.vis)), Item::Type(t) => add("type", t.ident.to_string(), txt(&t.vis)),
+            Item::Const(c) => add("const", c.ident.to_string(), txt(&c.vis)), Item::Static(c) => add("static", c.ident.to_string(), txt(&c.vis)),
+            Item::Impl(i) => { let of = crate::prog::ty_name(&i.self_ty); add("impl", of.clone(), i.trait_.as_ref().map_or_else(String::new, |t| txt(&t.1))); for f in &i.items { if let syn::ImplItem::Fn(f) = f { add("fn", f.sig.ident.to_string(), format!("{} {of}", txt(&f.vis))); } } }
+            _ => {}
+        } }
+    }
+    let mut l = vec![]; files(new, &mut l); let mut came = HashSet::new();
+    for f in l {
+        let Ok(rel) = f.strip_prefix(new) else { continue }; let (Ok(now), was) = (std::fs::read_to_string(&f), std::fs::read_to_string(old.join(rel)).unwrap_or_default()) else { continue }; if now == was { continue; }
+        let of = |t: &str| { let mut m = HashMap::new(); if let Ok(f) = syn::parse_file(t) { facts(&f.items, &mut m); } m };
+        let was = of(&was); came.extend(of(&now).into_iter().filter(|x| !was.contains_key(&x.0)).map(|x| x.1));
+    }
+    came
+}
 /// With `build`, the app is built as well.
 /// `base` is the name of the folder for a copy of the source as it was built.
 pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary> {
@@ -3243,6 +3276,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
     let (mut parts, mut cfgs, kin) = (vec![], vec![], base.join("kin"));
     for (u, stamps) in ws.units.iter().zip(&stamps) {
         let base = base.join(&u.at);
+        let came = appeared(&base.join("src"), &u.code_in(&next));
         crate::ws::follow(&u.code_in(&next), &base.join("src"), |_| true)?;
         put(&base.join("stamps.txt"), stamps)?;
         put(&base.join("macros.txt"), &ws.not_out(u))?; put(&base.join("own.macros"), &crate::macros::Macros::in_folder(&base.join("src"), "").list())?;
@@ -3250,7 +3284,7 @@ pub fn generate(ws: &Ws, base: &str, build: bool, verbose: bool) -> Res<Summary>
         if u.lib { put(&kin.join(format!("{}.macros", u.name)), &crate::macros::Macros::exports(&ws.src(u)))?; put(&kin.join(format!("{}.rs", u.name)), &crate::prog::outline(&base.join("src"), &crate::cfgs::Cfgs::read(&c, Some(false))))?; }
         cfgs.push(c);
         let old = std::fs::read_to_string(ws.memory(u).join("rejected.txt")).unwrap_or_default();
-        let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default();
+        let bad = old.strip_prefix(&stamp).map(|r| r.lines().filter(|l| !l.is_empty() && !(!came.is_empty() && l.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| came.contains(w)))).map(String::from).collect()).unwrap_or_default();
         parts.push(Part { bad, sum: None, report: BTreeMap::new(), stale: true });
     }
     step("parsing and names");

@@ -182,12 +182,17 @@ pub fn could(want: &str, have: &str) -> bool {
     // `args(list.iter().map(|x| ..))`: nobody can write that type down, so the wrapper is the one for any iterator.
     fn nameless(t: &Type) -> bool { matches!(t, Type::Path(p) if p.path.segments.len() > 2 && p.path.segments[1].ident == "iter") && crate::prog::idents(quote::quote!(#t)).iter().any(|i| i == "Dyn") }
     fn same(a: &Type, b: &Type) -> bool {
+        // One for a `dyn Helper` is of no use for a `dyn Decorator`.
+        let named = |t: &Type| if let Type::TraitObject(o) = t { o.bounds.iter().find_map(|b| if let TypeParamBound::Trait(t) = b { t.path.segments.last().map(|s| s.ident.to_string()) } else { None }) } else { None };
+        if let (Some(a), Some(b)) = (named(a), named(b)) { if a != b { return false; } }
         if open(a) || open(b) || nameless(a) { return true; }
         match (a, b) {
             (Type::Paren(a), b) => same(&a.elem, b), (a, Type::Paren(b)) => same(a, &b.elem),
             (Type::Reference(a), Type::Reference(b)) => a.mutability.is_some() == b.mutability.is_some() && same(&a.elem, &b.elem),
             (Type::Slice(a), Type::Slice(b)) => same(&a.elem, &b.elem), (Type::Array(a), Type::Array(b)) => same(&a.elem, &b.elem),
             (Type::Tuple(a), Type::Tuple(b)) => a.elems.len() == b.elems.len() && a.elems.iter().zip(&b.elems).all(|(a, b)| same(a, b)),
+            // `once(c)` that comes from us is one of these, in whatever takes an iterator: see `goes_over`.
+            (Type::Path(a), Type::Path(b)) if b.path.segments.len() > 2 && b.path.segments.iter().rev().take(2).map(|s| s.ident.to_string()).eq(["IntoIter", "vec"]) && a.path.segments.len() > 2 && matches!(&*a.path.segments[1].ident.to_string(), "iter" | "slice" | "str" | "array") => true,
             (Type::Path(a), Type::Path(b)) => {
                 let (a, b) = (a.path.segments.last().unwrap(), b.path.segments.last().unwrap());
                 let args = |s: &PathSegment| -> Vec<Type> { match &s.arguments { PathArguments::AngleBracketed(a) => a.args.iter().filter_map(|a| if let GenericArgument::Type(t) = a { Some(t.clone()) } else { None }).collect(), _ => vec![] } };
@@ -448,6 +453,12 @@ fn is_star(n: &Node) -> bool { n.kind == 'd' && matches!(n.expr, Some(Expr::Unar
 /// Type parameters that may be a `&mut X`, as they do not have to be `Copy`.
 fn no_copies(f: &FnE) -> Vec<String> { let known = crate::prog::bounds(f); crate::prog::type_params(f).into_iter().filter(|t| !known.iter().any(|(p, b)| p == t && b.iter().any(|b| b == "Copy"))).collect() }
 fn lent(t: &Type, open: &[String]) -> bool { match t { Type::Reference(_) => true, Type::Path(p) => p.path.get_ident().map_or(false, |i| open.iter().any(|o| i == o)), _ => false } }
+/// What comes out of this `copied`, `cloned` or `clone` is a reference.
+pub fn copies_reference(s: &Site, name: &str) -> bool {
+    if name == "clone" { return s.path.starts_with("<&") && s.path.ends_with(" as std::clone::Clone>::clone"); }
+    if s.path.starts_with("std::option::Option::<") || s.path.starts_with("std::result::Result::<") { return parse(&s.ret).is_some_and(|t| matches!(generic(&t, 0), Some(Type::Reference(_)))); }
+    s.path.split_once(&format!("::{name}::<")).is_some_and(|x| x.1.starts_with('&'))
+}
 /// With a `&mut` in it nothing is `Copy`.
 fn has_mut(t: &Type) -> bool {
     struct M(bool); impl<'a> visit::Visit<'a> for M { fn visit_type(&mut self, t: &'a Type) { match t { Type::Reference(r) if r.mutability.is_some() => self.0 = true, Type::BareFn(_) | Type::TraitObject(_) | Type::ImplTrait(_) => {} t => visit::visit_type(self, t) } } }
@@ -762,7 +773,7 @@ impl Cx<'_> {
         if l.iter().any(|s| s.kind == 'g') { return Err(what()); }
         let ret = || { let mut r: Vec<&str> = l.iter().map(|s| s.ret.as_str()).collect(); r.dedup(); if let [r] = r[..] { parse(r) } else { None } };
         // What it gives depends on who wants it.
-        if matches!(name, "into" | "try_into" | "parse" | "collect" | "sum" | "product" | "unwrap_or_default" | "or_default" | "borrow" | "as_ref" | "as_mut") && !told { return match name { "as_ref" | "as_mut" if matches!(ty_name(t).as_str(), "Option" | "Result") => Ok(Some(t.clone())), "unwrap_or_default" if self.plain(t) && l.iter().any(|s| s.kind != 'g') => Ok(ret()), _ => Err(what()) }; }
+        if matches!(name, "into" | "try_into" | "parse" | "collect" | "sum" | "product" | "unwrap_or_default" | "or_default" | "borrow" | "as_ref" | "as_mut") && !told { return match name { "as_ref" | "as_mut" if matches!(ty_name(t).as_str(), "Option" | "Result") => Ok(points_in(t, name == "as_mut")), "unwrap_or_default" if self.plain(t) && l.iter().any(|s| s.kind != 'g') => Ok(ret()), _ => Err(what()) }; }
         if let Some(i) = self.own(t) { if let Some(f) = self.p.method(&self.p.types[i as usize].key, name) { return Ok(self.book.gives(&self.p.fns[f as usize].key)); } if matches!(name, "clone" | "to_owned") { return Ok(Some(behind(t).clone())); } }
         if l.iter().any(|s| matches!(s.kind, 'w' | 'f' | 'F' | 'i')) { return Ok(std_gives(t, name).or_else(ret)); }
         if self.own(t).is_none() && self.plain(t) && M::of(name) != M::Other { return Ok(std_gives(t, name)); }
@@ -900,6 +911,11 @@ fn part(t: &Type, p: &Pat, name: &str) -> Option<Type> {
         _ => None,
     }
 }
+/// `Option<&mut T>` from an `Option<T>`: what is in there is still where it was, and no value of its own.
+fn points_in(t: &Type, change: bool) -> Option<Type> {
+    let (b, n) = (behind(t), ty_name(t)); let to = |t: &Type| -> Type { if change { parse_quote!(&mut #t) } else { parse_quote!(&#t) } };
+    let a = to(generic(b, 0)?); Some(if n == "Option" { parse_quote!(Option<#a>) } else { let z = to(generic(b, 1)?); parse_quote!(Result<#a, #z>) })
+}
 /// What methods of the standard library give that need nobody to say so.
 fn std_gives(t: &Type, name: &str) -> Option<Type> {
     let (n, b) = (ty_name(t), behind(t));
@@ -917,7 +933,7 @@ fn std_gives(t: &Type, name: &str) -> Option<Type> {
         "find" | "rfind" if n == "str" || n == "String" => parse_quote!(Option<usize>), "position" => parse_quote!(Option<usize>),
         "clone" | "to_owned" | "cloned" | "copied" if n != "Option" && n != "Iterator" && n != "str" => b.clone(),
         "to_owned" | "clone" if n == "str" => if name == "clone" { parse_quote!(&str) } else { parse_quote!(String) },
-        "cloned" | "copied" if a.is_some() => { let a = a?; let x = behind(&a); let h: Ident = parse_str(&n).ok()?; parse_quote!(#h<#x>) }
+        "cloned" | "copied" if a.is_some() => { let a = a?; let x = if let Type::Reference(r) = &a { &*r.elem } else { &a }; let h: Ident = parse_str(&n).ok()?; parse_quote!(#h<#x>) }
         "clone" => b.clone(),
         "as_deref" => { let a = a?; let x = match ty_name(&a).as_str() { "String" => parse_quote!(str), "Vec" => { let e = generic(behind(&a), 0)?; parse_quote!([#e]) } _ => return None }; let x: Type = x; if n == "Result" { let z = z?; parse_quote!(Result<&#x, &#z>) } else { parse_quote!(Option<&#x>) } }
         "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" if n == "Option" || n == "Result" => a?,

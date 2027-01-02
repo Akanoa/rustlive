@@ -1075,13 +1075,8 @@ fn settle(key: &str, lent: &[V], r: Option<&mut V>) {
     for (v, done) in lent.iter().zip(done) { if let V::Ext(x) = v { x.forget(); if !done && !failed { finish(key, un(format!("writing a changed {} back{}", x.vt.rust(), missed()))); } } }
     went_by();
 }
-/// Writes it back. If something was taken out of there, and what is to be there instead is of another type, whoever
-/// has it would use or drop what is gone. There is no way to go on then.
-fn filled(x: &crate::value::Ext) -> bool {
-    if crate::value::filling(|| x.flush().is_some()) { return true; }
-    if !x.shared && x.has_hole() { use std::io::Write; /* A test would keep `eprintln!` for itself. */ let _ = writeln!(std::io::stderr(), "rustlive: not supported: writing a changed {} back{}. A part of it is gone, so the program ends here.", x.vt.rust(), missed()); std::process::exit(101); }
-    false
-}
+/// Writes it back.
+fn filled(x: &crate::value::Ext) -> bool { let ok = crate::value::filling(|| x.flush().is_some()); if !ok { crate::value::not_back(x); } ok }
 /// The same for what goes on when the call is over: memory gets what was changed since the last time.
 fn write_all(l: &[V]) -> R<()> { for v in l { if let V::Ext(x) = v { if !filled(x) { return un(format!("writing a changed {} back{}", x.vt.rust(), missed())); } } } Ok(()) }
 /// What a closure took with it.
@@ -1381,23 +1376,29 @@ impl Auto {
         if matches!((path, &a[..]), ("mem::drop" | "drop", [V::It(_) | V::Clo(_) | V::FnP(_) | V::Ctor(..)])) { return Some(Ok(V::Unit)); }
         if a.is_empty() { if let Some(l) = g.consts.get(path) { if let Some(p) = meant(full, l.iter().map(|x| x.0)) { let f = l.iter().find(|x| x.0 == p)?.1; return Some(Ok(at_home(|| f()))); } } }
         if aliased() { settle_aliases(a); }
-        moved_in(); let whole = a.clone();
+        moved_in(); if went_any() { for v in a.iter_mut() { *v = here(v.clone()); } }
+        let whole = a.clone(); let r = self.call_with(g, i, (path, full), a, &whole, h); if r.is_none() { *a = whole; } r
+    }
+    /// `whole`: what it is given, as it was.
+    fn call_with(&self, g: &Reg, i: &mut In, (path, full): (&str, &str), a: &mut Vec<V>, whole: &[V], h: Option<&syn::Type>) -> Option<R> {
         let mut back = vec![]; for v in a.iter_mut() { *v = i.lend(here(v.clone()), &mut back); }
         if path == "anyhow!" { match look(a[0].clone()) { V::Str(_) | V::S(_) if g.statics.get(path).map_or(false, |l| l.iter().any(|s| s.args == ":: std :: string :: String")) => a[0] = string(str_arg(&a[0])?.to_string()), V::Str(_) | V::S(_) => return Some(Ok(error(str_arg(&a[0])?, "Error", V::Unit))), V::D(d) if d.tid == ERROR => return Some(Ok(V::D(d))), _ => {} } }
         let l = g.statics.get(path)?;
         let p = if path.starts_with('=') { named(l.first()?.name).1 } else { meant(full, l.iter().map(|s| named(s.name).1))? };
-        let s = if path.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(a, |a| one.first().filter(|s| s.ready(a))) } else { pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)) }.or_else(|| { *a = whole; pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
+        let s = if path.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(a, |a| one.first().filter(|s| s.ready(a))) } else { pick_through(a, |a| pick_of(path, l, a, h, |s| named(s.name).1 == p)) }.or_else(|| { *a = whole.to_vec(); pick_of(path, l, a, h, |s| named(s.name).1 == p) })?;
         let loud = { let n = named(s.name); crate::again::calls(if n.1.is_empty() { n.0 } else { n.1 }, s.args, a) };
         let r = { let _on = Active::new(i); let mut a = std::mem::take(a); written_back(&mut a); give(s.call, a) }; if loud && r.is_some() { crate::again::did(); } if let Some(r) = &r { if let Err(e) = i.back(back, r) { return Some(Err(e)); } }
         Some(match r { Some(_) if lost() => un(format!("what {path} changed")), Some(v) => Ok(v), None => un(format!("these arguments for {path}{}", missed())) })
     }
     fn method_in(&self, g: &Reg, i: &mut In, r: &V, name: &str, a: &mut Vec<V>, h: Option<&syn::Type>) -> Option<R> {
         let l = g.methods.get(name)?;
-        moved_in();
-        let mut all = vec![if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) }];
-        let mut back = vec![]; for v in a.iter() { all.push(i.lend(here(v.clone()), &mut back)); }
+        let given = |i: &In, back: &mut Vec<(V, V)>| -> Vec<V> { let me = if matches!(r, V::PStack(_) | V::PField(..) | V::PIdx(..) | V::PMap(_)) { i.strip(r.clone()) } else { here(r.clone()) }; std::iter::once(me).chain(a.iter().map(|v| i.lend(here(v.clone()), back))).collect() };
+        let find = |all: &mut Vec<V>| if name.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(all, |a| one.first().filter(|s| s.ready(a))) } else { pick_through(all, |a| pick(name, l, a, h)) };
+        // Without a wrapper for this one it is done by us, with what was evaluated already: nothing may go anywhere then.
+        if aliased() || crate::value::puts_in() { find(&mut given(i, &mut vec![]))?; }
+        moved_in(); let mut back = vec![]; let mut all = given(i, &mut back);
         if aliased() { settle_aliases(&all); }
-        let s = if name.starts_with('=') { let one = std::slice::from_ref(l.first()?); pick_through(&mut all, |a| one.first().filter(|s| s.ready(a)))? } else { pick_through(&mut all, |a| pick(name, l, a, h))? };
+        let s = find(&mut all)?;
         *self.last.borrow_mut() = format!(".{name}({})", s.args);
         // A number, or a `&str`, that is in a variable of ours: `n.eat()` changes it there.
         let (was, mut own, mut rest, mut lent) = (all[0].clone(), vec![], None, false);
@@ -1566,6 +1567,8 @@ fn check_for(p: &Prog, id: usize, g: &Reg, seen: &mut Seen, how: Sight) -> Resul
             // No type of ours has one of that name.
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !matches!(&*f.name, "start" | "end") && !p.has_field(&f.name) && !g.fields.contains_key(&*f.name) => bad = Some(format!("uses `.{}` of a type that only compiled code knows", f.name)),
             // Those that have one are all of a kind that nobody can look into.
+            // `self.inner.0`, where every `inner` is a type that only compiled code can look into.
+            N::Field(b, f) if f.name.starts_with(|c: char| c.is_ascii_digit()) && matches!(&**b, N::Field(on, of) if { let own = Some(0).filter(|_| matches!(&**on, N::Local(0)) && matches!(p.fns[id].sig.inputs.first(), Some(syn::FnArg::Receiver(_)))).and(p.fns[id].self_ty.as_ref()); let mut l = p.types.iter().filter(|t| own.is_none_or(|o| *o == t.key)).flat_map(|t| t.variants.iter().filter_map(|v| Some(p.full_names(&t.module, &p.unfold(&t.module, v.ftypes.get(v.fields.iter().position(|x| **x == *of.name)?)?))))).peekable(); l.peek().is_some() && l.all(|t| p.said(&t).is_some_and(|t| closed(&t))) }) => bad = Some("looks into something that cannot be looked into".into()),
             N::Field(_, f) if !f.name.starts_with(|c: char| c.is_ascii_digit()) && !g.fields.contains_key(&*f.name) && { let mut l = p.types.iter().filter(|t| t.src.is_some() && t.variants.iter().any(|v| v.fields.iter().any(|x| **x == *f.name))).peekable(); l.peek().is_some() && l.all(|t| g.closed.contains(&*t.key)) } => bad = Some(format!("uses `.{}` of a type that cannot be looked into", f.name)),
             N::Field(b, f) if me && matches!(&**b, N::Local(0)) => bad = Some(format!("uses `self.{}` of a type that cannot be looked into", f.name)),
             N::Struct(t, ..) | N::Data(t, ..) if !makes.contains(t) && { makes.push(*t); false } => {}

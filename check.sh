@@ -16,6 +16,8 @@ rm -f tricky/target/rustlive/crates/*/rejected.txt many/target/rustlive/crates/*
 all() { LIVE=all "$@"; }
 $R hybrid tricky test > $T/tricky.r 2>&1; result tricky $T/tricky.r
 export LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take; all $R hybrid tricky test > $T/tricky.i 2>&1; unset LIVE_SKIP; result "tricky, interpreted" $T/tricky.i
+# The same with any part of it interpreted. (Windows has no room for that many names in a variable.)
+[ "$OS" = Windows_NT ] || { B=$(sed -n 's/.*Executable unittests .*(\(.*\))$/\1/p' $T/tricky.r | tail -1); [ -x "$B" ] || B=tricky/$B; LIVE_SKIP=state::Shelf::put,generic::sinks,found::Plan::finish,found::Desk::pop,found::Desk::take python3 mixes.py tricky $B 9 || wrong "mixes of tricky"; }
 # After an edit, tests that are built already start right away. What rustc said about a function holds for
 # all of it that is as it was. A type error is found, although the interpreter does not look for any.
 edited() { # WHAT FOR TO HAS_TO_SAY
@@ -40,6 +42,11 @@ spelled "what it is given" "ok!(e.parse" "ok!(e.trim().parse" "test result: ok" 
 spelled "itself" "'e' | 'i'" "'q' | 'i'" "1 failed" "t_vowels ... FAILED"
 spelled "one that knows its function" "left -= .n;" "left -= \$n + 1;" "1 failed" "the macro take changed"
 cp $T/spelled.rs tricky/src/spelled.rs
+# A module is taken out for a moment. What rustc did not take then is fine once it is back.
+mkdir -p $T/away/src; printf '[package]\nname = "away"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n' > $T/away/Cargo.toml
+printf 'use std::collections::BTreeMap;\n#[derive(Debug, Default)] pub struct Word { pub n: u32 }\npub fn count(t: &str) -> BTreeMap<String, Word> { let mut m: BTreeMap<String, Word> = BTreeMap::new(); for w in t.split(\x27 \x27) { m.entry(w.to_string()).or_default().n += 1; } m }\n' > $T/away/src/words.rs
+for m in "mod words; fn main() { println!(\"{:?}\", words::count(\"a b a\")); }" "fn main() {}" "mod words; fn main() { println!(\"{:?}\", words::count(\"a b a\")); }"; do echo "$m" > $T/away/src/main.rs; $R hybrid $T/away build > $T/away.b 2>&1; done
+B=$T/away/target/rustlive/target/debug/away; [ "$(LIVE_ERRORS=$T/away.e LIVE=only:words::count LIVE_QUIET=1 $B)" = '{"a": Word { n: 2 }, "b": Word { n: 1 }}' ] && ! grep -q "^again" $T/away.e 2>/dev/null && ! grep -q "words::" $T/away/target/rustlive/crates/away/rejected.txt && echo "a module, out and in: ok" || { wrong "a module, out and in"; tail -5 $T/away.b; cat $T/away.e $T/away/target/rustlive/crates/away/rejected.txt; }
 # Each function interpreted alone, with everything around it compiled: it gives the right result or
 # says before it starts that it cannot (exit code 9). It never stops halfway.
 alone() { # DIR AT_LEAST [ONE_IN: so many may be refused, or 5]

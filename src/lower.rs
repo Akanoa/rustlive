@@ -1197,6 +1197,8 @@ impl<'p> Lw<'p> {
         if name == "to_mut" && self.cow { return N::Unsupported("`.to_mut()` of a `Cow` that was made here".into()); }
         // `boxed.as_mut()` of a `Box<Option<u8>>` is the `Option`, and not what is in that.
         if let ("as_ref" | "as_mut" | "borrow" | "borrow_mut", true, Some(s)) = (name.as_str(), m.args.is_empty(), self.known.get(&(place, (0, 0)))) { if let Some((t, _)) = s.path.strip_prefix('<').and_then(|p| p.split_once("> as std::")) { if ["std::boxed::Box<", "std::rc::Rc<", "std::sync::Arc<"].iter().any(|b| t.strip_prefix(b).map_or(false, |t| t.starts_with("std::option::Option<") || t.starts_with("std::result::Result<"))) { return self.raw(&m.receiver); } } }
+        // `map.get(k).copied()` of a map of references: another reference, and nothing of what it points to.
+        if m.args.is_empty() && matches!(name.as_str(), "copied" | "cloned" | "clone") && self.known.get(&(place, (0, 0))).is_some_and(|s| crate::sure::copies_reference(s, &name)) { return self.raw(&m.receiver); }
         // Two iterators, not two values.
         if let (Some(s), [o]) = (self.known.get(&(place, (0, 0))), &m.args.iter().collect::<Vec<_>>()[..]) { if s.path.contains(" as std::iter::Iterator>::") { if let Some(b) = iter_order(&name) { let a = vec![self.raw(&m.receiver), self.raw(o)]; return N::Builtin(b, a, None); } } }
         let gives = self.gives(place); let h = gives.as_ref().or(h);
@@ -1220,7 +1222,7 @@ impl<'p> Lw<'p> {
         let to_part = matches!(on, Expr::Index(_)) && match self.known.get(&(place, (0, 0))) { Some(s) => s.params.first().map_or(false, |p| p.starts_with("&mut [") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ["))), None => crate::eval::changes(&name) };
         let r = if to_part || Self::is_part(on) { self.part_of(on).unwrap() } else if pass && !Self::is_place(&m.receiver) { self.e(&m.receiver, inner) } else { self.raw(&m.receiver) };
         // `text[2..].make_ascii_lowercase()`: the whole text, and which part of it.
-        if let (true, Expr::Index(i)) = (name.starts_with("make_ascii_"), on) { if matches!(&*i.index, Expr::Range(_)) && Self::is_place(&i.expr) && self.known.get(&(place, (0, 0))).is_some_and(|s| s.path.starts_with("core::str::")) { let (t, r) = (self.raw(&i.expr), self.e(&i.index, None)); return N::Method(bx(t), crate::eval::M::of(&name), Rc::from(&*name), vec![r], None, Who::any()); } }
+        if let (true, Expr::Index(i)) = (name.starts_with("make_ascii_"), on) { if matches!(&*i.index, Expr::Range(_)) && Self::is_place(&i.expr) && self.known.get(&(place, (0, 0))).is_some_and(|s| s.path.contains("str::<impl str>::")) { let (t, r) = (self.raw(&i.expr), self.e(&i.index, None)); return N::Method(bx(t), crate::eval::M::of(&name), Rc::from(&*name), vec![r], None, Who::any()); } }
         // `l[1..][0].push(4)`
         let r = if Self::is_place(on) && matches!(r, N::Index(..) | N::Field(..)) && self.known.get(&(place, (0, 0))).map_or(crate::eval::changes(&name), |s| s.params.first().map_or(false, |p| p.starts_with("&mut ") || p.starts_with("&'") && p.split_once(' ').map_or(false, |p| p.1.starts_with("mut ")))) { self.parts_in(r) } else { r };
         // rustc says whether it only looks. Where it says nothing, a new one is never wrong.

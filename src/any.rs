@@ -100,7 +100,7 @@ unsafe fn res_put<X, Y>(p: *mut (), k: usize, x: *mut ()) { (p as *mut Result<X,
 shape!([X] Option<X>, SUM, sum: Some(Sum { tid: OPTION, parts: [None, Some(<X as Shape>::TABLE)], get: opt_get::<X>, put: opt_put::<X> }));
 shape!([X, Y] Result<X, Y>, SUM, sum: Some(Sum { tid: RESULT, parts: [Some(<X as Shape>::TABLE), Some(<Y as Shape>::TABLE)], get: res_get::<X, Y>, put: res_put::<X, Y> }));
 macro_rules! tuple { ($($x:ident $i:tt),*) => { shape!([$($x),*] ($($x,)*), TUP, tup: Some(&[$((std::mem::offset_of!(Self, $i), <$x as Shape>::TABLE)),*])); } }
-tuple!(A 0); tuple!(A 0, B 1); tuple!(A 0, B 1, C 2); tuple!(A 0, B 1, C 2, D 3); tuple!(A 0, B 1, C 2, D 3, E 4); tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
+tuple!(A 0); tuple!(A 0, B 1); tuple!(A 0, B 1, C 2); tuple!(A 0, B 1, C 2, D 3); tuple!(A 0, B 1, C 2, D 3, E 4); tuple!(A 0, B 1, C 2, D 3, E 4, F 5); tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6); tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 /// Lists that are handed over as they are. `$from`: how to make one of a `Vec`.
 unsafe fn as_it_lies(p: *mut (), vt: Table) -> V { Ext::moved(p, vt) }
